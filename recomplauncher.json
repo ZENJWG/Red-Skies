@@ -1,0 +1,393 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Crimson Skies: High Road to Revenge",
+  "repo": "ZENJWG/Red-Skies",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your Crimson Skies: High Road to Revenge disc for the original Xbox, USA retail (MS-033): its disc image (.iso, a full dump or an xiso), or the folder with its extracted files and default.xbe.",
+      "formats": [{ "type": "file", "extensions": ["iso"] }, { "type": "folder" }],
+      "check": { "file": "AX_Boss.bin", "xdvdfs": "AX_Boss.bin" }
+    }
+  ],
+  "start": {
+    "program": ["CrimsonSkies.exe"],
+    "args": ["--no-launcher", "--game={input:game}"]
+  },
+  "prepare": {
+    "program": ["CrimsonSkies.exe"],
+    "args": ["--prepare", "--no-launcher", "--game={input:game}"],
+    "label": "Dump textures and videos",
+    "options": [
+      {
+        "id": "dump_game",
+        "label": "Dump textures and videos",
+        "note": "Writes every texture in the game's level files as a PNG into textures\\dumps, and every cutscene as an MP4 into movies\\dumps, after downloading FFmpeg (119 MB) once. Edited copies under the same names in textures\\replacement and movies\\replacement are used instead.",
+        "args": ["--dump-game"],
+        "default": false
+      }
+    ]
+  },
+  "system": {
+    "windows": { "version": "10", "graphics": { "d3d12": "11_0" } }
+  },
+  "saves": ["{install}/hdd/E/UDATA"],
+  "config": [
+    { "id": "main", "format": "toml", "file": [{ "path": "{install}/settings.toml" }] }
+  ],
+  "folders": {
+    "saves": [{ "path": "{install}/hdd/E/UDATA" }],
+    "logs": [{ "path": "{install}/logs" }],
+    "screenshots": [{ "path": "{install}/screenshots" }]
+  },
+  "actions": [
+    { "id": "saves", "label": "Saves", "help": "Your campaign saves and the game's own options.", "open": "saves" },
+    { "id": "logs", "label": "Logs", "help": "The log of each run, for bug reports.", "open": "logs" },
+    { "id": "screenshots", "label": "Screenshots", "help": "Pictures you took with F12 in the game.", "open": "screenshots" }
+  ],
+  "groups": [{ "id": "Cheats", "advanced": true }],
+  "settings": [
+    {
+      "id": "display_mode", "label": "Display mode", "group": "Display",
+      "help": "Borderless fills your screen and switches apps quickly. Fullscreen takes the screen over. Windowed uses Resolution as the window size.",
+      "choices": [
+        { "label": "Borderless", "set": { "display_mode": "\"borderless\"" } },
+        { "label": "Fullscreen", "set": { "display_mode": "\"fullscreen\"" } },
+        { "label": "Windowed", "set": { "display_mode": "\"windowed\"" } }
+      ],
+      "defaults": { "display_mode": "\"borderless\"" }
+    },
+    {
+      "id": "resolution", "label": "Resolution", "group": "Display",
+      "help": "The output size. Desktop uses your screen's own. Wide and ultrawide sizes widen the 3D view to fit.",
+      "choices": [
+        { "label": "Desktop", "set": { "width": "0", "height": "0" } },
+        { "label": "1280 x 720", "set": { "width": "1280", "height": "720" } },
+        { "label": "1600 x 900", "set": { "width": "1600", "height": "900" } },
+        { "label": "1920 x 1080", "set": { "width": "1920", "height": "1080" } },
+        { "label": "2560 x 1080", "set": { "width": "2560", "height": "1080" } },
+        { "label": "2560 x 1440", "set": { "width": "2560", "height": "1440" } },
+        { "label": "3440 x 1440", "set": { "width": "3440", "height": "1440" } },
+        { "label": "3840 x 1600", "set": { "width": "3840", "height": "1600" } },
+        { "label": "3840 x 2160", "set": { "width": "3840", "height": "2160" } },
+        { "label": "5120 x 1440", "set": { "width": "5120", "height": "1440" } }
+      ],
+      "defaults": { "width": "0", "height": "0" }
+    },
+    {
+      "id": "original_aspect", "label": "Aspect ratio", "group": "Display",
+      "help": "Fill the screen uses your screen's shape. Original 4:3 shows the game as on a 4:3 TV, with bars at the sides.",
+      "choices": [
+        { "label": "Fill the screen", "set": { "original_aspect": "false" } },
+        { "label": "Original 4:3", "set": { "original_aspect": "true" } }
+      ],
+      "defaults": { "original_aspect": "false" }
+    },
+    {
+      "id": "render_percent", "label": "Render resolution", "group": "Display",
+      "help": "Of the output's height. Above 100% draws bigger and averages down (supersampling): sharper, and harder on the graphics card.",
+      "choices": [
+        { "label": "50%", "set": { "render_percent": "50" } },
+        { "label": "75%", "set": { "render_percent": "75" } },
+        { "label": "100% (native)", "set": { "render_percent": "100" } },
+        { "label": "150%", "set": { "render_percent": "150" } },
+        { "label": "200%", "set": { "render_percent": "200" } },
+        { "label": "300%", "set": { "render_percent": "300" } }
+      ],
+      "defaults": { "render_percent": "100" }
+    },
+    {
+      "id": "game_fps", "label": "Frame rate", "group": "Display",
+      "help": "30 is the original. Set it to your screen's refresh rate: the game's speed stays right at any of them.",
+      "choices": [
+        { "label": "30 (original)", "set": { "game_fps": "30" } },
+        { "label": "60", "set": { "game_fps": "60" } },
+        { "label": "120", "set": { "game_fps": "120" } },
+        { "label": "144", "set": { "game_fps": "144" } },
+        { "label": "165", "set": { "game_fps": "165" } },
+        { "label": "240", "set": { "game_fps": "240" } }
+      ],
+      "defaults": { "game_fps": "60" }
+    },
+    {
+      "id": "vsync", "label": "V-Sync", "group": "Display",
+      "help": "Waits for the screen's refresh, so the picture doesn't tear.",
+      "choices": [
+        { "label": "On", "set": { "vsync": "true" } },
+        { "label": "Off", "set": { "vsync": "false" } }
+      ],
+      "defaults": { "vsync": "true" }
+    },
+    {
+      "id": "anti_aliasing", "label": "Anti-aliasing", "group": "Graphics",
+      "help": "Temporal anti-aliasing at full resolution from your graphics card's maker: NVIDIA DLAA, AMD FSR Native AA or Intel XeSS Native AA. Auto picks yours.",
+      "choices": [
+        { "label": "Auto (best for your GPU)", "set": { "upscaler": "auto", "upscaler_quality": "native" } },
+        { "label": "NVIDIA DLAA", "set": { "upscaler": "dlss", "upscaler_quality": "native" } },
+        { "label": "AMD FSR Native AA", "set": { "upscaler": "fsr", "upscaler_quality": "native" } },
+        { "label": "Intel XeSS Native AA", "set": { "upscaler": "xess", "upscaler_quality": "native" } },
+        { "label": "Off", "set": { "upscaler": "off" } }
+      ],
+      "defaults": { "upscaler": "auto", "upscaler_quality": "native" }
+    },
+    {
+      "id": "sharpening", "label": "Sharpening", "group": "Graphics",
+      "help": "AMD RCAS sharpening of the final picture, on top of any upscaler.",
+      "choices": [
+        { "label": "Off", "set": { "sharpening": "0" } },
+        { "label": "25%", "set": { "sharpening": "25" } },
+        { "label": "50%", "set": { "sharpening": "50" } },
+        { "label": "75%", "set": { "sharpening": "75" } },
+        { "label": "100%", "set": { "sharpening": "100" } }
+      ],
+      "defaults": { "sharpening": "0" }
+    },
+    {
+      "id": "anisotropic_filtering", "label": "Texture filtering", "group": "Graphics",
+      "help": "Keeps the ground and water sharp at shallow angles.",
+      "choices": [
+        { "label": "Game default", "set": { "anisotropic_filtering": "0" } },
+        { "label": "2x", "set": { "anisotropic_filtering": "2" } },
+        { "label": "4x", "set": { "anisotropic_filtering": "4" } },
+        { "label": "8x", "set": { "anisotropic_filtering": "8" } },
+        { "label": "16x", "set": { "anisotropic_filtering": "16" } }
+      ],
+      "defaults": { "anisotropic_filtering": "0" }
+    },
+    {
+      "id": "upscale_videos", "label": "Video upscaling", "group": "Graphics",
+      "help": "Cutscenes and stills: smoother upscaling and deinterlacing instead of a plain stretch.",
+      "choices": [
+        { "label": "On", "set": { "upscale_videos": "true" } },
+        { "label": "Off", "set": { "upscale_videos": "false" } }
+      ],
+      "defaults": { "upscale_videos": "true" }
+    },
+    {
+      "id": "dump_video_codec", "label": "Dump video codec", "group": "Graphics",
+      "help": "What Dump textures and videos writes the cutscenes as. HEVC and AV1 are about half the size; Windows plays them with its HEVC or AV1 Video Extension from the Microsoft Store.",
+      "choices": [
+        { "label": "H.264", "set": { "dump_video_codec": "0" } },
+        { "label": "HEVC (H.265)", "set": { "dump_video_codec": "1" } },
+        { "label": "AV1", "set": { "dump_video_codec": "2" } }
+      ],
+      "defaults": { "dump_video_codec": "0" }
+    },
+    {
+      "id": "draw_distance", "label": "Draw distance", "group": "Graphics",
+      "help": "How far the world is drawn, with its fog pushed back as far. 100% is the original; far settings cost frame rate.",
+      "choices": [
+        { "label": "100% (original)", "set": { "draw_distance": "100" } },
+        { "label": "150%", "set": { "draw_distance": "150" } },
+        { "label": "200%", "set": { "draw_distance": "200" } },
+        { "label": "250%", "set": { "draw_distance": "250" } },
+        { "label": "300%", "set": { "draw_distance": "300" } },
+        { "label": "400%", "set": { "draw_distance": "400" } },
+        { "label": "500%", "set": { "draw_distance": "500" } }
+      ],
+      "defaults": { "draw_distance": "250" }
+    },
+    {
+      "id": "fov", "label": "Field of view", "group": "Graphics",
+      "help": "Of the original view. Wider can help with motion sickness.",
+      "choices": [
+        { "label": "80%", "set": { "fov": "80" } },
+        { "label": "90%", "set": { "fov": "90" } },
+        { "label": "100% (original)", "set": { "fov": "100" } },
+        { "label": "110%", "set": { "fov": "110" } },
+        { "label": "120%", "set": { "fov": "120" } },
+        { "label": "130%", "set": { "fov": "130" } }
+      ],
+      "defaults": { "fov": "100" }
+    },
+    {
+      "id": "fit_hud", "label": "HUD", "group": "Graphics",
+      "help": "Fit keeps the HUD and menus in their original shape, centered, on a wide screen. Stretch draws them across the width.",
+      "choices": [
+        { "label": "Fit", "set": { "fit_hud": "true" } },
+        { "label": "Stretch", "set": { "fit_hud": "false" } }
+      ],
+      "defaults": { "fit_hud": "true" }
+    },
+    {
+      "id": "texture_pack", "label": "Texture pack", "group": "Graphics",
+      "help": "Images in textures\\replacement beside the game replace the game's own, at any resolution. Save also writes each of the game's textures to textures\\dumps, named the way a replacement must be, to edit or upscale.",
+      "choices": [
+        { "label": "Off", "set": { "custom_textures": "false", "dump_textures": "false" } },
+        { "label": "On", "set": { "custom_textures": "true", "dump_textures": "false" } },
+        { "label": "On, save the game's textures", "set": { "custom_textures": "true", "dump_textures": "true" } }
+      ],
+      "defaults": { "custom_textures": "true", "dump_textures": "false" }
+    },
+    {
+      "id": "camera_sway", "label": "Camera sway", "group": "Graphics",
+      "help": "The camera's turbulence sway. Lower it, or turn it off, if the motion makes you feel sick.",
+      "choices": [
+        { "label": "Off", "set": { "camera_sway": "0" } },
+        { "label": "25%", "set": { "camera_sway": "25" } },
+        { "label": "50%", "set": { "camera_sway": "50" } },
+        { "label": "75%", "set": { "camera_sway": "75" } },
+        { "label": "100% (original)", "set": { "camera_sway": "100" } }
+      ],
+      "defaults": { "camera_sway": "100" }
+    },
+    {
+      "id": "show_fps", "label": "FPS counter", "group": "Graphics",
+      "help": "The frame rate in a corner of the game. F2 shows or hides it while you play.",
+      "choices": [
+        { "label": "Off", "set": { "show_fps": "false" } },
+        { "label": "On", "set": { "show_fps": "true" } }
+      ],
+      "defaults": { "show_fps": "false" }
+    },
+    {
+      "id": "input_device", "label": "Input device", "group": "Controls",
+      "help": "Auto: keyboard, mouse and controller all work, and the controller only vibrates when you used it last.",
+      "choices": [
+        { "label": "Auto", "set": { "input_device": "0" } },
+        { "label": "Controller", "set": { "input_device": "1" } },
+        { "label": "Keyboard and mouse", "set": { "input_device": "2" } }
+      ],
+      "defaults": { "input_device": "0" }
+    },
+    {
+      "id": "keyboard_player", "label": "Keyboard player", "group": "Controls",
+      "help": "The player the keyboard and mouse fly as. Player 2 plays split-screen against controller 1.",
+      "choices": [
+        { "label": "Player 1", "set": { "keyboard_player": "1" } },
+        { "label": "Player 2", "set": { "keyboard_player": "2" } },
+        { "label": "Player 3", "set": { "keyboard_player": "3" } },
+        { "label": "Player 4", "set": { "keyboard_player": "4" } }
+      ],
+      "defaults": { "keyboard_player": "1" }
+    },
+    {
+      "id": "mouse_mode", "label": "Mouse moves", "group": "Controls",
+      "help": "Off: the keys steer and the mouse fires. Holding Ctrl puts the mouse on the right stick any time.",
+      "choices": [
+        { "label": "Off", "set": { "mouse_mode": "0" } },
+        { "label": "Left stick (steer)", "set": { "mouse_mode": "1" } },
+        { "label": "Right stick (roll, maneuvers)", "set": { "mouse_mode": "2" } }
+      ],
+      "defaults": { "mouse_mode": "0" }
+    },
+    {
+      "id": "mouse_sensitivity", "label": "Mouse sensitivity", "group": "Controls",
+      "help": "How far the mouse pushes the stick.",
+      "choices": [
+        { "label": "50%", "set": { "mouse_sensitivity": "50" } },
+        { "label": "75%", "set": { "mouse_sensitivity": "75" } },
+        { "label": "100%", "set": { "mouse_sensitivity": "100" } },
+        { "label": "150%", "set": { "mouse_sensitivity": "150" } },
+        { "label": "200%", "set": { "mouse_sensitivity": "200" } },
+        { "label": "300%", "set": { "mouse_sensitivity": "300" } }
+      ],
+      "defaults": { "mouse_sensitivity": "100" }
+    },
+    {
+      "id": "impulse_triggers", "label": "Impulse triggers", "group": "Controls",
+      "help": "The trigger motors rumble with the game, on controllers that have them.",
+      "choices": [
+        { "label": "On", "set": { "impulse_triggers": "true" } },
+        { "label": "Off", "set": { "impulse_triggers": "false" } }
+      ],
+      "defaults": { "impulse_triggers": "true" }
+    },
+    {
+      "id": "crash_rumble", "label": "Crash rumble", "group": "Controls",
+      "help": "Collisions rumble harder and fade out.",
+      "choices": [
+        { "label": "On", "set": { "crash_rumble": "true" } },
+        { "label": "Off", "set": { "crash_rumble": "false" } }
+      ],
+      "defaults": { "crash_rumble": "true" }
+    },
+    {
+      "id": "audio_output", "label": "Audio output", "group": "Sound and language",
+      "help": "Automatic follows your Windows speaker setup.",
+      "choices": [
+        { "label": "Automatic", "set": { "audio_output": "0" } },
+        { "label": "Stereo", "set": { "audio_output": "1" } },
+        { "label": "5.1 surround", "set": { "audio_output": "2" } },
+        { "label": "Mono", "set": { "audio_output": "3" } }
+      ],
+      "defaults": { "audio_output": "0" }
+    },
+    {
+      "id": "language", "label": "Language", "group": "Sound and language",
+      "help": "The USA disc has English, German and French text and voices, and Korean and Chinese text.",
+      "choices": [
+        { "label": "English", "set": { "language": "1" } },
+        { "label": "German", "set": { "language": "3" } },
+        { "label": "French", "set": { "language": "4" } },
+        { "label": "Korean (text)", "set": { "language": "7" } },
+        { "label": "Chinese, traditional (text)", "set": { "language": "8" } }
+      ],
+      "defaults": { "language": "1" }
+    },
+    {
+      "id": "cheat_health", "label": "Invincible", "group": "Cheats",
+      "help": "The game's own god cheat, at every spawn.",
+      "choices": [
+        { "label": "Off", "set": { "cheat_health": "false" } },
+        { "label": "On", "set": { "cheat_health": "true" } }
+      ],
+      "defaults": { "cheat_health": "false" }
+    },
+    {
+      "id": "cheat_ammo", "label": "Unlimited secondary ammo", "group": "Cheats",
+      "help": "Secondary weapons stay full.",
+      "choices": [
+        { "label": "Off", "set": { "cheat_ammo": "false" } },
+        { "label": "On", "set": { "cheat_ammo": "true" } }
+      ],
+      "defaults": { "cheat_ammo": "false" }
+    },
+    {
+      "id": "cheat_boost", "label": "Unlimited boost", "group": "Cheats",
+      "help": "The afterburner never runs out.",
+      "choices": [
+        { "label": "Off", "set": { "cheat_boost": "false" } },
+        { "label": "On", "set": { "cheat_boost": "true" } }
+      ],
+      "defaults": { "cheat_boost": "false" }
+    },
+    {
+      "id": "cheat_planes", "label": "All planes", "group": "Cheats",
+      "help": "Every plane unlocked and upgradable while it's on. Unlocks aren't saved; upgrades you buy are.",
+      "choices": [
+        { "label": "Off", "set": { "cheat_planes": "false" } },
+        { "label": "On", "set": { "cheat_planes": "true" } }
+      ],
+      "defaults": { "cheat_planes": "false" }
+    },
+    {
+      "id": "cheat_money", "label": "Unlimited money", "group": "Cheats",
+      "help": "999,999 money and buying costs nothing. Your save keeps its real money; money earned while it's on isn't kept.",
+      "choices": [
+        { "label": "Off", "set": { "cheat_money": "false" } },
+        { "label": "On", "set": { "cheat_money": "true" } }
+      ],
+      "defaults": { "cheat_money": "false" }
+    },
+    {
+      "id": "cheat_tokens", "label": "Unlimited upgrade tokens", "group": "Cheats",
+      "help": "999 upgrade tokens and upgrades cost none. Your save keeps its real tokens; tokens earned while it's on aren't kept.",
+      "choices": [
+        { "label": "Off", "set": { "cheat_tokens": "false" } },
+        { "label": "On", "set": { "cheat_tokens": "true" } }
+      ],
+      "defaults": { "cheat_tokens": "false" }
+    },
+    {
+      "id": "cheat_keys", "label": "Cheat keys in game", "group": "Cheats",
+      "help": "F5 health, F6 ammo, F7 boost, F8 planes, F9 money, F10 tokens turn each cheat on or off while you play.",
+      "choices": [
+        { "label": "On", "set": { "cheat_keys": "true" } },
+        { "label": "Off", "set": { "cheat_keys": "false" } }
+      ],
+      "defaults": { "cheat_keys": "true" }
+    }
+  ]
+}

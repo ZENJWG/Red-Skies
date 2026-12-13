@@ -1,0 +1,2107 @@
+// Pre-game launcher: a window before the game boots, where the settings that only apply at startup are picked.
+// Shown unless launcher = false in settings.toml or --no-launcher is on the command line, and never on the game's own
+// relaunches (it restarts its executable to load a mission).
+//
+// Look and behaviour follow the Blitz recomps' launcher, itself adapted from darkuni's recomp menus
+// (https://github.com/darkuni/outrun-arcade-recomp, MIT License, Copyright (c) 2026 darkuni), since reworked for
+// ease: the settings in tabs (Tab or the shoulder buttons), each value drawn as what it is (a switch, a picker with
+// arrows, an Open button), a description box for the selected row, and a START GAME button always in view (F5 or
+// the controller's Start from anywhere). Up/Down to pick, Left/Right/Enter or a click to change; keyboard, mouse or
+// controller. Drawn with Dear ImGui on Direct3D 11 in a window of its own, gone before the game's
+// opens. The device and window setup follow Dear ImGui's example_win32_directx11 (MIT License).
+#include "launcher.h"
+#include "game_dump.h"
+#include "kbm.h"
+#include "download.h"
+#include "widescreen.h"
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+#include <commdlg.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cfloat>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <atomic>
+#include <filesystem>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include <d3d11.h>
+#include <backends/imgui_impl_dx11.h>
+#include <backends/imgui_impl_win32.h>
+#include <imgui.h>
+
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
+
+#include "app/app.h"
+#include "audio/audio.h"
+#include "cheats.h"
+#include "core/input.h"
+#include "feedback.h"
+#include "fps_overlay.h"
+#include "frame_rate.h"
+#include "free_cam.h"
+
+namespace launcher {
+
+bool g_show = true;  // settings.toml launcher
+
+namespace {
+
+// colours: the game's 1930s pulp-aviation look, brass and cream on dark walnut under a crimson dusk
+const ImU32 kWhite = IM_COL32(246, 234, 206, 255);   // cream: the selected row
+const ImU32 kGrey = IM_COL32(184, 162, 128, 255);    // faded tan: the other rows
+const ImU32 kAccent = IM_COL32(236, 84, 56, 255);    // crimson: warnings, key capture
+const ImU32 kGold = IM_COL32(222, 178, 96, 255);     // brass: titles, borders
+const ImU32 kGoldDim = IM_COL32(150, 112, 58, 255);
+const ImU32 kHint = IM_COL32(132, 112, 88, 255);
+const ImU32 kShadow = IM_COL32(0, 0, 0, 170);
+
+ImFont* g_title_font = nullptr;  // Georgia Bold when Windows has it, else the default font
+
+// the backdrop: a dusk sky fading from crimson to near black, with art-deco sunburst rays rising from below
+void DrawBackdrop(ImDrawList* dl, ImVec2 size) {
+    ImU32 top = IM_COL32(58, 16, 12, 255), mid = IM_COL32(28, 12, 10, 255), bottom = IM_COL32(10, 7, 6, 255);
+    dl->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(size.x, size.y * 0.55f), top, top, mid, mid);
+    dl->AddRectFilledMultiColor(ImVec2(0, size.y * 0.55f), size, mid, mid, bottom, bottom);
+    ImVec2 c(size.x * 0.5f, size.y * 1.15f);
+    float r = std::max(size.x, size.y) * 1.6f;
+    const int kRays = 36;
+    for (int i = 0; i < kRays; i += 2) {
+        float a0 = 3.14159265f * (1.0f + float(i) / kRays), a1 = 3.14159265f * (1.0f + float(i + 1) / kRays);
+        dl->AddTriangleFilled(c, ImVec2(c.x + std::cos(a0) * r, c.y + std::sin(a0) * r),
+                              ImVec2(c.x + std::cos(a1) * r, c.y + std::sin(a1) * r), IM_COL32(255, 170, 90, 9));
+    }
+    // a vignette darkens the edges
+    float e = size.x * 0.18f;
+    ImU32 dark = IM_COL32(0, 0, 0, 150), clear = IM_COL32(0, 0, 0, 0);
+    dl->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(e, size.y), dark, clear, clear, dark);
+    dl->AddRectFilledMultiColor(ImVec2(size.x - e, 0), size, clear, dark, dark, clear);
+}
+
+// a panel: dark walnut, a double brass border with stepped art-deco corners
+void DrawPanel(ImDrawList* dl, ImVec2 p0, ImVec2 p1, float fs, float scale) {
+    float t = std::max(1.0f, scale);
+    dl->AddRectFilled(ImVec2(p0.x + fs * 0.4f, p0.y + fs * 0.5f), ImVec2(p1.x + fs * 0.4f, p1.y + fs * 0.5f),
+                      IM_COL32(0, 0, 0, 110));  // drop shadow
+    dl->AddRectFilledMultiColor(p0, p1, IM_COL32(40, 25, 18, 245), IM_COL32(40, 25, 18, 245),
+                                IM_COL32(20, 12, 9, 245), IM_COL32(20, 12, 9, 245));
+    dl->AddRect(p0, p1, kGold, 0, 0, t * 2);
+    float in = fs * 0.35f;
+    dl->AddRect(ImVec2(p0.x + in, p0.y + in), ImVec2(p1.x - in, p1.y - in), kGoldDim, 0, 0, t);
+    // stepped corners: three brass steps at each corner
+    float s = fs * 0.45f;
+    for (int corner = 0; corner < 4; corner++) {
+        float sx = corner & 1 ? -1.0f : 1.0f, sy = corner & 2 ? -1.0f : 1.0f;
+        ImVec2 o(corner & 1 ? p1.x - in : p0.x + in, corner & 2 ? p1.y - in : p0.y + in);
+        for (int k = 1; k <= 3; k++) {
+            ImVec2 pts[3] = {ImVec2(o.x + sx * s * k, o.y), ImVec2(o.x + sx * s * k, o.y + sy * s * (4 - k)),
+                             ImVec2(o.x, o.y + sy * s * (4 - k))};
+            dl->AddPolyline(pts, 3, k == 3 ? kGold : kGoldDim, 0, t);
+        }
+    }
+}
+
+// a brass rule with a diamond in the middle
+void DrawRule(ImDrawList* dl, float x0, float x1, float y, float fs, float scale) {
+    float t = std::max(1.0f, scale), m = (x0 + x1) / 2, d = fs * 0.28f;
+    dl->AddLine(ImVec2(x0, y), ImVec2(m - d * 2, y), kGoldDim, t);
+    dl->AddLine(ImVec2(m + d * 2, y), ImVec2(x1, y), kGoldDim, t);
+    dl->AddQuadFilled(ImVec2(m, y - d), ImVec2(m + d, y), ImVec2(m, y + d), ImVec2(m - d, y), kGold);
+}
+
+// the selected row: a crimson bar fading to the right, a brass edge on the left
+void DrawHighlight(ImDrawList* dl, ImVec2 a, ImVec2 b, float fs, float scale) {
+    ImU32 l = IM_COL32(150, 30, 22, 235), r = IM_COL32(70, 16, 12, 200);
+    dl->AddRectFilledMultiColor(a, b, l, r, r, l);
+    dl->AddRectFilled(a, ImVec2(a.x + std::max(2.0f, fs * 0.18f), b.y), kGold);
+    dl->AddLine(ImVec2(a.x, b.y - 1), ImVec2(b.x, b.y - 1), IM_COL32(222, 178, 96, 90), std::max(1.0f, scale));
+}
+
+// letter-spaced capitals, centred on x
+void DrawSpaced(ImDrawList* dl, ImFont* font, float size, float cx, float y, ImU32 col, const char* text, float gap) {
+    float w = 0;
+    for (const char* c = text; *c; c++) w += font->CalcTextSizeA(size, FLT_MAX, 0, c, c + 1).x + gap;
+    float x = cx - (w - gap) / 2;
+    for (const char* c = text; *c; c++) {
+        dl->AddText(font, size, ImVec2(x, y), col, c, c + 1);
+        x += font->CalcTextSizeA(size, FLT_MAX, 0, c, c + 1).x + gap;
+    }
+}
+
+// the title block: the title (RED SKIES) in brass on a crimson ribbon with deco wings, the subtitle below
+void DrawTitle(ImDrawList* dl, ImVec2 p0, ImVec2 p1, float fs, float scale, const char* title, const char* sub) {
+    ImFont* tf = g_title_font ? g_title_font : ImGui::GetFont();
+    float ts = fs * 1.9f, cx = (p0.x + p1.x) / 2, y = p0.y + fs * 1.0f;
+    float tw = 0;
+    for (const char* c = title; *c; c++) tw += tf->CalcTextSizeA(ts, FLT_MAX, 0, c, c + 1).x + fs * 0.25f;
+    float rh = ts * 1.2f, rw = tw / 2 + fs * 1.4f;
+    ImVec2 r0(cx - rw, y - ts * 0.1f), r1(cx + rw, y - ts * 0.1f + rh);
+    float notch = rh * 0.5f;
+    // the ribbon's tails with a notch, then its band
+    ImU32 deep = IM_COL32(96, 16, 12, 255), band = IM_COL32(150, 26, 20, 255);
+    for (int side = -1; side <= 1; side += 2) {
+        float x0 = side < 0 ? r0.x : r1.x, x1 = x0 + side * fs * 1.6f;
+        float top = r0.y + rh * 0.2f, bot = r1.y + rh * 0.2f, mid = (top + bot) / 2, xn = x1 - side * notch * 0.7f;
+        ImVec2 upper[4] = {ImVec2(x0, top), ImVec2(x1, top), ImVec2(xn, mid), ImVec2(x0, mid)};
+        ImVec2 lower[4] = {ImVec2(x0, mid), ImVec2(xn, mid), ImVec2(x1, bot), ImVec2(x0, bot)};
+        dl->AddConvexPolyFilled(upper, 4, deep);
+        dl->AddConvexPolyFilled(lower, 4, deep);
+        // the wings: three brass lines sweeping out from the ribbon
+        for (int k = 0; k < 3; k++) {
+            float wy = r0.y + rh * (0.35f + k * 0.15f), len = fs * (5.0f - k * 1.2f);
+            dl->AddLine(ImVec2(x1 + side * fs * 0.5f, wy), ImVec2(x1 + side * (fs * 0.5f + len), wy), k == 0 ? kGold : kGoldDim,
+                        std::max(1.0f, scale) * (k == 0 ? 2.0f : 1.0f));
+        }
+    }
+    dl->AddRectFilledMultiColor(r0, r1, band, band, deep, deep);
+    dl->AddRect(r0, r1, kGold, 0, 0, std::max(1.0f, scale));
+    DrawSpaced(dl, tf, ts, cx + fs * 0.06f, y + fs * 0.08f, kShadow, title, fs * 0.25f);
+    DrawSpaced(dl, tf, ts, cx, y, kGold, title, fs * 0.25f);
+    DrawSpaced(dl, ImGui::GetFont(), fs * 0.85f, cx, r1.y + fs * 0.45f, kWhite, sub, fs * 0.22f);
+}
+
+struct Choice {
+    uint32_t value;
+    const char* label;
+};
+
+const Choice kDisplay[] = {{uint32_t(app::DisplayMode::Borderless), "Borderless"},
+                           {uint32_t(app::DisplayMode::Fullscreen), "Fullscreen"},
+                           {uint32_t(app::DisplayMode::Windowed), "Windowed"}};
+const uint32_t kResolutions[][2] = {{0, 0},       {1280, 720},  {1600, 900},  {1920, 1080}, {2560, 1080},
+                                    {2560, 1440}, {3440, 1440}, {3840, 1600}, {3840, 2160}, {5120, 1440}};
+const Choice kRender[] = {{50, "50%"},  {75, "75%"},   {100, "100% (native)"}, {150, "150% (1.5x supersampling)"},
+                          {200, "200% (2x supersampling)"}, {300, "300% (3x supersampling)"}};
+const Choice kSharpens[] = {{0, "Off"}, {25, "25%"}, {50, "50%"}, {75, "75%"}, {100, "100%"}};
+const Choice kAniso[] = {{0, "Game default"}, {2, "2x"}, {4, "4x"}, {8, "8x"}, {16, "16x"}};
+const Choice kFps[] = {{30, "30 (original)"}, {60, "60"}, {120, "120"}, {144, "144"}, {165, "165"}, {240, "240"}};
+const Choice kFovs[] = {{80, "80%"}, {90, "90%"}, {100, "100% (original)"}, {110, "110%"}, {120, "120%"}, {130, "130%"}};
+const Choice kSways[] = {{0, "Off"}, {25, "25%"}, {50, "50%"}, {75, "75%"}, {100, "100% (original)"}};
+const Choice kDevices[] = {{0, "Auto"}, {1, "Controller"}, {2, "Keyboard and mouse"}};
+const Choice kKeyPlayers[] = {{1, "Player 1"}, {2, "Player 2"}, {3, "Player 3"}, {4, "Player 4"}};
+const Choice kMouseModes[] = {{0, "Off"}, {1, "Left stick (steer)"}, {2, "Right stick (roll, maneuvers)"}};
+const Choice kMice[] = {{50, "50%"}, {75, "75%"}, {100, "100%"}, {150, "150%"}, {200, "200%"}, {300, "300%"}};
+const Choice kLanguages[] = {{1, "English"}, {3, "German (text and voices)"}, {4, "French (text and voices)"},
+                             {7, "Korean (text)"}, {8, "Chinese, traditional (text)"}};
+const Choice kDraws[] = {{100, "100% (original)"}, {150, "150%"}, {200, "200%"}, {250, "250%"}, {300, "300%"},
+                         {400, "400%"}, {500, "500%"}};
+// anti-aliasing: the upscalers at native resolution (quality "native"), or none
+struct AaMode {
+    const char* upscaler;
+    const char* label;
+};
+const AaMode kAaModes[] = {{"auto", "Auto (best for your GPU)"},
+                           {"dlss", "NVIDIA DLAA"},
+                           {"fsr", "AMD FSR Native AA"},
+                           {"xess", "Intel XeSS Native AA"},
+                           {"off", "Off"}};
+// the mode the settings make, or -1 while an upscaler renders below native (set on the Advanced graphics page)
+int AaIndex(const app::Settings& s) {
+    if (s.upscaler != "off" && s.upscaler_quality != "native") return -1;
+    for (size_t i = 0; i < std::size(kAaModes); i++)
+        if (s.upscaler == kAaModes[i].upscaler) return int(i);
+    return 0;
+}
+const Choice kAudio[] = {{0, "Automatic"}, {1, "Stereo"}, {2, "5.1 surround"}, {3, "Mono"}};
+
+// every setting and action of the main panel; the tabs (Tabs) group them
+enum Row {
+    kStart, kGame,
+    // CHEATS
+    kCheatPlanes, kCheatKeys, kCheatAmmo, kCheatBoost, kCheatHealth, kCheatMoney, kCheatTokens,
+    // CONTROLS
+    kCrash, kDevice, kBindings, kFreeCamPage, kKeyPlayer, kMouseMode, kMousePitch, kMouse, kTriggers,
+    // DISPLAY
+    kAspect, kDisplayMode, kFpsCounter, kFpsScale, kFrameRate, kHud, kHudScale, kShowHud, kRenderRes, kResolution,
+    kVsync,
+    // GRAPHICS
+    kDumpGame, kDumpCodec, kAntiAlias, kSway, kDrawDistance, kFov, kModernPage, kSharpen, kFiltering, kTextures,
+    kPreload, kVideoUpscale,
+    // LAUNCHER
+    kLauncherAtStart, kReset,
+    // SOUND AND LANGUAGE
+    kAudioOut, kLanguage, kSubsPage,
+    kQuit, kRows };
+
+template <size_t N>
+int IndexOf(const Choice (&c)[N], uint32_t v) {
+    for (size_t i = 0; i < N; i++)
+        if (c[i].value == v) return int(i);
+    return 0;
+}
+template <size_t N>
+uint32_t Step(const Choice (&c)[N], uint32_t v, int d) {
+    return c[(IndexOf(c, v) + d + int(N)) % int(N)].value;
+}
+
+HWND g_hwnd = nullptr;
+int g_input_cooldown = 0;  // frames that ignore input after the file dialog closes
+bool g_reset_armed = false;  // Reset settings: the first Enter asks, the second resets
+
+// a path as UTF-8 in a std::string (C++20's u8string is std::u8string)
+std::string Utf8(const std::filesystem::path& p) {
+    std::u8string u = p.u8string();
+    return std::string(reinterpret_cast<const char*>(u.data()), u.size());
+}
+
+// the game the player chose (game_path); nothing is assumed: blank until they pick one. Probed once per change
+struct GameState {
+    std::filesystem::path path;
+    app::GameProbe probe = app::GameProbe::Missing;
+    bool probed = false;
+} g_game;
+
+void ProbeGame() {
+    const app::Settings& s = app::Get();
+    g_game.path = s.game_path.empty() ? std::filesystem::path() : std::filesystem::u8path(s.game_path);
+    g_game.probe = g_game.path.empty() ? app::GameProbe::Missing : app::ProbeGame(g_game.path);
+    g_game.probed = true;
+}
+
+bool GameReady() { return g_game.probe != app::GameProbe::Missing; }
+
+// the Dump row: whether a run wrote everything, looked at again after each run
+struct DumpState {
+    bool running = false, done = false;
+};
+DumpState DumpRow() {
+    static bool was_running = true, done = false;
+    bool running = game_dump::Running();
+    if (was_running && !running) done = game_dump::Done();
+    was_running = running;
+    return {running, done};
+}
+
+// a file dialog for the disc image or the extracted game's default.xbe; true when a game was picked
+bool BrowseGame() {
+    wchar_t file[MAX_PATH] = {};
+    OPENFILENAMEW of{sizeof(of)};
+    of.hwndOwner = g_hwnd;
+    of.lpstrFilter = L"Crimson Skies disc image or default.xbe\0*.iso;default.xbe\0Disc image (*.iso)\0*.iso\0All files\0*.*\0";
+    of.lpstrFile = file;
+    of.nMaxFile = MAX_PATH;
+    of.lpstrTitle = L"Choose your Crimson Skies: High Road to Revenge disc image (.iso) or default.xbe";
+    of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    bool picked = GetOpenFileNameW(&of) != 0;
+    // the key or click that closed the dialog (Enter, the double-click's second click) must not reach the launcher:
+    // it would select the Game row again and reopen the dialog
+    MSG m;
+    while (PeekMessageW(&m, g_hwnd, WM_KEYFIRST, WM_KEYLAST, PM_REMOVE)) {}
+    while (PeekMessageW(&m, g_hwnd, WM_MOUSEFIRST, WM_MOUSELAST, PM_REMOVE)) {}
+    ImGuiIO& io = ImGui::GetIO();
+    io.ClearEventsQueue();
+    io.ClearInputKeys();
+    io.ClearInputMouse();
+    g_input_cooldown = 15;
+    if (!picked) return false;
+    std::filesystem::path chosen(file);
+    if (chosen.filename() == L"default.xbe") chosen = chosen.parent_path();  // an extracted game: its folder
+    app::Get().game_path = Utf8(chosen);
+    app::Save();
+    ProbeGame();
+    return true;
+}
+
+std::string ShortPath(const std::filesystem::path& p, size_t max) {
+    std::string s = Utf8(p);
+    return s.size() <= max ? s : "..." + s.substr(s.size() - (max - 3));
+}
+
+int ResolutionIndex(const app::Settings& s) {
+    for (size_t i = 0; i < std::size(kResolutions); i++)
+        if (kResolutions[i][0] == s.width && kResolutions[i][1] == s.height) return int(i);
+    return 0;
+}
+
+const char* Label(int row) {
+    switch (row) {
+        case kStart: return "START GAME";
+        case kGame: return "Game";
+        case kDisplayMode: return "Display mode";
+        case kResolution: return "Resolution";
+        case kAspect: return "Aspect ratio";
+        case kRenderRes: return "Render resolution";
+        case kAntiAlias: return "Anti-aliasing";
+        case kSharpen: return "Sharpening";
+        case kFiltering: return "Texture filtering";
+        case kTextures: return "Texture pack";
+        case kPreload: return "Preload texture pack";
+        case kVideoUpscale: return "Video upscaling";
+        case kDumpGame: return "Dump textures and videos";
+        case kDumpCodec: return "Dump videos as";
+        case kDrawDistance: return "Draw distance";
+        case kModernPage: return "Advanced graphics";
+        case kSubsPage: return "Subtitles";
+        case kVsync: return "VSync";
+        case kFrameRate: return "Frame rate";
+        case kFov: return "Field of view";
+        case kHud: return "HUD shape";
+        case kHudScale: return "HUD size";
+        case kFpsScale: return "FPS counter size";
+        case kShowHud: return "HUD";
+        case kSway: return "Camera sway";
+        case kFpsCounter: return "FPS counter";
+        case kDevice: return "Input device";
+        case kKeyPlayer: return "Keyboard player";
+        case kBindings: return "Key bindings";
+        case kFreeCamPage: return "Free camera settings";
+        case kMouseMode: return "Mouse moves";
+        case kMouse: return "Mouse sensitivity";
+        case kMousePitch: return "Mouse pitch";
+        case kTriggers: return "Trigger rumble";
+        case kCrash: return "Crash rumble";
+        case kCheatHealth: return "Unlimited health";
+        case kCheatAmmo: return "Unlimited ammo";
+        case kCheatBoost: return "Unlimited boost";
+        case kCheatPlanes: return "All planes";
+        case kCheatMoney: return "Unlimited money";
+        case kCheatTokens: return "Unlimited tokens";
+        case kCheatKeys: return "Cheat keys in game";
+        case kAudioOut: return "Audio output";
+        case kLanguage: return "Language";
+        case kLauncherAtStart: return "Launcher at startup";
+        case kReset: return "Reset settings";
+        case kQuit: return "Quit";
+    }
+    return "";
+}
+
+
+// The dump's progress, shown on every page above the note while it runs and for a few seconds after it ends: a bar,
+// percent, time so far and time left, and what it is doing now
+struct DumpStrip {
+    bool shown = false, running = false, failed = false;
+    double p = 0, start_t = 0, start_p = 0, ended_t = -1e9;
+};
+DumpStrip g_strip;
+
+void UpdateDumpStrip() {
+    DumpStrip& s = g_strip;
+    double now = ImGui::GetTime();
+    bool running = game_dump::Running();
+    if (running && !s.running) {
+        s.start_t = now;
+        s.start_p = game_dump::Progress();
+    }
+    if (!running && s.running) s.ended_t = now;
+    s.running = running;
+    s.failed = !running && game_dump::Failed();
+    if (running) s.p = std::clamp(game_dump::Progress(), 0.0, 1.0);
+    s.shown = running || now - s.ended_t < (s.failed ? 30.0 : 8.0);
+}
+
+// a page's note under its rule: wrapped to the panel's width, at most three lines
+void DrawNote(ImDrawList* dl, float x0, float x1, float y, float y_end, const char* text) {
+    dl->PushClipRect(ImVec2(x0, y), ImVec2(x1, y_end), true);
+    dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(x0, y), kGrey, text, nullptr, x1 - x0);
+    dl->PopClipRect();
+}
+
+float DumpStripHeight(float fs) { return g_strip.shown ? fs * 3.4f : 0.0f; }
+
+std::string Duration(double sec) {
+    char b[48];
+    long s = long(sec + 0.5);
+    if (s >= 86400) std::snprintf(b, sizeof b, "%ldd %ldh", s / 86400, s % 86400 / 3600);
+    else if (s >= 3600) std::snprintf(b, sizeof b, "%ldh %02ldm", s / 3600, s % 3600 / 60);
+    else if (s >= 60) std::snprintf(b, sizeof b, "%ldm %02lds", s / 60, s % 60);
+    else std::snprintf(b, sizeof b, "%lds", s);
+    return b;
+}
+
+void DrawDumpStrip(ImDrawList* dl, float x0, float x1, float y, float fs, float scale) {
+    const DumpStrip& s = g_strip;
+    if (!s.shown) return;
+    const char* name = "Dumping textures and videos";
+    dl->PushClipRect(ImVec2(x0, y), ImVec2(x1, y + fs * 3.4f), true);
+    char head[160];
+    double now = ImGui::GetTime(), elapsed = (s.running ? now : s.ended_t) - s.start_t;
+    if (s.running) std::snprintf(head, sizeof head, "%s  -  %d%%", name, int(s.p * 100));
+    else std::snprintf(head, sizeof head, "%s  -  %s", name, s.failed ? "stopped" : "done");
+    dl->AddText(ImVec2(x0, y + fs * 0.2f), s.failed ? kAccent : kGold, head);
+    std::string times = Duration(std::max(0.0, elapsed));
+    double gained = s.p - s.start_p;
+    if (s.running && elapsed > 15 && gained > 0.002)
+        times += "  -  about " + Duration(elapsed * (1 - s.p) / gained) + " left";
+    else if (s.running) times += "  -  working out the time left";
+    float tw = ImGui::CalcTextSize(times.c_str()).x;
+    dl->AddText(ImVec2(x1 - tw, y + fs * 0.2f), kGrey, times.c_str());
+    // the bar: a dark track, a brass fill, a thin edge
+    float by = y + fs * 1.45f, bh = std::max(3.0f, fs * 0.45f), t = std::max(1.0f, scale);
+    dl->AddRectFilled(ImVec2(x0, by), ImVec2(x1, by + bh), IM_COL32(30, 18, 12, 220));
+    float fill = s.running ? float(s.p) : s.failed ? float(s.p) : 1.0f;
+    if (fill > 0) dl->AddRectFilled(ImVec2(x0, by), ImVec2(x0 + (x1 - x0) * fill, by + bh), s.failed ? kAccent : kGold);
+    dl->AddRect(ImVec2(x0, by), ImVec2(x1, by + bh), kGoldDim, 0, 0, t);
+    dl->AddText(ImVec2(x0, by + bh + fs * 0.3f), kGrey, game_dump::Message().c_str());
+    dl->PopClipRect();
+}
+
+// a size for people: 850 MB, 1.4 GB
+std::string SizeText(uint64_t b) {
+    char t[32];
+    if (b >= (1ull << 30)) std::snprintf(t, sizeof t, "%.1f GB", double(b) / (1ull << 30));
+    else std::snprintf(t, sizeof t, "%.0f MB", std::max(1.0, double(b) / (1 << 20)));
+    return t;
+}
+
+// what the dump writes and what is there: textures, videos in the chosen format, disk space
+std::string DumpSizes() {
+    game_dump::Sizes z = game_dump::Estimate();
+    if (!z.ready) return "Measuring what the dump writes...";
+    if (z.textures == 0 && z.videos == 0) return z.error;
+    bool mp4 = app::Get().dump_video_format == 1;
+    uint64_t videos = mp4 ? z.videos_mp4 : z.videos_raw;
+    char t[512];
+    std::snprintf(t, sizeof t,
+                  "Size: about %s in all. Textures: %zu PNGs, about %s (%zu written). Videos: %zu, %d min, %s%s as %s "
+                  "(%zu written). In the dumps folders now: %s. Free on the drive: %s.",
+                  SizeText(z.textures_bytes + videos).c_str(), z.textures, SizeText(z.textures_bytes).c_str(),
+                  z.textures_written, z.videos, int(z.video_seconds / 60 + 0.5), mp4 ? "about " : "",
+                  SizeText(videos).c_str(), mp4 ? "lossless MP4" : "Bink files", z.videos_written,
+                  SizeText(z.written_bytes).c_str(), SizeText(z.free_bytes).c_str());
+    std::string s = t;
+    if (z.free_bytes && z.free_bytes < z.textures_bytes + videos) s += " Not enough free space for all of it.";
+    return s;
+}
+
+const char* Note(int row) {
+    switch (row) {
+        case kStart:
+            return GameReady() ? "Start Red Skies with these settings."
+                               : "Choose your game first: the Game row on the Game tab.";
+        case kGame:
+            switch (g_game.probe) {
+                case app::GameProbe::Match: return "Your disc image or game folder. Enter or a click picks another.";
+                case app::GameProbe::OtherRelease: return "A different release than this build was made for: it may crash. Enter to pick another.";
+                default: return "No game chosen yet. Enter or a click: pick your disc image (.iso), or default.xbe in your extracted game folder.";
+            }
+        case kDisplayMode: return "Borderless fullscreen, exclusive fullscreen or a window.";
+        case kResolution: return "The window's size. Desktop follows your screen.";
+        case kAspect: return "Fill uses your screen's shape. Original 4:3 shows the game as on a 4:3 TV, bars at the sides.";
+        case kRenderRes: return "Of the output height. Above 100% renders bigger and scales down: smooth edges, more GPU.";
+        case kAntiAlias:
+            return "Temporal anti-aliasing at full resolution from your graphics card's maker: NVIDIA DLAA (RTX), AMD FSR "
+                   "Native AA (FSR 4 on RX 9000, FSR 3.1 on any card) or Intel XeSS Native AA (any card). Auto picks yours; "
+                   "one that can't run on your card falls back to another. Upscaling instead is on the Advanced graphics page.";
+        case kSharpen: return "AMD RCAS sharpening of the final picture, on top of any upscaler.";
+        case kFiltering: return "Anisotropic filtering: sharper textures at an angle, like the ground below you.";
+        case kTextures: return "Images in textures\\replacement replace the game's. Save writes the game's to textures\\dumps.";
+        case kPreload:
+            return "On: every image in textures\\replacement is decoded and put on the graphics card as the game starts, "
+                   "and kept until you quit, so no texture ever shows the original first. Uses more video and system "
+                   "memory (the FPS counter, F2, shows how much). Off: images load as the game first draws them, "
+                   "decoded ahead in the background as far as memory allows.";
+        case kVideoUpscale: return "Cutscenes and stills: bicubic upscaling and deinterlacing instead of a plain stretch.";
+        case kDumpCodec: {
+            static std::string note;  // the returned pointer outlives this frame's call
+            game_dump::Sizes z = game_dump::Estimate();
+            std::string raw = z.ready && z.videos ? " (" + SizeText(z.videos_raw) + ")" : "";
+            std::string mp4 = z.ready && z.videos ? " (about " + SizeText(z.videos_mp4) + ")" : "";
+            note = "Raw" + raw + ": each cutscene's Bink file (.bik) copied as it is, in seconds. MP4" + mp4 +
+                   ": converted with nothing lost (lossless H.264 and ALAC sound, FFmpeg's fastest settings; FFmpeg, "
+                   "119 MB, downloaded once), for editing and upscaling. Videos already in movies\\dumps stay: delete "
+                   "them to write them again.";
+            return note.c_str();
+        }
+        case kDumpGame: {
+            static std::string note;  // the returned pointer outlives this frame's call
+            DumpState st = DumpRow();
+            if (st.running) note = game_dump::Message() + "   Enter stops; what is written stays.";
+            else if (game_dump::Failed()) note = game_dump::Message() + "   Enter carries on.";
+            else if (st.done)
+                note = "Every texture is in textures\\dumps and every cutscene in movies\\dumps. An edited copy under the same name in textures\\replacement or movies\\replacement is used instead, a cutscene's with its own sound if it has a track. Enter writes what is missing again. " + DumpSizes();
+            else
+                note = "Writes every texture in the game's level files as a PNG into textures\\dumps, and every cutscene into movies\\dumps: as it is (its Bink .bik file) or as lossless MP4 (Dump videos as). Edited copies go into textures\\replacement (same names) and movies\\replacement (as <name>.mp4). " + DumpSizes();
+            return note.c_str();
+        }
+        case kDrawDistance: return "How far the world is drawn, and its fog pushed back with it. 100% is the original; far settings cost frame rate.";
+        case kModernPage: return "Upscaling, frame generation, ray tracing, the modern sky and water, effects and HDR.";
+        case kSubsPage: return "Subtitles under the speaker's plane or on the screen's edge toward them, captions for sounds and music.";
+        case kVsync: return "Wait for the monitor's refresh. Off can tear.";
+        case kFrameRate: return "The game was made for 30. Higher is smoother; set it to your monitor's refresh.";
+        case kSway: return "The camera's turbulence sway. Lower it if the motion makes you feel sick.";
+        case kFov: return "How much of the world you see. Wider can help with motion sickness.";
+        case kHud: return "On wide screens: Fit keeps the HUD and menus in shape, centered. Stretch fills the width.";
+        case kShowHud: return "The game's HUD in missions: the radar, gauges, markers and messages. Off hides them for a clean view; the game's menus still show.";
+        case kFpsCounter: return "Frame rate in the corner. F2 shows or hides it in game.";
+        case kHudScale:
+            return "Makes the HUD bigger or smaller, every part in its own shape. Gauges, the radar and the score grow "
+                   "from their own corner or edge and stay on screen; target brackets, the aim and messages grow where "
+                   "they are; centred titles keep their centre. Full-screen pictures and videos keep their size.";
+        case kFpsScale: return "The size of the FPS counter and the on-screen notes (screenshots and the like), on top of your screen's scale.";
+        case kDevice: return "Auto: both work, and the controller only vibrates when you used it last.";
+        case kKeyPlayer: return "Local multiplayer: Player 2 puts the keyboard and mouse beside controller 1 (player 1).";
+        case kBindings: return "Enter or a click: choose the keys for every control, and one for each aerial maneuver.";
+        case kFreeCamPage: return "The free camera flies away from your plane while the game is paused by the in-game menu (Insert): its speed, look and keys.";
+        case kMouseMode: return "Right stick: a quick mouse move down does the Immelmann. Ctrl (rebindable) holds it.";
+        case kMouse: return "How far moving the mouse pushes the stick.";
+        case kMousePitch: return "With the mouse on the left stick: moving it up and down pitches the nose too.";
+        case kTriggers: return "Xbox One / Series controllers: the triggers vibrate with the guns, afterburner and crashes.";
+        case kCrash: return "Makes crashes a strong jolt; the game's own crash rumble is very short.";
+        case kCheatHealth: return "The game's own god cheat, on from the next time you spawn.";
+        case kCheatAmmo: return "Your secondary weapon (rockets and the like) never runs out.";
+        case kCheatBoost: return "Your afterburner never runs out.";
+        case kCheatPlanes: return "Every plane unlocked and upgradable. Your save keeps its own unlocks, plus any upgrades you buy.";
+        case kCheatMoney: return "999,999 money and buying costs nothing. Your save keeps its real money.";
+        case kCheatTokens: return "999 upgrade tokens and upgrades cost none. Your save keeps its real tokens.";
+        case kCheatKeys: return "F5 health, F6 ammo, F7 boost, F8 planes, F9 money, F10 tokens turn each cheat on or off while you play.";
+        case kAudioOut: return "Automatic follows your Windows speaker setup.";
+        case kLanguage: return "The game's language. Korean and Chinese have English voices.";
+        case kLauncherAtStart: return "Off starts the game directly. Back on: launcher = true in settings.toml.";
+        case kReset:
+            return g_reset_armed ? "Enter again: every setting back to its default. Your game, key bindings and saves stay."
+                                 : "Every setting back to its default. Your game, key bindings and saves stay.";
+        case kQuit: return "Close without starting the game.";
+    }
+    return "";
+}
+
+std::string Value(int row) {
+    const app::Settings& s = app::Get();
+    char b[64];
+    switch (row) {
+        case kGame:
+            if (g_game.probe == app::GameProbe::Missing) return "";  // blank until the player picks their game
+            return ShortPath(g_game.path, 44) + (g_game.probe == app::GameProbe::Match ? "" : "  (other release)");
+        case kDisplayMode: return kDisplay[IndexOf(kDisplay, uint32_t(s.display_mode))].label;
+        case kResolution: {
+            int i = ResolutionIndex(s);
+            if (!s.width || !s.height) return "Desktop";
+            if (i == 0) std::snprintf(b, sizeof b, "%ux%u", s.width, s.height);
+            else std::snprintf(b, sizeof b, "%ux%u", kResolutions[i][0], kResolutions[i][1]);
+            return b;
+        }
+        case kAspect: return s.original_aspect ? "Original 4:3" : "Fill the screen";
+        case kRenderRes: return kRender[IndexOf(kRender, s.render_percent)].label;
+        case kAntiAlias: {
+            int i = AaIndex(s);
+            return i >= 0 ? kAaModes[i].label : "Upscaling (Advanced graphics)";
+        }
+        case kSharpen: return kSharpens[IndexOf(kSharpens, s.sharpening)].label;
+        case kFiltering: return kAniso[IndexOf(kAniso, s.aniso)].label;
+        case kTextures: return !s.custom_textures ? "Off" : s.dump_textures ? "On, save the game's textures" : "On";
+        case kPreload: return s.preload_textures ? "On" : "Off";
+        case kVideoUpscale: return s.upscale_videos ? "On" : "Off";
+        case kDumpCodec: return s.dump_video_format == 1 ? "MP4 (lossless)" : "Raw (.bik)";
+        case kDumpGame: {
+            DumpState st = DumpRow();
+            if (st.running) {
+                std::snprintf(b, sizeof b, "Dumping... %d%%", int(game_dump::Progress() * 100));
+                return b;
+            }
+            if (!GameReady()) return "Needs the game";
+            if (game_dump::Failed()) return "Stopped - carry on";
+            if (st.done) return "Done - dump again";
+            game_dump::Sizes z = game_dump::Estimate();
+            if (!z.ready || (!z.textures && !z.videos)) return "Dump";
+            uint64_t all = z.textures_bytes + (s.dump_video_format == 1 ? z.videos_mp4 : z.videos_raw);
+            std::snprintf(b, sizeof b, "Dump - about %s", SizeText(all).c_str());
+            return b;
+        }
+        case kDrawDistance: return kDraws[IndexOf(kDraws, s.draw_distance)].label;
+        case kModernPage:
+        case kSubsPage: return ">";
+        case kVsync: return s.vsync ? "On" : "Off";
+        case kFrameRate: return kFps[IndexOf(kFps, frame_rate::Fps())].label;
+        case kSway: return kSways[IndexOf(kSways, std::min(frame_rate::g_sway, 100u))].label;
+        case kFov: return kFovs[IndexOf(kFovs, widescreen::Fov())].label;
+        case kHud: return s.fit_hud ? "Fit" : "Stretch";
+        case kHudScale:
+            std::snprintf(b, sizeof b, s.hud_scale == 100 ? "%u%% (original)" : "%u%%", s.hud_scale);
+            return b;
+        case kFpsScale:
+            std::snprintf(b, sizeof b, "%u%%", s.overlay_scale);
+            return b;
+        case kShowHud: return free_cam::g_show_hud ? "On" : "Off";
+        case kFpsCounter: return fps_overlay::g_show ? "On" : "Off";
+        case kDevice: return kDevices[IndexOf(kDevices, kbm::g_device)].label;
+        case kKeyPlayer: return kKeyPlayers[IndexOf(kKeyPlayers, kbm::g_player)].label;
+        case kMouseMode: return kMouseModes[IndexOf(kMouseModes, kbm::g_mouse_mode)].label;
+        case kMouse: return kMice[IndexOf(kMice, kbm::g_mouse ? kbm::g_mouse : 100)].label;
+        case kMousePitch: return kbm::g_mouse_pitch ? "On" : "Off";
+        case kTriggers: return feedback::g_triggers ? "On" : "Off";
+        case kCrash: return feedback::g_crash ? "Stronger" : "Original";
+        case kCheatHealth: return cheats::g_health ? "On" : "Off";
+        case kCheatAmmo: return cheats::g_ammo ? "On" : "Off";
+        case kCheatBoost: return cheats::g_boost ? "On" : "Off";
+        case kCheatPlanes: return cheats::g_planes ? "On" : "Off";
+        case kCheatMoney: return cheats::g_money ? "On" : "Off";
+        case kCheatTokens: return cheats::g_tokens ? "On" : "Off";
+        case kCheatKeys: return cheats::g_keys ? "On" : "Off";
+        case kAudioOut: return kAudio[IndexOf(kAudio, s.audio_output)].label;
+        case kLanguage: return kLanguages[IndexOf(kLanguages, s.language)].label;
+        case kLauncherAtStart: return g_show ? "On" : "Off";
+        case kReset: return g_reset_armed ? "Press again to reset" : "";
+    }
+    return "";
+}
+
+void Change(int row, int d) {
+    app::Settings& s = app::Get();
+    switch (row) {
+        case kDisplayMode: s.display_mode = app::DisplayMode(Step(kDisplay, uint32_t(s.display_mode), d)); break;
+        case kResolution: {
+            int n = int(std::size(kResolutions)), i = (ResolutionIndex(s) + d + n) % n;
+            s.width = kResolutions[i][0];
+            s.height = kResolutions[i][1];
+            break;
+        }
+        case kAspect: s.original_aspect = !s.original_aspect; break;
+        case kRenderRes: s.render_percent = Step(kRender, s.render_percent, d); break;
+        case kAntiAlias: {
+            const int n = int(std::size(kAaModes));
+            int i = AaIndex(s);
+            i = i < 0 ? (d > 0 ? 0 : n - 1) : (i + d + n) % n;
+            s.upscaler = kAaModes[i].upscaler;
+            if (s.upscaler != "off") s.upscaler_quality = "native";
+            break;
+        }
+        case kSharpen: s.sharpening = Step(kSharpens, s.sharpening, d); break;
+        case kFiltering: s.aniso = Step(kAniso, s.aniso, d); break;
+        case kTextures: {  // Off, On, On + dump
+            int i = !s.custom_textures ? 0 : s.dump_textures ? 2 : 1;
+            i = (i + d + 3) % 3;
+            s.custom_textures = i > 0;
+            s.dump_textures = i == 2;
+            break;
+        }
+        case kPreload: s.preload_textures = !s.preload_textures; break;
+        case kVideoUpscale: s.upscale_videos = !s.upscale_videos; break;
+        case kDumpCodec: s.dump_video_format = s.dump_video_format ? 0 : 1; break;
+        case kDrawDistance: s.draw_distance = Step(kDraws, s.draw_distance, d); break;
+        case kVsync: s.vsync = !s.vsync; break;
+        case kFrameRate: frame_rate::g_fps = Step(kFps, frame_rate::Fps(), d); break;
+        case kSway: frame_rate::g_sway = Step(kSways, std::min(frame_rate::g_sway, 100u), d); break;
+        case kFov: widescreen::g_fov = Step(kFovs, widescreen::Fov(), d); break;
+        case kHud: s.fit_hud = !s.fit_hud; break;
+        case kHudScale: s.hud_scale = std::clamp(s.hud_scale + uint32_t(d * 10), 50u, 200u); break;
+        case kFpsScale: s.overlay_scale = std::clamp(s.overlay_scale + uint32_t(d * 25), 50u, 300u); break;
+        case kShowHud: free_cam::g_show_hud = !free_cam::g_show_hud; break;
+        case kFpsCounter: fps_overlay::g_show = !fps_overlay::g_show; break;
+        case kDevice: kbm::g_device = Step(kDevices, kbm::g_device, d); break;
+        case kKeyPlayer: kbm::g_player = Step(kKeyPlayers, kbm::g_player, d); break;
+        case kMouseMode: kbm::g_mouse_mode = Step(kMouseModes, kbm::g_mouse_mode, d); break;
+        case kMouse: kbm::g_mouse = Step(kMice, kbm::g_mouse ? kbm::g_mouse : 100, d); break;
+        case kMousePitch: kbm::g_mouse_pitch = !kbm::g_mouse_pitch; break;
+        case kTriggers: feedback::g_triggers = !feedback::g_triggers; break;
+        case kCrash: feedback::g_crash = !feedback::g_crash; break;
+        case kCheatHealth: cheats::g_health = !cheats::g_health; break;
+        case kCheatAmmo: cheats::g_ammo = !cheats::g_ammo; break;
+        case kCheatBoost: cheats::g_boost = !cheats::g_boost; break;
+        case kCheatPlanes: cheats::g_planes = !cheats::g_planes; break;
+        case kCheatMoney: cheats::g_money = !cheats::g_money; break;
+        case kCheatTokens: cheats::g_tokens = !cheats::g_tokens; break;
+        case kCheatKeys: cheats::g_keys = !cheats::g_keys; break;
+        case kAudioOut:
+            s.audio_output = Step(kAudio, s.audio_output, d);
+            audio::SetOutputMode(s.audio_output);  // live: the output reopens in the new mode
+            break;
+        case kLanguage: s.language = Step(kLanguages, s.language, d); break;
+        case kLauncherAtStart: g_show = !g_show; break;
+        default: return;
+    }
+    app::Save();
+}
+
+// Enter or a click on Dump: stop a run, else dump what is missing
+void DumpAction() {
+    if (game_dump::Running()) game_dump::Stop();
+    else if (GameReady()) game_dump::Start();
+}
+
+bool HasOption(int row) {
+    return row != kStart && row != kGame && row != kQuit && row != kBindings && row != kFreeCamPage && row != kReset &&
+           row != kModernPage &&
+           row != kSubsPage && row != kDumpGame;
+}
+
+// the second press of Reset settings; the launcher's own rows show the defaults at once
+void ResetSettings() {
+    app::ResetToDefaults({"launcher"});
+    app::Save();
+    g_reset_armed = false;
+}
+
+enum class Result { Pending, Start, Quit };
+
+// the key bindings page: every keyboard and mouse control, chosen by pressing the key
+bool g_bindings = false;      // the page is open
+int g_bsel = 0;               // its row: the actions, then Reset, then Back
+int g_capture = -1;           // the action waiting for a key
+bool g_wait_release = false;  // a press that just acted must be let go before the next one counts
+bool g_prev_down[256] = {};
+
+std::vector<kbm::Action>* g_bind_list = nullptr;  // the page's actions: the plane's or the free camera's
+void (*g_bind_reset)() = nullptr;
+const char* g_bind_title = "KEY BINDINGS";
+
+void OpenBindings(std::vector<kbm::Action>& list = kbm::Actions(), void (*reset)() = kbm::ResetBindings,
+                  const char* title = "KEY BINDINGS") {
+    g_bind_list = &list;
+    g_bind_reset = reset;
+    g_bind_title = title;
+    g_bindings = true;
+    g_bsel = 0;
+    g_capture = -1;
+    g_wait_release = true;
+}
+
+// a key or mouse button pressed since the last frame, or 0
+int NewKey() {
+    int found = 0;
+    for (int vk = 1; vk < 255; vk++) {
+        if (vk == VK_LSHIFT || vk == VK_RSHIFT || vk == VK_LCONTROL || vk == VK_RCONTROL || vk == VK_LMENU ||
+            vk == VK_RMENU)
+            continue;  // the generic Shift / Ctrl / Alt are bound instead
+        bool down = (GetAsyncKeyState(vk) & 0x8000) != 0;
+        if (down && !g_prev_down[vk] && !found) found = vk;
+        g_prev_down[vk] = down;
+    }
+    return found;
+}
+
+bool AnyKeyDown() {
+    for (int vk = 1; vk < 255; vk++)
+        if (GetAsyncKeyState(vk) & 0x8000) return true;
+    return false;
+}
+
+// ------------------------------------------------------------ value widgets, shared by the main panel and the pages
+// What a row's value is, so it looks like what it does: a switch for On / Off, a picker with arrows on both sides for a
+// list of choices, "Open" for a page of its own, plain text for an action or a status.
+enum class Kind { Toggle, Choice, Open, Text };
+
+Kind KindOfValue(const std::string& v) {
+    return v == "On" || v == "Off" ? Kind::Toggle : v == ">" ? Kind::Open : Kind::Choice;
+}
+
+// a filled triangle pointing left (dir -1) or right (dir 1), centred on c
+void DrawArrow(ImDrawList* dl, ImVec2 c, float s, int dir, ImU32 col) {
+    dl->AddTriangleFilled(ImVec2(c.x + dir * s * 0.5f, c.y), ImVec2(c.x - dir * s * 0.5f, c.y - s * 0.6f),
+                          ImVec2(c.x - dir * s * 0.5f, c.y + s * 0.6f), col);
+}
+
+// the value right-aligned at `right`, vertically centred on cy. Returns where it starts; *back_x: a click left of it
+// steps back (the picker's left arrow), else -FLT_MAX
+float DrawValue(ImDrawList* dl, float right, float cy, const std::string& v, Kind kind, bool sel, ImU32 text_col,
+                float fs, float scale, float* back_x = nullptr) {
+    float t = std::max(1.0f, scale);
+    if (back_x) *back_x = -FLT_MAX;
+    ImVec2 ts = ImGui::CalcTextSize(v.c_str());
+    switch (kind) {
+        case Kind::Toggle: {
+            bool on = v == "On";
+            float w = fs * 2.3f, h = fs * 1.15f, x1 = right, x0 = x1 - w, y0 = cy - h / 2, r = h / 2;
+            dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y0 + h), on ? IM_COL32(150, 30, 22, 255) : IM_COL32(24, 15, 11, 255), r);
+            dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y0 + h), on ? kGold : sel ? kGoldDim : IM_COL32(90, 68, 44, 255), r, 0, t);
+            float kx = on ? x1 - r : x0 + r;
+            dl->AddCircleFilled(ImVec2(kx, cy), r - std::max(2.0f, fs * 0.16f), on ? kWhite : IM_COL32(120, 100, 76, 255));
+            const char* word = on ? "On" : "Off";
+            float ww = ImGui::CalcTextSize(word).x;
+            dl->AddText(ImVec2(x0 - fs * 0.6f - ww, cy - fs / 2), on ? (sel ? kWhite : kGold) : text_col, word);
+            return x0 - fs * 0.6f - ww;
+        }
+        case Kind::Choice: {
+            float aw = fs * 1.3f, w = ts.x + aw * 2 + fs * 0.6f, x1 = right, x0 = x1 - w;
+            float h = fs * 1.45f, y0 = cy - h / 2;
+            dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y0 + h), sel ? IM_COL32(52, 20, 14, 255) : IM_COL32(24, 15, 11, 200), fs * 0.2f);
+            dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y0 + h), sel ? kGoldDim : IM_COL32(70, 52, 34, 255), fs * 0.2f, 0, t);
+            ImU32 ac = sel ? kGold : IM_COL32(110, 86, 58, 255);
+            DrawArrow(dl, ImVec2(x0 + aw / 2 + fs * 0.1f, cy), fs * 0.55f, -1, ac);
+            DrawArrow(dl, ImVec2(x1 - aw / 2 - fs * 0.1f, cy), fs * 0.55f, 1, ac);
+            dl->AddText(ImVec2((x0 + x1 - ts.x) / 2, cy - fs / 2), text_col, v.c_str());
+            if (back_x) *back_x = x0 + aw + fs * 0.3f;
+            return x0;
+        }
+        case Kind::Open: {
+            const char* word = "Open";
+            float ww = ImGui::CalcTextSize(word).x, x1 = right, x0 = x1 - ww - fs * 2.2f, h = fs * 1.45f, y0 = cy - h / 2;
+            dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y0 + h), sel ? IM_COL32(110, 24, 18, 255) : IM_COL32(24, 15, 11, 200), fs * 0.2f);
+            dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y0 + h), sel ? kGold : IM_COL32(90, 68, 44, 255), fs * 0.2f, 0, t);
+            dl->AddText(ImVec2(x0 + fs * 0.6f, cy - fs / 2), sel ? kWhite : kGrey, word);
+            DrawArrow(dl, ImVec2(x1 - fs * 0.75f, cy), fs * 0.5f, 1, sel ? kGold : kGoldDim);
+            return x0;
+        }
+        case Kind::Text:
+        default:
+            dl->AddText(ImVec2(right - ts.x, cy - fs / 2), text_col, v.c_str());
+            return right - ts.x;
+    }
+}
+
+// a row's background: the selected one highlighted, the others on faint alternate stripes for the eye to follow
+void DrawRowBack(ImDrawList* dl, ImVec2 a, ImVec2 b, bool sel, bool hover, int stripe, float fs, float scale) {
+    if (sel) DrawHighlight(dl, a, b, fs, scale);
+    else if (hover) dl->AddRectFilled(a, b, IM_COL32(255, 220, 160, 14));
+    else if (stripe & 1) dl->AddRectFilled(a, b, IM_COL32(255, 220, 160, 6));
+}
+
+// a vertical scroll bar at x: the track over [y0, y1], the thumb for rows first..last of total
+void DrawScrollBar(ImDrawList* dl, float x, float y0, float y1, int first, int last, int total, float fs) {
+    if (total <= 0 || (first == 0 && last >= total)) return;
+    float w = std::max(3.0f, fs * 0.25f), h = y1 - y0;
+    dl->AddRectFilled(ImVec2(x - w, y0), ImVec2(x, y1), IM_COL32(255, 220, 160, 18), w / 2);
+    float t0 = y0 + h * float(first) / total, t1 = y0 + h * float(last) / total;
+    dl->AddRectFilled(ImVec2(x - w, t0), ImVec2(x, std::max(t1, t0 + fs)), kGoldDim, w / 2);
+}
+
+// the selected row's description: its name in brass over the note, in an inset box
+void DrawNoteBox(ImDrawList* dl, ImVec2 a, ImVec2 b, const char* title, const char* text, float fs, float scale) {
+    dl->AddRectFilled(a, b, IM_COL32(12, 8, 6, 170), fs * 0.25f);
+    dl->AddRect(a, b, IM_COL32(90, 68, 44, 200), fs * 0.25f, 0, std::max(1.0f, scale));
+    float x0 = a.x + fs * 0.8f, x1 = b.x - fs * 0.8f;
+    if (title && *title) dl->AddText(ImVec2(x0, a.y + fs * 0.45f), kGold, title);
+    float ty = a.y + fs * (title && *title ? 1.75f : 0.5f);
+    DrawNote(dl, x0, x1, ty, b.y - fs * 0.3f, text);
+}
+
+// the settings pages (Advanced graphics, Subtitles): the same rows as the main panel, in sections, scrolled when they
+// do not fit. Each option reads and changes its setting itself; every change is saved at once
+struct PageOpt {
+    const char* section;  // starts a section: drawn as a heading above the row
+    const char* label;
+    const char* note;
+    std::function<std::string()> value;
+    std::function<void(int)> change;
+    bool restart = false;  // in game: takes effect at the next start
+    bool action = false;   // a button: its value drawn as text, Enter or a click acts
+    int row = -1;          // a launcher row: its note is read each frame (some say what is going on)
+};
+
+PageOpt Toggle(const char* section, const char* label, const char* note, bool& v) {
+    return {section, label, note, [&v] { return std::string(v ? "On" : "Off"); }, [&v](int) { v = !v; }};
+}
+// a number stepped through values, shown as text by fmt (%u), with special labels for some values
+PageOpt Steps(const char* section, const char* label, const char* note, uint32_t& v, std::vector<uint32_t> values,
+              const char* fmt, std::vector<std::pair<uint32_t, const char*>> named = {}) {
+    auto shown = [&v, fmt, named] {
+        for (auto& [val, name] : named)
+            if (val == v) return std::string(name);
+        char b[64];
+        std::snprintf(b, sizeof b, fmt, v);
+        return std::string(b);
+    };
+    auto step = [&v, values](int d) {
+        size_t i = 0;
+        uint32_t best = ~0u;
+        for (size_t k = 0; k < values.size(); k++) {
+            uint32_t dist = values[k] > v ? values[k] - v : v - values[k];
+            if (dist < best) best = dist, i = k;
+        }
+        v = values[(i + values.size() + size_t(d + int(values.size()))) % values.size()];
+    };
+    return {section, label, note, shown, step};
+}
+std::vector<uint32_t> Range(uint32_t lo, uint32_t hi, uint32_t step) {
+    std::vector<uint32_t> r;
+    for (uint32_t x = lo; x <= hi; x += step) r.push_back(x);
+    return r;
+}
+// a text setting stepped through choices
+PageOpt Pick(const char* section, const char* label, const char* note, std::string& v,
+             std::vector<std::pair<const char*, const char*>> choices) {
+    auto shown = [&v, choices] {
+        for (auto& [val, name] : choices)
+            if (v == val) return std::string(name);
+        return v;
+    };
+    auto step = [&v, choices](int d) {
+        int n = int(choices.size()), i = 0;
+        for (int k = 0; k < n; k++)
+            if (v == choices[size_t(k)].first) i = k;
+        v = choices[size_t((i + d + n) % n)].first;
+    };
+    return {section, label, note, shown, step};
+}
+
+// a page's options with its sections in alphabetical order, and each section's options in alphabetical order
+std::vector<PageOpt> Sorted(std::vector<PageOpt> o) {
+    std::vector<std::pair<const char*, size_t>> keys;  // the option's section (a literal), its index
+    const char* section = "";
+    for (size_t i = 0; i < o.size(); i++) {
+        if (o[i].section) section = o[i].section;
+        keys.emplace_back(section, i);
+    }
+    auto lower = [](const char* t) {
+        std::string r(t);
+        for (char& c : r) c = char(std::tolower(static_cast<unsigned char>(c)));
+        return r;
+    };
+    std::stable_sort(keys.begin(), keys.end(), [&](const auto& x, const auto& y) {
+        int c = std::strcmp(x.first, y.first);
+        if (c != 0) return c < 0;
+        return lower(o[x.second].label) < lower(o[y.second].label);
+    });
+    std::vector<PageOpt> out;
+    const char* prev = nullptr;
+    for (auto& [sec, i] : keys) {
+        out.push_back(o[i]);
+        out.back().section = !prev || std::strcmp(sec, prev) != 0 ? sec : nullptr;  // the heading over its first row
+        prev = sec;
+    }
+    return out;
+}
+
+std::vector<PageOpt> ModernOptions() {
+    app::Settings& s = app::Get();
+    std::vector<PageOpt> o;
+    o.push_back(Pick("UPSCALING AND FRAME GENERATION", "Upscaler", "Temporal upscaling of the 3D world. Auto picks your graphics card maker's own: DLSS, FSR or XeSS.", s.upscaler,
+                     {{"auto", "Auto"}, {"dlss", "NVIDIA DLSS"}, {"fsr", "AMD FSR"}, {"xess", "Intel XeSS"}, {"off", "Off"}}));
+    o.push_back(Pick(nullptr, "Upscaler quality", "Native is anti-aliasing at full resolution (DLAA); lower modes render smaller and run faster.", s.upscaler_quality,
+                     {{"native", "Native (DLAA)"}, {"quality", "Quality"}, {"balanced", "Balanced"}, {"performance", "Performance"}, {"ultra_performance", "Ultra performance"}}));
+    o.push_back(Steps(nullptr, "Upscaler sharpness", "FSR's sharpening (RCAS).", s.upscaler_sharpness, Range(0, 100, 10), "%u%%", {{0, "Off"}}));
+    o.push_back(Pick(nullptr, "Frame generation", "Generated frames between the game's, for a smoother picture. Needs an upscaler. Read at start.", s.frame_generation,
+                     {{"off", "Off"}, {"auto", "Auto (2x)"}, {"2x", "2x"}, {"3x", "3x"}, {"4x", "4x"}}));
+    o.back().restart = true;
+    o.push_back(Pick(nullptr, "Frame generator", "Auto: DLSS on NVIDIA RTX 40 and later, XeSS on Intel, otherwise FSR.", s.frame_generator,
+                     {{"auto", "Auto"}, {"dlss", "NVIDIA DLSS-G"}, {"fsr", "AMD FSR"}, {"xess", "Intel XeSS-FG"}}));
+    o.back().restart = true;
+    o.push_back(Toggle("RAY TRACING", "Sun shadows", "Ray traced sun shadows from the world, trees included, and from the clouds. F4 in game.", s.rt_shadows));
+    o.push_back(Steps(nullptr, "Sun shadow strength", "How dark a ray traced shadow is.", s.rt_shadow_strength, Range(0, 100, 5), "%u%%"));
+    o.push_back(Toggle(nullptr, "Soft sun shadows", "Shadows soften with distance as the sun's disc makes them in real life: sharp where an object touches the ground, blurrier the higher it is. Off: one sharp edge everywhere.", s.rt_soft_shadows));
+    o.push_back(Steps(nullptr, "Sun size for shadows", "100% is the real sun (0.53 degrees across). Larger gives softer shadows, like hazy light.", s.rt_shadow_sun_size, Range(25, 400, 25), "%u%%"));
+    o.push_back(Toggle(nullptr, "Ambient occlusion", "Ray traced contact shadows in creases and under objects.", s.rt_ao));
+    o.push_back(Steps(nullptr, "Ambient occlusion strength", "", s.rt_ao_strength, Range(0, 300, 25), "%u%%"));
+    o.push_back(Toggle(nullptr, "Global illumination", "Ray traced bounce light: sunlit ground and walls light what is around them.", s.rt_gi));
+    o.push_back(Steps(nullptr, "Global illumination strength", "", s.rt_gi_strength, Range(0, 300, 25), "%u%%"));
+    o.push_back(Toggle(nullptr, "Reflections", "Ray traced: the world reflected in the modern water and in shiny planes and metal, in place of the game's fake environment-map shine.", s.rt_reflections));
+    o.push_back(Toggle(nullptr, "Cloud shadows", "The modern sky's clouds shadow the world.", s.cloud_shadows));
+    o.push_back(Toggle("SKY AND FOG", "Modern sky", "A physically based sky with volumetric clouds over the game's sky. F6 in game.", s.modern_sky));
+    o.push_back(Pick(nullptr, "Weather", "Auto: each level's own sky sets the clouds, colours and wind. Fixed: the settings below.", s.weather,
+                     {{"auto", "Each level's own"}, {"fixed", "Fixed"}}));
+    o.push_back(Steps(nullptr, "Cloud coverage", "How much of the sky is under cloud.", s.cloud_coverage, Range(0, 100, 5), "%u%%"));
+    o.push_back(Steps(nullptr, "High clouds", "The cirrus and altocumulus above the main clouds.", s.cirrus_coverage, Range(0, 100, 5), "%u%%"));
+    o.push_back(Toggle(nullptr, "Sky dome", "With the modern sky: each level's own painted sky from the game (your texture pack's copy when there is one), laid on the sky as the game lays it, with the modern clouds tinted to match its painted clouds.", s.sky_dome));
+    o.push_back(Steps(nullptr, "Sky dome strength", "How much of the level's painted sky shows over the modern atmosphere, and how far the modern clouds take on its colours.", s.sky_dome_strength, Range(0, 100, 10), "%u%%"));
+    o.push_back(Steps(nullptr, "Cloud base", "The height of the cloud layer's base, about metres.", s.cloud_bottom, Range(500, 4000, 250), "%u"));
+    o.push_back(Steps(nullptr, "Cloud top", "The height of the tallest clouds' tops.", s.cloud_top, Range(2000, 9000, 500), "%u"));
+    o.push_back(Toggle(nullptr, "Modern fog", "With the modern sky: haze lit like the sky in place of the game's fog.", s.modern_fog));
+    o.push_back(Toggle(nullptr, "Mountain mist", "With the modern sky and ray tracing: banks of mist on mountains, rock stacks and ridges, found from the level's own shape, and fog in the valleys at night and in grey weather. How much follows each level's weather.", s.terrain_mist));
+    o.push_back(Steps(nullptr, "Mountain mist strength", "", s.terrain_mist_strength, Range(0, 300, 25), "%u%%"));
+    o.push_back(Steps(nullptr, "Fog distance", "How far until the world fades out. Game: the level's own, times the draw distance.", s.fog_distance,
+                      {0, 5000, 10000, 15000, 20000, 30000, 40000, 60000, 80000, 120000, 200000}, "%u", {{0, "Game"}}));
+    o.push_back(Toggle("WATER AND EFFECTS", "Modern water", "A simulated ocean with waves, foam and reflections in place of the game's sea. F11 in game.", s.modern_water));
+    o.push_back(Steps(nullptr, "Wind", "The wind over the modern water, in m/s: sets the size of the waves.", s.water_wind, Range(1, 30, 1), "%u m/s"));
+    o.push_back(Steps(nullptr, "Choppiness", "How sharp the wave crests are.", s.water_choppiness, Range(0, 200, 10), "%u%%"));
+    o.push_back(Steps(nullptr, "Foam", "Whitecaps and foam along the shore.", s.water_foam, Range(0, 100, 10), "%u%%"));
+    o.push_back(Toggle(nullptr, "Spray and wakes", "Spray and wakes from planes and boats low over the sea.", s.water_spray));
+    o.push_back(Steps(nullptr, "Sea spray strength", "How much and how high the sea sprays up when you fly low and fast over it, and how wet it gets the lens.", s.spray_strength, Range(0, 400, 25), "%u%%"));
+    o.push_back(Toggle(nullptr, "Water on the lens", "Water running off the camera after spray and rain, in place of the game's droplets.", s.lens_water));
+    o.push_back(Steps(nullptr, "Lens droplet density", "How many drops gather and run on the lens when it gets wet. 0% leaves only the splash of a soaking.", s.lens_water_density, Range(0, 300, 25), "%u%%"));
+    o.push_back(Toggle(nullptr, "Modern boost effect", "Boosting: heat haze behind the plane and a speed blur at full resolution, in place of the game's low resolution shimmer.", s.modern_boost));
+    o.push_back(Toggle(nullptr, "Soft particles", "Smoke, fire, explosions and spray fade where they meet the ground, the sea or a plane instead of cutting a hard edge.", s.soft_particles));
+    o.push_back(Toggle(nullptr, "Effect lights", "Fire, explosions, tracers and muzzle flashes light the world around them.", s.effect_lights));
+    o.push_back(Steps(nullptr, "Effect light strength", "", s.effect_light_strength, Range(0, 300, 25), "%u%%"));
+    o.push_back(Toggle("CAMERA AND LIGHT", "Motion blur", "The world blurs with the camera's speed and turns. The plane you follow stays sharp.", s.motion_blur));
+    o.push_back(Steps(nullptr, "Motion blur strength", "", s.motion_blur_strength, Range(0, 200, 25), "%u%%"));
+    o.push_back(Toggle(nullptr, "Bloom", "Bright light glows: the sun, explosions, fire, tracers and the boost flame.", s.bloom));
+    o.push_back(Steps(nullptr, "Bloom strength", "", s.bloom_strength, Range(0, 200, 25), "%u%%"));
+    o.push_back(Toggle(nullptr, "Lens flare", "The sun flares in the lens with ghosts and a halo when it is in view, dimmed when clouds or the ground cover it.", s.lens_flare));
+    o.push_back(Toggle(nullptr, "Auto exposure", "The eye adapts: dark canyons and cloud brighten a little, bright sky is toned down.", s.auto_exposure));
+    o.push_back(Toggle(nullptr, "God rays", "Shafts of sunlight through gaps in the clouds, smoke and terrain.", s.god_rays));
+    o.push_back(Steps(nullptr, "God rays strength", "", s.god_rays_strength, Range(0, 200, 25), "%u%%"));
+    o.push_back(Toggle(nullptr, "Depth of field", "Close-ups (the hangar, cutscenes): the background softly out of focus. Never in flight.", s.depth_of_field));
+    o.push_back(Pick("LOOK", "Film look", "Colour grading of the whole picture.", s.film_look,
+                     {{"off", "Off (the game's own)"}, {"technicolor", "1930s Technicolor"}, {"newsreel", "Sepia newsreel"},
+                      {"noir", "Black and white"}, {"vivid", "Vivid"}}));
+    o.push_back(Steps(nullptr, "Film grain", "", s.film_grain, Range(0, 100, 10), "%u%%", {{0, "Off"}}));
+    o.push_back(Steps(nullptr, "Vignette", "Darker corners, like an old lens.", s.vignette, Range(0, 100, 10), "%u%%", {{0, "Off"}}));
+    o.push_back(Toggle("SURFACES AND WEATHER", "Surface detail", "Relief from the textures themselves: rock, ground, buildings and panels catch the sun on one side and shade on the other.", s.surface_detail));
+    o.push_back(Steps(nullptr, "Surface detail strength", "", s.surface_detail_strength, Range(0, 200, 25), "%u%%"));
+    o.push_back(Toggle(nullptr, "Smoke lighting", "Smoke and dust lit by the sun: bright edges on its side, darker cores, glowing when you look toward the sun.", s.smoke_lighting));
+    o.push_back(Pick(nullptr, "Rain", "Wet, shiny ground and falling rain, and water on the lens. Auto: in stormy, overcast skies.", s.rain,
+                     {{"auto", "Auto (stormy skies)"}, {"on", "Always"}, {"off", "Off"}}));
+    o.push_back(Toggle(nullptr, "Exhaust heat haze", "The air shimmers behind the planes' engines.", s.exhaust_haze));
+    o.push_back(Toggle(nullptr, "Contrails", "Vapour trails from the wingtips of planes flying through clouds (needs the modern sky's clouds).", s.contrails));
+    o.push_back(Pick("HDR", "HDR", "Auto: HDR10 while Windows HDR is on for the game's display.", s.hdr, {{"auto", "Auto"}, {"off", "Off"}}));
+    o.push_back(Steps(nullptr, "Paper white", "How bright the game's white is, in nits.", s.hdr_paper_white, Range(80, 500, 10), "%u nits"));
+    o.push_back(Steps(nullptr, "Peak brightness", "The brightest highlight. Display: your display's own peak.", s.hdr_peak,
+                      {0, 400, 600, 800, 1000, 1500, 2000, 4000, 10000}, "%u nits", {{0, "Display"}}));
+    o.push_back(Steps(nullptr, "Highlights", "How far the brightest parts reach past paper white.", s.hdr_highlights, Range(0, 100, 5), "%u%%"));
+    return Sorted(std::move(o));
+}
+
+std::vector<PageOpt> SubtitleOptions() {
+    app::Settings& s = app::Get();
+    std::vector<PageOpt> o;
+    o.push_back(Toggle("SUBTITLES", "Subtitles", "The game's dialogue as text, in the game's own fonts.", s.subtitles));
+    o.push_back(Pick(nullptr, "Language", "Auto: the language of the voices.", s.subtitles_language,
+                     {{"auto", "Auto"}, {"en", "English"}, {"de", "German"}, {"fr", "French"}}));
+    o.push_back(Toggle(nullptr, "At the speaker", "A line under the plane it comes from, or on the screen's edge toward it when off screen. Off: at the bottom.", s.subtitles_positional));
+    o.push_back(Toggle(nullptr, "Speaker names", "The speaker's name over the line.", s.subtitle_speaker_names));
+    o.push_back(Steps(nullptr, "Size", "The text's size. 100%: a line is 2.6% of the screen's height at any resolution, never smaller than your Windows display scale allows.", s.subtitle_size, Range(50, 300, 10), "%u%%"));
+    o.push_back(Steps(nullptr, "Background", "The box behind a line.", s.subtitle_background, Range(0, 100, 5), "%u%%", {{0, "None"}}));
+    o.push_back(Toggle("CAPTIONS", "Sound captions", "Captions for sounds: [explosion], [engine roars] and the like.", s.closed_captions));
+    o.push_back(Toggle(nullptr, "Music captions", "A caption as a music track starts: [Intense battle music].", s.music_captions));
+    return Sorted(std::move(o));
+}
+
+enum class Page { None, Modern, Subs, Game, FreeCam };
+Page g_page = Page::None;
+Page g_parent = Page::None;  // where Esc / Back goes: the launcher's panel, or in game the Settings page
+// the page's place: its tab, the row in the tab (-1: the button at the bottom right), the first row shown
+int g_ptab = 0, g_psel = 0, g_pscroll = 0;
+int g_game_tab = 0, g_game_sel = 0, g_game_scroll = 0;  // the in-game Settings page's, kept while a page from it is up
+bool g_in_game = false;                                 // drawn over the game (Insert), not in the launcher's window
+bool g_page_dirty = true;                               // the page's options to be built again
+
+void OpenPage(Page p) {
+    if (g_page == Page::Game) g_game_tab = g_ptab, g_game_sel = g_psel, g_game_scroll = g_pscroll;
+    g_parent = g_page == Page::Game ? Page::Game : Page::None;
+    g_page = p;
+    g_ptab = g_psel = g_pscroll = 0;
+    g_page_dirty = true;
+    g_wait_release = true;
+}
+
+void ClosePage() {
+    g_page = g_parent;
+    g_parent = Page::None;
+    if (g_page == Page::Game) g_ptab = g_game_tab, g_psel = g_game_sel, g_pscroll = g_game_scroll;
+    g_page_dirty = true;
+    g_wait_release = true;
+}
+
+bool g_minimized = false;  // in game: the menu folded into its button in the corner, the game in view
+ImVec2 g_panel0, g_panel1;  // where the page was drawn: the mouse looks only off it
+
+std::vector<PageOpt> FreeCamOptions() {
+    std::vector<PageOpt> o;
+    o.push_back(Steps("MOVEMENT", "Speed", "How fast it flies. Hold Faster (Shift, or A on a controller) for 4 times, Slower (Z, or X) for a fifth.",
+                      free_cam::g_speed, {5, 10, 20, 40, 80, 150, 300, 500}, "%u m/s"));
+    o.push_back(Steps(nullptr, "Look sensitivity", "How fast the mouse, the look keys and the stick turn the camera.",
+                      free_cam::g_look, Range(25, 300, 25), "%u%%"));
+    o.push_back(Toggle(nullptr, "Invert look", "Up and down look the other way, like a plane's stick.", free_cam::g_invert));
+    o.push_back(Toggle("MOUSE", "Mouse always looks when minimized",
+                       "With the menu minimized, moving the mouse turns the camera without holding Mouse look (right "
+                       "mouse button).",
+                       free_cam::g_mouse_always));
+    o.push_back({nullptr, "Keys and mouse buttons",
+                 "Enter or a click: choose the free camera's keys.",
+                 [] { return std::string(">"); },
+                 [](int) { OpenBindings(free_cam::Actions(), free_cam::ResetBindings, "FREE CAMERA KEYS"); }});
+    o.push_back(Steps("CONTROLLER", "Sticks",
+                      "With the menu minimized: one stick moves (forward, back, sideways), the other looks. LT and RT "
+                      "slide down and up, LB and RB roll, hold A to go faster and X slower, Y goes back to your plane.",
+                      free_cam::g_pad_layout, {0, 1}, "%u", {{0, "Left moves, right looks"}, {1, "Left looks, right moves"}}));
+    return o;
+}
+
+// the in-game Settings page (Insert): the launcher's tabs with the rows that can change while the game runs (a row
+// that only applies at startup says so), and a Game tab of its own: the menu, the pause and the free camera
+// the main panel's sections, as tabs: the rows of each, most used first
+struct Tab {
+    const char* name;
+    std::vector<int> rows;
+};
+const std::vector<Tab>& Tabs() {
+    static const std::vector<Tab> t = {
+        {"Game", {kGame, kLauncherAtStart, kReset, kQuit}},
+        {"Display", {kDisplayMode, kResolution, kAspect, kShowHud, kHud, kHudScale, kRenderRes, kFrameRate, kVsync,
+                     kFpsCounter, kFpsScale}},
+        {"Graphics", {kModernPage, kAntiAlias, kSharpen, kFiltering, kDrawDistance, kFov, kSway, kTextures,
+                      kPreload, kVideoUpscale, kDumpGame, kDumpCodec}},
+        {"Controls", {kDevice, kBindings, kKeyPlayer, kMouseMode, kMouse, kMousePitch, kTriggers, kCrash, kFreeCamPage}},
+        {"Sound & language", {kAudioOut, kLanguage, kSubsPage}},
+        {"Cheats", {kCheatKeys, kCheatPlanes, kCheatHealth, kCheatAmmo, kCheatBoost, kCheatMoney, kCheatTokens}},
+    };
+    return t;
+}
+std::vector<PageOpt> GameOptions() {
+    std::vector<PageOpt> o;
+    o.push_back({"Game", "Minimize menu",
+                 "Folds this menu into a button in the bottom left corner and detaches the camera from your plane: "
+                 "fly it freely around the paused game (Descent style: move, slide and roll in any direction; keys "
+                 "in Free camera). Click the button (or Enter, or Start) to bring the menu back, the camera back on "
+                 "your plane; Insert resumes the game. Only while a mission is played.",
+                 [] { return std::string("Minimize"); },
+                 [](int d) {
+                     if (d > 0) g_minimized = true, g_wait_release = true;
+                 },
+                 false, true});
+    o.push_back(Toggle(nullptr, "Pause while the menu is up",
+                       "The game stands still while this menu is open or minimized, and carries on when it closes. "
+                       "Settings changed here show at once on the paused picture.",
+                       free_cam::g_pause_menu));
+    o.push_back({nullptr, Label(kFreeCamPage), Note(kFreeCamPage), [] { return std::string(">"); },
+                 [](int) { OpenPage(Page::FreeCam); }});
+    for (const auto& tab : Tabs()) {
+        if (!std::strcmp(tab.name, "Game")) continue;
+        const char* section = tab.name;
+        for (int r : tab.rows) {
+            PageOpt opt;
+            switch (r) {
+                case kDumpGame:
+                case kDumpCodec:
+                case kFreeCamPage: continue;  // the dump runs from the launcher; the free camera is on the Game tab
+                case kModernPage: opt = {section, Label(r), Note(r), [] { return std::string(">"); }, [](int) { OpenPage(Page::Modern); }}; break;
+                case kSubsPage: opt = {section, Label(r), Note(r), [] { return std::string(">"); }, [](int) { OpenPage(Page::Subs); }}; break;
+                case kBindings: opt = {section, Label(r), Note(r), [] { return std::string(">"); }, [](int) { OpenBindings(); }}; break;
+                default:
+                    opt = {section, Label(r), Note(r), [r] { return Value(r); }, [r](int d) { Change(r, d); },
+                           r == kDisplayMode || r == kResolution || r == kAspect || r == kLanguage};
+            }
+            opt.row = r;
+            o.push_back(std::move(opt));
+            section = nullptr;
+        }
+    }
+    return o;
+}
+
+int g_tab = 0;
+int g_scroll = 0;
+
+int TabOf(int row) {
+    const auto& tabs = Tabs();
+    for (size_t i = 0; i < tabs.size(); i++)
+        for (int r : tabs[i].rows)
+            if (r == row) return int(i);
+    return -1;
+}
+
+// how a main panel row's value is drawn
+Kind KindOf(int row) {
+    switch (row) {
+        case kModernPage:
+        case kSubsPage:
+        case kBindings:
+        case kFreeCamPage: return Kind::Open;
+        case kGame:
+        case kReset:
+        case kQuit: return Kind::Text;
+        case kDumpGame: return Kind::Text;
+        default: return HasOption(row) ? KindOfValue(Value(row)) : Kind::Text;
+    }
+}
+
+// ------------------------------------------------------------ the panel's parts, shared by every page
+// The launcher's main panel, its pages (Advanced graphics, Subtitles, Free camera) and the in-game menu are one look:
+// the panel, the RED SKIES ribbon, a row of tabs, the tab's rows, the selected row's description, the hints and a
+// big button at the bottom right. In the launcher the panel fills its window; over the game it has the launcher
+// window's size (in font heights), centred.
+void PanelRect(ImVec2& p0, ImVec2& p1) {
+    ImGuiIO& io = ImGui::GetIO();
+    const float fs = ImGui::GetFontSize(), m = fs;
+    if (!g_in_game) {
+        p0 = ImVec2(m, m), p1 = ImVec2(io.DisplaySize.x - m, io.DisplaySize.y - m);
+        return;
+    }
+    float w = std::min(fs * 65.0f, io.DisplaySize.x - 2 * m), h = std::min(fs * 46.0f, io.DisplaySize.y - 2 * m);
+    p0 = ImVec2(std::floor((io.DisplaySize.x - w) / 2), std::floor((io.DisplaySize.y - h) / 2));
+    p1 = ImVec2(p0.x + w, p0.y + h);
+}
+
+// the tabs from x0 to x1 at y, each as wide as its name needs and the rest shared out; the one clicked, or -1
+int DrawTabStrip(ImDrawList* dl, float x0, float x1, float y, float h, const std::vector<std::string>& names, int cur,
+                 bool input, float fs, float scale) {
+    const float t1 = std::max(1.0f, scale);
+    const int n = int(names.size());
+    std::vector<float> w(static_cast<size_t>(n));
+    float sum = 0;
+    for (int i = 0; i < n; i++) sum += w[size_t(i)] = ImGui::CalcTextSize(names[size_t(i)].c_str()).x + fs * 1.6f;
+    float extra = (x1 - x0 - sum) / float(std::max(1, n));
+    for (float& v : w) v = extra >= 0 ? v + extra : (x1 - x0) / float(std::max(1, n));
+    dl->AddLine(ImVec2(x0, y + h), ImVec2(x1, y + h), kGoldDim, t1);
+    int clicked = -1;
+    float x = x0;
+    for (int i = 0; i < n; i++) {
+        ImVec2 a(x, y), b(x + w[size_t(i)], y + h);
+        x = b.x;
+        bool on = i == cur;
+        bool hover = input && ImGui::IsMouseHoveringRect(a, b, false);
+        if (on) {
+            dl->AddRectFilledMultiColor(a, b, IM_COL32(150, 30, 22, 235), IM_COL32(150, 30, 22, 235),
+                                        IM_COL32(90, 18, 14, 235), IM_COL32(90, 18, 14, 235));
+            dl->AddRectFilled(ImVec2(a.x, b.y - std::max(2.0f, fs * 0.16f)), b, kGold);
+        } else if (hover) {
+            dl->AddRectFilled(a, b, IM_COL32(255, 220, 160, 18));
+        }
+        if (i > 0) dl->AddLine(ImVec2(a.x, a.y + fs * 0.5f), ImVec2(a.x, b.y - fs * 0.5f), IM_COL32(90, 68, 44, 255), t1);
+        const char* name = names[size_t(i)].c_str();
+        ImVec2 ts = ImGui::CalcTextSize(name);
+        dl->PushClipRect(a, b, true);
+        dl->AddText(ImVec2(std::max(a.x + fs * 0.3f, (a.x + b.x - ts.x) / 2), (a.y + b.y - ts.y) / 2),
+                    on ? kWhite : hover ? kGold : kGrey, name);
+        dl->PopClipRect();
+        if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !on) clicked = i;
+    }
+    return clicked;
+}
+
+// the big crimson button ending at x1, from y, h high: START GAME, RESUME GAME, BACK. *hovered: the mouse is on it,
+// *clicked: clicked this frame
+void DrawBigButton(ImDrawList* dl, float x1, float y, float h, const char* label, bool sel, bool ready, bool input,
+                   float fs, float scale, bool* hovered, bool* clicked) {
+    const float t1 = std::max(1.0f, scale);
+    ImFont* tf = g_title_font ? g_title_font : ImGui::GetFont();
+    float ls = fs * 1.15f;
+    ImVec2 ts = tf->CalcTextSizeA(ls, FLT_MAX, 0, label);
+    float bw = std::max(fs * 12.0f, ts.x + fs * 3.0f);
+    ImVec2 a(x1 - bw, y), b(x1, y + h);
+    bool hover = input && ImGui::IsMouseHoveringRect(a, b, false);
+    bool on = sel || hover;
+    ImU32 top = ready ? (on ? IM_COL32(190, 44, 30, 255) : IM_COL32(150, 30, 22, 255)) : IM_COL32(70, 40, 30, 255);
+    ImU32 bot = ready ? (on ? IM_COL32(120, 22, 16, 255) : IM_COL32(90, 18, 14, 255)) : IM_COL32(40, 24, 18, 255);
+    if (on && ready) {  // a soft glow
+        float pulse = 0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 3.0f);
+        dl->AddRect(ImVec2(a.x - fs * 0.25f, a.y - fs * 0.25f), ImVec2(b.x + fs * 0.25f, b.y + fs * 0.25f),
+                    IM_COL32(222, 178, 96, int(60 + 80 * pulse)), fs * 0.3f, 0, t1 * 2);
+    }
+    dl->AddRectFilledMultiColor(a, b, top, top, bot, bot);
+    dl->AddRect(a, b, on ? kGold : kGoldDim, 0, 0, t1 * 2);
+    dl->AddText(tf, ls, ImVec2((a.x + b.x - ts.x) / 2 + fs * 0.05f, (a.y + b.y - ts.y) / 2 + fs * 0.06f), kShadow, label);
+    dl->AddText(tf, ls, ImVec2((a.x + b.x - ts.x) / 2, (a.y + b.y - ts.y) / 2), ready ? (on ? kWhite : kGold) : kGrey, label);
+    if (hovered) *hovered = hover;
+    if (clicked) *clicked = hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+}
+
+// two lines of hints at the footer's left
+void DrawHints(ImDrawList* dl, float x, float y, float h, const char* line1, const char* line2) {
+    float fs = ImGui::GetFontSize(), hy = y + (h - fs * 2.3f) / 2;
+    dl->AddText(ImVec2(x, hy), kHint, line1);
+    dl->AddText(ImVec2(x, hy + fs * 1.3f), kHint, line2);
+}
+
+// a page's section as a tab's name: UPSCALING AND FRAME GENERATION -> Upscaling
+std::string TabName(const char* section) {
+    static const std::pair<const char*, const char*> kNames[] = {
+        {"UPSCALING AND FRAME GENERATION", "Upscaling"}, {"RAY TRACING", "Ray tracing"}, {"SKY AND FOG", "Sky & fog"},
+        {"WATER AND EFFECTS", "Water & effects"},          {"CAMERA AND LIGHT", "Camera & light"},
+        {"SURFACES AND WEATHER", "Surfaces & weather"},    {"SOUND AND LANGUAGE", "Sound & language"}};
+    for (auto& [from, to] : kNames)
+        if (!std::strcmp(section, from)) return to;
+    std::string r(section);
+    bool caps = std::none_of(r.begin(), r.end(), [](char c) { return std::islower(static_cast<unsigned char>(c)) != 0; });
+    if (caps)
+        for (size_t i = 1; i < r.size(); i++) r[i] = char(std::tolower(static_cast<unsigned char>(r[i])));
+    if (r == "Hdr") r = "HDR";
+    return r;
+}
+
+// the open page's options, split into its tabs at each section; built when the page opens, not every frame
+struct BuiltPage {
+    std::vector<PageOpt> opts;
+    std::vector<std::string> names;
+    std::vector<std::vector<int>> tabs;  // indices into opts
+};
+BuiltPage g_built;
+
+const BuiltPage& CurrentPage() {
+    if (!g_page_dirty) return g_built;
+    g_page_dirty = false;
+    g_built = {};
+    g_built.opts = g_page == Page::Modern    ? ModernOptions()
+                   : g_page == Page::Game    ? GameOptions()
+                   : g_page == Page::FreeCam ? FreeCamOptions()
+                                             : SubtitleOptions();
+    for (int i = 0; i < int(g_built.opts.size()); i++) {
+        const PageOpt& o = g_built.opts[size_t(i)];
+        if (o.section || g_built.tabs.empty()) {
+            g_built.names.push_back(TabName(o.section ? o.section : "Settings"));
+            g_built.tabs.emplace_back();
+        }
+        g_built.tabs.back().push_back(i);
+    }
+    return g_built;
+}
+
+// a page in the panel's look (the pages, and the in-game menu); its button is RESUME GAME in game, else BACK. The
+// keys are the launcher's: Up/Down rows (past the ends to the button), Left/Right change, Tab or the shoulder
+// buttons the tab, Enter / A acts, Esc / B back (from the in-game menu: back to the game, as Start)
+void DrawTabbedPage(float scale) {
+    ImGuiIO& io = ImGui::GetIO();
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    const BuiltPage& pg = CurrentPage();
+    if (pg.tabs.empty()) {
+        ClosePage();
+        return;
+    }
+    const int ntabs = int(pg.tabs.size());
+    const bool main_menu = g_page == Page::Game;
+
+    bool input = !g_wait_release;
+    if (g_wait_release && !AnyKeyDown()) g_wait_release = false;
+    auto pressed = [input](ImGuiKey a, ImGuiKey b, ImGuiKey c) {
+        return input && (ImGui::IsKeyPressed(a, true) || ImGui::IsKeyPressed(b, true) || ImGui::IsKeyPressed(c, true));
+    };
+    auto pressed_once = [input](ImGuiKey a, ImGuiKey b, ImGuiKey c) {
+        return input && (ImGui::IsKeyPressed(a, false) || ImGui::IsKeyPressed(b, false) || ImGui::IsKeyPressed(c, false));
+    };
+    auto go_tab = [&](int t) {
+        g_ptab = (t + ntabs) % ntabs;
+        g_psel = 0;
+        g_pscroll = 0;
+    };
+    bool back_tab = pressed_once(ImGuiKey_GamepadL1, ImGuiKey_PageUp, ImGuiKey_PageUp) ||
+                    (input && ImGui::IsKeyPressed(ImGuiKey_Tab, false) && io.KeyShift);
+    bool next_tab = pressed_once(ImGuiKey_GamepadR1, ImGuiKey_PageDown, ImGuiKey_PageDown) ||
+                    (input && ImGui::IsKeyPressed(ImGuiKey_Tab, false) && !io.KeyShift);
+    if (back_tab) go_tab(g_ptab - 1);
+    else if (next_tab) go_tab(g_ptab + 1);
+    g_ptab = std::clamp(g_ptab, 0, ntabs - 1);
+    const std::vector<int>& cur = pg.tabs[size_t(g_ptab)];
+    const int n = int(cur.size());
+    g_psel = std::clamp(g_psel, -1, n - 1);
+    auto opt = [&](int i) -> const PageOpt& { return pg.opts[size_t(cur[size_t(i)])]; };
+    // a row that opens a page or acts: Enter or a click, never Left/Right
+    auto is_action = [&](int i) { return opt(i).action || opt(i).value() == ">"; };
+    bool changed_page = false;
+    auto change = [&](int i, int d) {
+        if (i < 0 || i >= n) return;
+        opt(i).change(d);
+        app::Save();
+        changed_page = g_page_dirty || g_bindings || g_minimized;  // it opened a page, the key list or minimized
+    };
+    if (pressed(ImGuiKey_UpArrow, ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadLStickUp))
+        g_psel = g_psel < 0 ? n - 1 : g_psel - 1;
+    else if (pressed(ImGuiKey_DownArrow, ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadLStickDown))
+        g_psel = g_psel < 0 ? 0 : g_psel == n - 1 ? -1 : g_psel + 1;
+    if (g_psel >= 0 && !is_action(g_psel)) {
+        if (pressed(ImGuiKey_LeftArrow, ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadLStickLeft)) change(g_psel, -1);
+        if (pressed(ImGuiKey_RightArrow, ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadLStickRight)) change(g_psel, 1);
+    }
+    bool accept = pressed_once(ImGuiKey_Enter, ImGuiKey_KeypadEnter, ImGuiKey_GamepadFaceDown) ||
+                  (input && ImGui::IsKeyPressed(ImGuiKey_Space, false));
+    bool leave = pressed_once(ImGuiKey_Escape, ImGuiKey_GamepadFaceRight, ImGuiKey_Escape) ||
+                 (main_menu && pressed_once(ImGuiKey_GamepadStart, ImGuiKey_GamepadStart, ImGuiKey_GamepadStart));
+
+    // ---- layout, as the launcher's panel
+    const float fs = ImGui::GetFontSize(), pad = fs * 1.6f;
+    ImVec2 p0, p1;
+    PanelRect(p0, p1);
+    g_panel0 = p0, g_panel1 = p1;
+    DrawPanel(dl, p0, p1, fs, scale);
+    const char* sub = g_page == Page::Modern    ? "ADVANCED GRAPHICS"
+                      : g_page == Page::Game    ? (free_cam::Paused() ? "SETTINGS  -  PAUSED" : "SETTINGS")
+                      : g_page == Page::FreeCam ? "FREE CAMERA"
+                                                : "SUBTITLES";
+    DrawTitle(dl, p0, p1, fs, scale, "RED SKIES", sub);
+    const float x0 = p0.x + pad, x1 = p1.x - pad;
+    const float tab_y = p0.y + fs * 5.6f, tab_h = fs * 2.1f;
+    if (int t = DrawTabStrip(dl, x0, x1, tab_y, tab_h, pg.names, g_ptab, input, fs, scale); t >= 0) {
+        go_tab(t);
+        return;  // the new tab's rows from the next frame
+    }
+    const float foot_h = fs * 3.0f, foot_y = p1.y - pad * 0.6f - foot_h;
+    UpdateDumpStrip();
+    const float strip_h = DumpStripHeight(fs), note_h = fs * 5.4f;
+    const float note_y = foot_y - fs * 0.6f - note_h, strip_y = note_y - strip_h;
+    const float list_y0 = tab_y + tab_h + fs * 0.6f, list_y1 = strip_y - fs * 0.4f;
+
+    // ---- the tab's rows, scrolled when they do not fit
+    const float row_h = fs * 2.1f;
+    const int fit = std::max(1, int((list_y1 - list_y0) / row_h));
+    if (input && io.MouseWheel != 0 && ImGui::IsMouseHoveringRect(ImVec2(x0, list_y0), ImVec2(x1, list_y1), false))
+        g_pscroll -= int(io.MouseWheel * 2);
+    if (g_psel >= 0) {
+        if (g_psel < g_pscroll) g_pscroll = g_psel;
+        if (g_psel >= g_pscroll + fit) g_pscroll = g_psel - fit + 1;
+    }
+    g_pscroll = std::clamp(g_pscroll, 0, std::max(0, n - fit));
+    const int last = std::min(n, g_pscroll + fit);
+    for (int i = g_pscroll; i < last && !changed_page; i++) {
+        const PageOpt& o = opt(i);
+        ImVec2 a(x0 - pad * 0.4f, list_y0 + (i - g_pscroll) * row_h), b(x1 - fs * 0.6f, a.y + row_h);
+        bool hover = input && ImGui::IsMouseHoveringRect(a, b, false);
+        if (hover && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) g_psel = i;
+        bool on = i == g_psel;
+        DrawRowBack(dl, a, b, on, hover, i, fs, scale);
+        const float cy = (a.y + b.y) / 2;
+        ImU32 col = on ? kWhite : kGrey;
+        dl->AddText(ImVec2(x0, cy - fs / 2), col, o.label);
+        std::string v = o.value();
+        Kind kind = o.action ? Kind::Text : KindOfValue(v);
+        float back_x = -FLT_MAX;
+        float vx = DrawValue(dl, b.x - fs * 0.6f, cy, v, kind, on, kind == Kind::Text ? kGold : col, fs, scale, &back_x);
+        if (g_in_game && o.restart) {
+            const char* tag = "next start";
+            dl->AddText(ImVec2(vx - ImGui::CalcTextSize(tag).x - fs, cy - fs / 2), kGoldDim, tag);
+        }
+        if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            g_psel = i;
+            change(i, kind == Kind::Choice && io.MousePos.x < back_x ? -1 : 1);
+        } else if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Right) && !is_action(i)) {
+            change(i, -1);
+        }
+    }
+    if (changed_page) return;  // the rows belong to the page just left
+    DrawScrollBar(dl, x1 + pad * 0.4f, list_y0, list_y0 + fit * row_h, g_pscroll, last, n, fs);
+
+    // ---- the dump's progress, then the selected row's description
+    std::string note, title;
+    if (g_psel >= 0) {
+        const PageOpt& o = opt(g_psel);
+        title = o.label;
+        note = o.row >= 0 ? Note(o.row) : o.note ? o.note : "";
+        if (g_in_game && o.restart) note = "Takes effect the next time the game starts. " + note;
+    } else {
+        title = main_menu ? "Resume game" : "Back";
+        note = main_menu ? "Back to the game (Insert, Esc or B too). Every change here is saved as it is made."
+               : g_parent == Page::Game ? "Back to the settings."
+                                        : "Back to the launcher.";
+    }
+    DrawDumpStrip(dl, x0, x1, strip_y, fs, scale);
+    DrawNoteBox(dl, ImVec2(x0, note_y), ImVec2(x1, note_y + note_h), title.c_str(), note.c_str(), fs, scale);
+
+    // ---- the footer: the hints, and the button
+    bool hovered = false, clicked = false;
+    DrawBigButton(dl, x1, foot_y, foot_h, main_menu ? "RESUME GAME" : "BACK", g_psel < 0, true, input, fs, scale,
+                  &hovered, &clicked);
+    if (hovered && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) g_psel = -1;
+    std::string line2 = g_in_game ? "Tab or LB/RB section   -   Esc/B back   -   Insert closes"
+                                  : std::string("Tab or LB/RB section   -   Esc/B back   -   v") + download::Version();
+    DrawHints(dl, x0, foot_y, foot_h, "Up/Down select   -   Left/Right or click change   -   Enter/A choose",
+              line2.c_str());
+
+    if (clicked || leave || (accept && g_psel < 0)) {
+        if (main_menu) g_page = Page::None;  // the overlay closes
+        else ClosePage();
+        return;
+    }
+    if (accept) change(g_psel, 1);
+}
+
+// the key bindings page: every keyboard and mouse control, chosen by pressing the key
+void DrawBindings(float scale) {
+    ImGuiIO& io = ImGui::GetIO();
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    auto& acts = g_bind_list ? *g_bind_list : kbm::Actions();
+    auto reset = [] { (g_bind_reset ? g_bind_reset : kbm::ResetBindings)(); };
+    const int n = int(acts.size()), rows = n + 2, kReset = n, kBack = n + 1;
+    const int per_col = (n + 1) / 2;
+
+    bool idle = false;
+    if (g_wait_release) {
+        if (!AnyKeyDown()) {
+            g_wait_release = false;
+            NewKey();  // take in the current state
+        }
+    } else if (g_capture >= 0) {
+        if (int vk = NewKey()) {
+            if (vk == VK_DELETE) acts[g_capture].keys.clear();
+            else acts[g_capture].keys = {vk};
+            g_capture = -1;
+            g_wait_release = true;
+            app::Save();
+        }
+    } else {
+        idle = true;
+        auto pressed = [](ImGuiKey a, ImGuiKey b) { return ImGui::IsKeyPressed(a, false) || ImGui::IsKeyPressed(b, false); };
+        if (pressed(ImGuiKey_UpArrow, ImGuiKey_GamepadDpadUp)) g_bsel = (g_bsel + rows - 1) % rows;
+        if (pressed(ImGuiKey_DownArrow, ImGuiKey_GamepadDpadDown)) g_bsel = (g_bsel + 1) % rows;
+        if (pressed(ImGuiKey_RightArrow, ImGuiKey_GamepadDpadRight)) {
+            if (g_bsel < per_col && g_bsel + per_col < n) g_bsel += per_col;
+            else if (g_bsel == kReset) g_bsel = kBack;
+        }
+        if (pressed(ImGuiKey_LeftArrow, ImGuiKey_GamepadDpadLeft)) {
+            if (g_bsel >= per_col && g_bsel < n) g_bsel -= per_col;
+            else if (g_bsel == kBack) g_bsel = kReset;
+        }
+        if (pressed(ImGuiKey_Escape, ImGuiKey_GamepadFaceRight)) {
+            g_bindings = false;
+            g_wait_release = true;
+            return;
+        }
+        if (pressed(ImGuiKey_Enter, ImGuiKey_GamepadFaceDown)) {
+            g_wait_release = true;
+            if (g_bsel < n) {
+                g_capture = g_bsel;
+            } else if (g_bsel == kReset) {
+                reset();
+                app::Save();
+            } else {
+                g_bindings = false;
+                return;
+            }
+        }
+    }
+
+    // the panel's frame and footer, as every page's; the actions in two columns, Reset under them, BACK the button
+    const float fs = ImGui::GetFontSize(), pad = fs * 1.6f;
+    ImVec2 p0, p1;
+    PanelRect(p0, p1);
+    DrawPanel(dl, p0, p1, fs, scale);
+    DrawTitle(dl, p0, p1, fs, scale, "RED SKIES", g_bind_title);
+    const float x0 = p0.x + pad, x1 = p1.x - pad;
+    const float foot_h = fs * 3.0f, foot_y = p1.y - pad * 0.6f - foot_h;
+    UpdateDumpStrip();
+    const float strip_h = DumpStripHeight(fs), note_h = fs * 3.6f;
+    const float note_y = foot_y - fs * 0.6f - note_h, strip_y = note_y - strip_h;
+    const float list_y0 = p0.y + fs * 5.6f, list_y1 = strip_y - fs * 0.4f;
+    const float row_h = std::min(fs * 2.1f, (list_y1 - list_y0) / (per_col + 1.4f));
+    const float col_w = (x1 - x0 - pad) / 2;
+    for (int i = 0; i < kBack; i++) {
+        int col = i < n ? i / per_col : 0;
+        float r = i < n ? float(i % per_col) : per_col + 0.4f;
+        float x = x0 + col * (col_w + pad);
+        ImVec2 a(x - pad * 0.3f, list_y0 + r * row_h), b(x + col_w, a.y + row_h);
+        bool hover = idle && ImGui::IsMouseHoveringRect(a, b, false);  // not clipped to ImGui's default window
+        if (hover && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) g_bsel = i;
+        DrawRowBack(dl, a, b, i == g_bsel, hover, i % per_col, fs, scale);
+        float ty = a.y + (row_h - fs) / 2, tx = a.x + pad * 0.3f;
+        ImU32 col_c = i == g_bsel ? kWhite : kGrey;
+        if (i < n) {
+            dl->AddText(ImVec2(tx, ty), col_c, acts[i].label);
+            std::string v = g_capture == i ? std::string("press a key...") : kbm::KeysText(acts[i].keys);
+            float vw = ImGui::CalcTextSize(v.c_str()).x;
+            dl->AddText(ImVec2(b.x - pad * 0.3f - vw, ty), g_capture == i ? kAccent : i == g_bsel ? kWhite : kGold,
+                        v.c_str());
+        } else {
+            dl->AddText(ImVec2(tx, ty), col_c, "Reset to defaults");
+        }
+        if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            g_bsel = i;
+            g_wait_release = true;
+            if (i < n) {
+                g_capture = i;
+            } else {
+                reset();
+                app::Save();
+            }
+        }
+    }
+    const char* note = g_capture >= 0 ? "Press the key or mouse button for this control. Delete leaves it unbound."
+                       : g_bsel == kReset ? "Every control back to its default key."
+                       : g_bsel == kBack  ? "Back to the settings. Every key is saved as it is chosen."
+                                          : "Enter or a click, then press the key or mouse button for this control.";
+    DrawDumpStrip(dl, x0, x1, strip_y, fs, scale);
+    DrawNoteBox(dl, ImVec2(x0, note_y), ImVec2(x1, note_y + note_h),
+                g_bsel < n ? acts[g_bsel].label : g_bsel == kReset ? "Reset to defaults" : "Back", note, fs, scale);
+    bool hovered = false, clicked = false;
+    DrawBigButton(dl, x1, foot_y, foot_h, "BACK", g_bsel == kBack, true, idle, fs, scale, &hovered, &clicked);
+    if (hovered && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) g_bsel = kBack;
+    DrawHints(dl, x0, foot_y, foot_h, "Arrows select   -   Enter/A or click, then press the key",
+              "Delete unbinds while choosing   -   Esc/B back");
+    if (clicked) {
+        g_bindings = false;
+        g_wait_release = true;
+    }
+}
+
+// one frame of the panel; returns the player's choice once made. A title, a row of section tabs, the section's
+// rows, the selected row's description, and a START GAME button that is always there. Up/Down pick a row (up from
+// the first reaches the button), Left/Right change it, Tab or the shoulder buttons change section, Enter / A acts,
+// F5 or the controller's Start starts the game from anywhere
+Result Draw(int& sel, float scale) {
+    ImGuiIO& io = ImGui::GetIO();
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    DrawBackdrop(dl, io.DisplaySize);
+    if (g_bindings) {
+        DrawBindings(scale);
+        return Result::Pending;
+    }
+    if (g_page != Page::None) {
+        DrawTabbedPage(scale);
+        return Result::Pending;
+    }
+    if (g_wait_release) {  // back from the page: the key or click that closed it is let go first
+        if (AnyKeyDown()) return Result::Pending;
+        g_wait_release = false;
+    }
+    const auto& tabs = Tabs();
+    const int ntabs = int(tabs.size());
+    if (int t = TabOf(sel); t >= 0) g_tab = t;  // a row chosen from elsewhere (the update popup) shows its tab
+    const std::vector<int>& rows = tabs[size_t(g_tab)].rows;
+    const int n = int(rows.size());
+    int idx = -1;  // sel's place in the tab, -1 on the button
+    for (int i = 0; i < n; i++)
+        if (rows[size_t(i)] == sel) idx = i;
+    if (idx < 0) sel = kStart;
+
+    // input: keyboard and the controller's d-pad / sticks through ImGui's navigation keys; none for a few frames
+    // after the file dialog
+    bool input = g_input_cooldown == 0;
+    if (g_input_cooldown > 0) g_input_cooldown--;
+    auto pressed = [input](ImGuiKey a, ImGuiKey b, ImGuiKey c) {
+        return input && (ImGui::IsKeyPressed(a, true) || ImGui::IsKeyPressed(b, true) || ImGui::IsKeyPressed(c, true));
+    };
+    auto pressed_once = [input](ImGuiKey a, ImGuiKey b, ImGuiKey c) {
+        return input && (ImGui::IsKeyPressed(a, false) || ImGui::IsKeyPressed(b, false) || ImGui::IsKeyPressed(c, false));
+    };
+    auto go_tab = [&](int t) {
+        g_tab = (t + ntabs) % ntabs;
+        sel = Tabs()[size_t(g_tab)].rows[0];
+        g_scroll = 0;
+    };
+    if (pressed(ImGuiKey_UpArrow, ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadLStickUp))
+        sel = idx < 0 ? rows[size_t(n - 1)] : idx == 0 ? int(kStart) : rows[size_t(idx - 1)];
+    else if (pressed(ImGuiKey_DownArrow, ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadLStickDown))
+        sel = idx < 0 ? rows[0] : idx == n - 1 ? int(kStart) : rows[size_t(idx + 1)];
+    bool back_tab = pressed_once(ImGuiKey_GamepadL1, ImGuiKey_PageUp, ImGuiKey_PageUp) ||
+                    (input && ImGui::IsKeyPressed(ImGuiKey_Tab, false) && io.KeyShift);
+    bool next_tab = pressed_once(ImGuiKey_GamepadR1, ImGuiKey_PageDown, ImGuiKey_PageDown) ||
+                    (input && ImGui::IsKeyPressed(ImGuiKey_Tab, false) && !io.KeyShift);
+    if (back_tab) go_tab(g_tab - 1);
+    else if (next_tab) go_tab(g_tab + 1);
+    if (HasOption(sel) && pressed(ImGuiKey_LeftArrow, ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadLStickLeft)) Change(sel, -1);
+    if (HasOption(sel) && pressed(ImGuiKey_RightArrow, ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadLStickRight)) Change(sel, 1);
+    bool accept = pressed_once(ImGuiKey_Enter, ImGuiKey_KeypadEnter, ImGuiKey_GamepadFaceDown) ||
+                  (input && ImGui::IsKeyPressed(ImGuiKey_Space, false));
+    bool start_key = pressed_once(ImGuiKey_F5, ImGuiKey_GamepadStart, ImGuiKey_F5);
+    if (input && (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)))
+        return Result::Quit;
+
+    // ---- layout: the panel fills the window
+    const float fs = ImGui::GetFontSize(), t1 = std::max(1.0f, scale);
+    const float margin = fs * 1.0f, pad = fs * 1.6f;
+    ImVec2 p0(margin, margin), p1(io.DisplaySize.x - margin, io.DisplaySize.y - margin);
+    DrawPanel(dl, p0, p1, fs, scale);
+    DrawTitle(dl, p0, p1, fs, scale, "RED SKIES", "CRIMSON SKIES  -  HIGH ROAD TO REVENGE");
+    const float x0 = p0.x + pad, x1 = p1.x - pad;
+
+    // ---- tabs
+    const float tab_y = p0.y + fs * 5.6f, tab_h = fs * 2.1f;
+    {
+        std::vector<std::string> names;
+        for (const auto& t : tabs) names.push_back(t.name);
+        if (int t = DrawTabStrip(dl, x0, x1, tab_y, tab_h, names, g_tab, input, fs, scale); t >= 0) go_tab(t);
+    }
+
+    // ---- footer: the hints and the version at the left, START GAME at the right
+    const float foot_h = fs * 3.0f, foot_y = p1.y - pad * 0.6f - foot_h;
+    UpdateDumpStrip();
+    const float strip_h = DumpStripHeight(fs);
+    const float note_h = fs * 5.4f;
+    const float note_y = foot_y - fs * 0.6f - note_h;
+    const float strip_y = note_y - strip_h;
+    const float list_y0 = tab_y + tab_h + fs * 0.6f, list_y1 = strip_y - fs * 0.4f;
+
+    // ---- the tab's rows, scrolled when they do not fit
+    const float row_h = fs * 2.1f;
+    const int fit = std::max(1, int((list_y1 - list_y0) / row_h));
+    if (input && io.MouseWheel != 0 && ImGui::IsMouseHoveringRect(ImVec2(x0, list_y0), ImVec2(x1, list_y1), false))
+        g_scroll -= int(io.MouseWheel * 2);
+    for (int i = 0; i < n; i++)
+        if (rows[size_t(i)] == sel) {
+            if (i < g_scroll) g_scroll = i;
+            if (i >= g_scroll + fit) g_scroll = i - fit + 1;
+        }
+    g_scroll = std::clamp(g_scroll, 0, std::max(0, n - fit));
+    const int last = std::min(n, g_scroll + fit);
+
+    Result result = Result::Pending;
+    for (int i = g_scroll; i < last; i++) {
+        const int r = rows[size_t(i)];
+        ImVec2 a(x0 - pad * 0.4f, list_y0 + (i - g_scroll) * row_h), b(x1 - fs * 0.6f, a.y + row_h);
+        bool hover = input && ImGui::IsMouseHoveringRect(a, b, false);
+        if (hover && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) sel = r;
+        bool on = r == sel;
+        DrawRowBack(dl, a, b, on, hover, i, fs, scale);
+        const float cy = (a.y + b.y) / 2;
+        ImU32 col = on ? kWhite : kGrey;
+        dl->AddText(ImVec2(x0, cy - fs / 2), col, Label(r));
+        Kind kind = KindOf(r);
+        std::string v = kind == Kind::Open ? std::string() : Value(r);
+        ImU32 vc = r == kGame && g_game.probe != app::GameProbe::Match ? kAccent
+                   : r == kReset && g_reset_armed ? kAccent
+                   : kind == Kind::Text && r != kGame && r != kQuit && !v.empty() ? kGold
+                   : col;
+        if (r == kGame) v += "   (change...)";
+        float back_x = -FLT_MAX;
+        if (!(kind == Kind::Text && v.empty())) DrawValue(dl, b.x - fs * 0.6f, cy, v, kind, on, vc, fs, scale, &back_x);
+        if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            sel = r;
+            if (kind == Kind::Choice) Change(r, io.MousePos.x < back_x ? -1 : 1);
+            else if (kind == Kind::Toggle && HasOption(r))
+                Change(r, 1);
+            else accept = true;
+        }
+        if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Right) && HasOption(r)) Change(r, -1);
+    }
+    DrawScrollBar(dl, x1 + pad * 0.4f, list_y0, list_y0 + fit * row_h, g_scroll, last, n, fs);
+
+    // ---- the dump's progress, then the selected row's description
+    DrawDumpStrip(dl, x0, x1, strip_y, fs, scale);
+    DrawNoteBox(dl, ImVec2(x0, note_y), ImVec2(x1, note_y + note_h), sel == kStart ? "Start game" : Label(sel), Note(sel),
+                fs, scale);
+
+    // ---- START GAME, and the hints at the left
+    {
+        const char* label = !GameReady() ? "CHOOSE THE GAME..." : "START GAME";
+        bool hovered = false, clicked = false;
+        DrawBigButton(dl, x1, foot_y, foot_h, label, sel == kStart, GameReady(), input, fs, scale, &hovered, &clicked);
+        if (hovered && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) sel = kStart;
+        if (clicked) {
+            sel = kStart;
+            accept = true;
+        }
+        std::string line2 = "Tab or LB/RB section   -   F5/Start play   -   Esc/B quit   -   v";
+        line2 += download::Version();
+        DrawHints(dl, x0, foot_y, foot_h, "Up/Down select   -   Left/Right or click change   -   Enter/A choose",
+                  line2.c_str());
+    }
+
+    if (start_key) {
+        sel = kStart;
+        accept = true;
+    }
+    if (sel != kReset) g_reset_armed = false;  // moving away cancels the reset
+    if (accept) {
+        if (sel == kStart && !GameReady()) {
+            if (BrowseGame() && GameReady()) sel = kStart;
+        } else if (sel == kStart) result = Result::Start;
+        else if (sel == kGame && BrowseGame() && GameReady()) sel = kStart;  // next Enter starts the game
+        else if (sel == kQuit) result = Result::Quit;
+        else if (sel == kBindings) OpenBindings();
+        else if (sel == kFreeCamPage) OpenPage(Page::FreeCam);
+        else if (sel == kModernPage) OpenPage(Page::Modern);
+        else if (sel == kSubsPage) OpenPage(Page::Subs);
+        else if (sel == kDumpGame) DumpAction();
+        else if (sel == kReset && !g_reset_armed) g_reset_armed = true;
+        else if (sel == kReset) ResetSettings();
+        else Change(sel, 1);
+    }
+    // starting the game or leaving stops the dump (what is written stays; the next run carries on)
+    if (result != Result::Pending && game_dump::Running()) game_dump::Stop();
+    return result;
+}
+
+}  // namespace
+
+bool Wanted() {
+    const wchar_t* cmd = GetCommandLineW();
+    if (std::wcsstr(cmd, L"--relaunched") || std::wcsstr(cmd, L"--no-launcher")) return false;
+    if (std::wcsstr(cmd, L"--launcher")) return true;
+    return g_show;
+}
+
+namespace {
+
+bool g_closed = false;
+
+LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    if (ImGui_ImplWin32_WndProcHandler(h, msg, wp, lp)) return 1;
+    if (msg == WM_CLOSE) {
+        g_closed = true;
+        return 0;
+    }
+    if (msg == WM_SYSCOMMAND && (wp & 0xFFF0) == SC_KEYMENU) return 0;  // Alt alone does not open the window menu
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+}  // namespace
+
+bool Run() {
+    ImGui_ImplWin32_EnableDpiAwareness();
+    float scale = ImGui_ImplWin32_GetDpiScaleForMonitor(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY));
+    if (scale <= 0) scale = 1;
+    HINSTANCE inst = GetModuleHandleW(nullptr);
+    WNDCLASSEXW wc{sizeof(wc)};
+    wc.style = CS_CLASSDC;
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = inst;
+    wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.lpszClassName = L"CrimsonSkiesLauncher";
+    RegisterClassExW(&wc);
+    int w = int(1240 * scale), h = int(880 * scale);
+    RECT rc{0, 0, w, h};
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    AdjustWindowRect(&rc, style, FALSE);
+    int ww = rc.right - rc.left, wh = rc.bottom - rc.top;
+    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"Red Skies", style,
+                                (GetSystemMetrics(SM_CXSCREEN) - ww) / 2, (GetSystemMetrics(SM_CYSCREEN) - wh) / 2, ww, wh,
+                                nullptr, nullptr, inst, nullptr);
+
+    DXGI_SWAP_CHAIN_DESC sd{};
+    sd.BufferCount = 2;
+    sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    sd.OutputWindow = hwnd;
+    sd.SampleDesc.Count = 1;
+    sd.Windowed = TRUE;
+    sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+    ID3D11Device* dev = nullptr;
+    ID3D11DeviceContext* dc = nullptr;
+    IDXGISwapChain* sc = nullptr;
+    ID3D11RenderTargetView* rtv = nullptr;
+    D3D_FEATURE_LEVEL fl;
+    if (!hwnd || FAILED(D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
+                                                      D3D11_SDK_VERSION, &sd, &sc, &dev, &fl, &dc))) {
+        if (hwnd) DestroyWindow(hwnd);
+        UnregisterClassW(wc.lpszClassName, inst);
+        return true;  // no launcher: start the game as before
+    }
+    ID3D11Texture2D* bb = nullptr;
+    sc->GetBuffer(0, IID_PPV_ARGS(&bb));
+    dev->CreateRenderTargetView(bb, nullptr, &rtv);
+    bb->Release();
+    g_hwnd = hwnd;
+    ShowWindow(hwnd, SW_SHOWDEFAULT);
+    UpdateWindow(hwnd);
+    SetForegroundWindow(hwnd);
+
+    ImGuiContext* prev = ImGui::GetCurrentContext();
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(ctx);
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+    ImFontConfig fc;
+    fc.SizePixels = 19.0f * scale;
+    // Georgia (on every Windows since XP) gives the game's 1930s serif look; the default font when it is missing
+    wchar_t windir[MAX_PATH] = L"C:\\Windows";
+    GetWindowsDirectoryW(windir, MAX_PATH);
+    std::filesystem::path fonts = std::filesystem::path(windir) / "Fonts";
+    auto load = [&](const char* name, float px) -> ImFont* {
+        std::filesystem::path f = fonts / name;
+        std::error_code ec;
+        if (!std::filesystem::exists(f, ec)) return nullptr;
+        return io.Fonts->AddFontFromFileTTF(Utf8(f).c_str(), px);
+    };
+    if (!load("georgia.ttf", 19.0f * scale)) io.Fonts->AddFontDefault(&fc);
+    g_title_font = load("georgiab.ttf", 19.0f * scale * 2.0f);
+    ImGui_ImplWin32_Init(hwnd);
+    ImGui_ImplDX11_Init(dev, dc);
+
+    ProbeGame();
+    int sel = GameReady() ? kStart : kGame;
+    Result result = Result::Pending;
+    g_closed = false;
+    bool asked = false;  // no game chosen: a box asks for it once, after the first frame shows the launcher
+    for (int frames = 0; result == Result::Pending; frames++) {
+        if (!asked && frames == 2 && !GameReady()) {
+            asked = true;
+            if (MessageBoxW(hwnd,
+                            L"No game chosen yet.\n\nChoose your Crimson Skies: High Road to Revenge disc image (.iso), "
+                            L"or default.xbe in the folder you extracted the game to (your assets folder).",
+                            L"Red Skies - choose your game", MB_OKCANCEL | MB_ICONINFORMATION) == IDOK &&
+                BrowseGame() && GameReady())
+                sel = kStart;
+        }
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (g_closed) result = Result::Quit;
+        ImGui_ImplDX11_NewFrame();
+        ImGui_ImplWin32_NewFrame();
+        ImGui::NewFrame();
+        if (result == Result::Pending) result = Draw(sel, scale);
+        ImGui::Render();
+        const float clear[4] = {8 / 255.0f, 5 / 255.0f, 5 / 255.0f, 1};
+        dc->OMSetRenderTargets(1, &rtv, nullptr);
+        dc->ClearRenderTargetView(rtv, clear);
+        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        sc->Present(1, 0);
+    }
+
+    ImGui_ImplDX11_Shutdown();
+    ImGui_ImplWin32_Shutdown();
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(prev);
+    g_title_font = nullptr;  // the launcher's context, gone
+    rtv->Release();
+    sc->Release();
+    dc->Release();
+    dev->Release();
+    DestroyWindow(hwnd);
+    UnregisterClassW(wc.lpszClassName, inst);
+    app::Save();
+    return result == Result::Start;
+}
+
+// The in-game settings (Insert): the launcher's pages drawn over the game with the game's own ImGui, on the render
+// thread inside GameInfo::ui. Each change is saved and the renderer reads its settings every frame, so most apply at
+// once; the few read only at startup are marked "next start". While it is up the game gets no input (the pads are
+// let go, the cursor is shown and free); after it closes, the key or button that closed it must be let go first.
+namespace {
+std::atomic<bool> g_overlay{false};         // up
+std::atomic<bool> g_overlay_toggle{false};  // Insert pressed: open or close on the next frame
+std::atomic<bool> g_overlay_hold{false};    // closed, the closing key or button still down
+ImFont* g_game_font = nullptr;
+ImFont* g_game_title = nullptr;
+float g_game_scale = 1;
+}  // namespace
+
+void OverlayFonts(void* hwnd) {
+    HMONITOR mon = MonitorFromWindow(static_cast<HWND>(hwnd), MONITOR_DEFAULTTOPRIMARY);
+    float dpi = ImGui_ImplWin32_GetDpiScaleForMonitor(mon);
+    MONITORINFO mi{sizeof(mi)};
+    float tall = GetMonitorInfoW(mon, &mi) ? float(mi.rcMonitor.bottom - mi.rcMonitor.top) / 1080.0f : 1.0f;
+    // readable from the sofa: the Windows scale, or the screen's height over 1080, whichever is larger
+    g_game_scale = std::clamp(std::max(dpi > 0 ? dpi : 1.0f, tall), 1.0f, 3.0f);
+    ImGuiIO& io = ImGui::GetIO();
+    io.Fonts->AddFontDefault();  // the first font stays ImGui's default
+    wchar_t windir[MAX_PATH] = L"C:\\Windows";
+    GetWindowsDirectoryW(windir, MAX_PATH);
+    std::filesystem::path fonts = std::filesystem::path(windir) / "Fonts";
+    auto load = [&](const char* name, float px) -> ImFont* {
+        std::filesystem::path f = fonts / name;
+        std::error_code ec;
+        if (!std::filesystem::exists(f, ec)) return nullptr;
+        return io.Fonts->AddFontFromFileTTF(Utf8(f).c_str(), px);
+    };
+    g_game_font = load("georgia.ttf", 19.0f * g_game_scale);
+    g_game_title = load("georgiab.ttf", 38.0f * g_game_scale);
+    if (!g_game_font) {
+        ImFontConfig fc;
+        fc.SizePixels = 19.0f * g_game_scale;
+        g_game_font = io.Fonts->AddFontDefault(&fc);
+    }
+}
+
+void* OverlayFont() { return g_game_font; }
+void* OverlayTitleFont() { return g_game_title; }
+float OverlayScale() { return g_game_scale; }
+
+bool OverlayMessage(uint32_t msg, uintptr_t wp, intptr_t lp) {
+    if (msg == WM_KEYDOWN && wp == VK_INSERT && !(lp & (1 << 30))) {  // first press, not the auto-repeat
+        g_overlay_toggle = true;
+        return true;
+    }
+    return false;
+}
+
+bool OverlayOpen() { return g_overlay; }
+
+void OverlayPad(input::Pad& p) {
+    if (g_overlay) {
+        bool connected = p.connected;
+        p = {};
+        p.connected = connected;  // still plugged in: the game does not ask to reconnect it
+        return;
+    }
+    if (!g_overlay_hold) return;
+    bool held = p.buttons != 0 || AnyKeyDown();
+    for (uint8_t a : p.analog) held = held || a > 30;
+    if (!held) {
+        g_overlay_hold = false;
+        return;
+    }
+    bool connected = p.connected;
+    p = {};
+    p.connected = connected;
+}
+
+// the minimized menu: a button in the bottom left corner, RED SKIES on a crimson ribbon in the launcher's style, and
+// what the keys do beside it. True when it was clicked (or Enter / Start pressed): the menu comes back
+bool DrawMinimized(float scale) {
+    ImGuiIO& io = ImGui::GetIO();
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    float fs = ImGui::GetFontSize(), t = std::max(1.0f, scale);
+    const char* label = "RED SKIES";
+    ImFont* tf = g_title_font ? g_title_font : ImGui::GetFont();
+    float ls = fs * 1.05f;
+    ImVec2 ts = tf->CalcTextSizeA(ls, FLT_MAX, 0, label);
+    float m = fs * 1.0f;
+    ImVec2 a(m, io.DisplaySize.y - m - fs * 2.4f), b(a.x + ts.x + fs * 3.4f, io.DisplaySize.y - m);
+    bool hover = ImGui::IsMouseHoveringRect(a, b, false) && !free_cam::LookHeld();
+    float pulse = 0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 2.5f);
+    dl->AddRectFilled(ImVec2(a.x + fs * 0.15f, a.y + fs * 0.2f), ImVec2(b.x + fs * 0.15f, b.y + fs * 0.2f), kShadow, fs * 0.2f);
+    ImU32 top = hover ? IM_COL32(170, 40, 28, 245) : IM_COL32(120, 26, 18, 235);
+    ImU32 bot = hover ? IM_COL32(96, 18, 12, 245) : IM_COL32(60, 12, 8, 235);
+    dl->AddRectFilledMultiColor(a, b, top, top, bot, bot);
+    dl->AddRect(a, b, hover ? kGold : kGoldDim, 0, 0, t * 2);
+    dl->AddRect(ImVec2(a.x + fs * 0.2f, a.y + fs * 0.2f), ImVec2(b.x - fs * 0.2f, b.y - fs * 0.2f),
+                IM_COL32(222, 178, 96, int(70 + 60 * pulse)), 0, 0, t);
+    // a small deco diamond before the name
+    ImVec2 c(a.x + fs * 1.1f, (a.y + b.y) / 2);
+    float d = fs * 0.38f;
+    dl->AddQuadFilled(ImVec2(c.x, c.y - d), ImVec2(c.x + d, c.y), ImVec2(c.x, c.y + d), ImVec2(c.x - d, c.y), kGold);
+    ImVec2 tp(a.x + fs * 2.0f, (a.y + b.y - ts.y) / 2);
+    dl->AddText(tf, ls, ImVec2(tp.x + fs * 0.05f, tp.y + fs * 0.06f), kShadow, label);
+    dl->AddText(tf, ls, tp, hover ? kWhite : kGold, label);
+    // beside it: the state and the keys
+    std::string line1 = free_cam::Paused() ? "Paused" : "Menu minimized";
+    if (free_cam::Flying()) line1 += "  -  free camera";
+    std::string line2 = "Click for the menu  -  Insert resumes the game";
+    if (free_cam::Flying()) {
+        const auto& acts = free_cam::Actions();  // in the order free_cam.cpp lists them
+        auto keys = [&](size_t i) { return i < acts.size() ? kbm::KeysText(acts[i].keys) : std::string("-"); };
+        std::string look = free_cam::g_mouse_always ? "Mouse looks" : "Hold " + keys(14) + " to look";
+        line2 = look + "  -  " + keys(0) + "/" + keys(1) + "/" + keys(2) + "/" + keys(3) + ", " + keys(4) + "/" +
+                keys(5) + " move  -  " + keys(6) + "/" + keys(7) + " roll  -  " + keys(15) + " back to the plane  -  " +
+                line2;
+    }
+    float x = b.x + fs * 0.8f, y = (a.y + b.y) / 2 - fs * 1.15f;
+    dl->AddText(ImVec2(x + 1, y + 1), kShadow, line1.c_str());
+    dl->AddText(ImVec2(x, y), kGold, line1.c_str());
+    dl->AddText(ImVec2(x + 1, y + fs * 1.3f + 1), kShadow, line2.c_str());
+    dl->AddText(ImVec2(x, y + fs * 1.3f), kGrey, line2.c_str());
+    if (free_cam::Wanted()) {  // what the free camera sees of the game
+        std::string line3 = free_cam::Diagnostic();
+        if (const char* st = free_cam::Status()) line3 = std::string(st) + "  -  " + line3;
+        dl->AddText(ImVec2(x + 1, y - fs * 1.3f + 1), kShadow, line3.c_str());
+        dl->AddText(ImVec2(x, y - fs * 1.3f), kGrey, line3.c_str());
+    }
+    if (g_wait_release) {
+        if (!AnyKeyDown()) g_wait_release = false;
+        return false;
+    }
+    return (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) || ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
+           ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadStart, false);
+}
+
+void DrawOverlay() {
+    if (g_overlay_toggle.exchange(false)) {
+        if (g_overlay) {
+            g_page = Page::None;
+            g_bindings = false;
+            g_minimized = false;
+        } else {
+            g_in_game = true;
+            g_page = Page::Game;
+            g_parent = Page::None;
+            g_ptab = g_game_tab, g_psel = g_game_sel, g_pscroll = g_game_scroll;
+            g_page_dirty = true;
+            g_wait_release = true;
+            g_minimized = false;
+            g_overlay = true;
+            kbm::g_menu = true;
+        }
+    }
+    if (!g_overlay) {
+        free_cam::SetMenu(free_cam::Menu::Closed);
+        return;
+    }
+    if (g_page == Page::None) {  // closed: Insert, Esc / B, or Resume game; its place is kept for the next time
+        if (g_parent == Page::None) g_game_tab = g_ptab, g_game_sel = g_psel, g_game_scroll = g_pscroll;
+        g_overlay = false;
+        g_overlay_hold = true;
+        g_minimized = false;
+        kbm::g_menu = false;
+        free_cam::SetMenu(free_cam::Menu::Closed);
+        app::Save();
+        return;
+    }
+    ImGuiIO& io = ImGui::GetIO();
+    ImFont* launcher_title = g_title_font;
+    g_title_font = g_game_title;
+    if (g_game_font) ImGui::PushFont(g_game_font);
+    if (g_minimized) {
+        free_cam::SetMenu(free_cam::Menu::Minimized);
+        if (DrawMinimized(g_game_scale)) {
+            g_minimized = false;
+            g_wait_release = true;
+        }
+    } else {
+        free_cam::SetMenu(free_cam::Menu::Open);
+        ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, free_cam::Flying() ? 40 : 110));
+        if (g_bindings) {
+            DrawBindings(g_game_scale);
+            g_panel0 = ImVec2(0, 0), g_panel1 = io.DisplaySize;  // capturing keys: the mouse doesn't look
+        } else {
+            DrawTabbedPage(g_game_scale);
+        }
+        ImVec2 mp = io.MousePos;
+        bool off = mp.x < g_panel0.x || mp.y < g_panel0.y || mp.x > g_panel1.x || mp.y > g_panel1.y;
+        free_cam::SetMouseOffPanel(off && !g_bindings);
+    }
+    if (free_cam::LookHeld()) ImGui::SetMouseCursor(ImGuiMouseCursor_None);  // the mouse turns the camera
+    if (g_game_font) ImGui::PopFont();
+    g_title_font = launcher_title;
+}
+
+}  // namespace launcher

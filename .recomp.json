@@ -1,0 +1,28 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Crimson Skies: High Road to Revenge",
+  "wikidata": "Q629055",
+  "system": "Xbox",
+  "type": "recomp",
+  "status": "released",
+  "targets": [
+    "Windows",
+    "Steam Deck"
+  ],
+  "toolchain": "XboxXBERecomp",
+  "original": {
+    "region": "USA",
+    "sha1": "bc4a99ad535a1346aad49de0cb67ecdc8b398ef0"
+  },
+  "launchers": [
+    {
+      "path": "recomplauncher.json"
+    }
+  ],
+  "maintainers": [
+    {
+      "name": "Zeneric",
+      "link": "https://github.com/ZENJWG"
+    }
+  ]
+}

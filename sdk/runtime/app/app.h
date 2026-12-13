@@ -1,0 +1,231 @@
+#pragma once
+#include <cstdint>
+#include <filesystem>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace input {
+struct Pad;
+}
+
+// the host side: window, settings
+namespace app {
+
+enum class DisplayMode : uint32_t { Fullscreen, Borderless, Windowed };
+inline constexpr uint32_t kFpsCapRefresh = 1;  // fps_cap: the monitor's refresh rate
+
+struct Settings {
+    DisplayMode display_mode = DisplayMode::Borderless;
+    uint32_t width = 0, height = 0;  // 0 is the desktop mode
+    uint32_t render_percent = 100;   // of the output height
+    uint32_t fps_cap = 240;           // 0 unlimited, kFpsCapRefresh the monitor's refresh rate
+    bool vsync = true;
+    uint32_t aniso = 16;              // 0 as the game asks
+    uint32_t sharpening = 25;         // AMD RCAS on the presented frame, 0 (off) to 100%
+    bool original_aspect = false;    // 4:3 with bars at the sides on any output, the console told of a 4:3 TV
+    uint32_t hud_scale = 80;        // the HUD's size in percent (50-200), each element in its own shape: corner and edge
+                                     // elements grow from their corner or edge, the rest about their own centre
+    uint32_t overlay_scale = 75;    // the FPS counter's and the notes' size in percent (50-300)
+    bool fit_hud = true;             // wider than 4:3: 2D (HUD, menus) keeps its shape and 4:3 layout, centered
+    bool upscale_videos = true;      // video frames and stills: bicubic and deinterlaced instead of bilinear
+    uint32_t dump_video_format = 1;  // the launcher's dump writes the cutscenes as 0 their Bink files as they are, 1 MP4 (lossless)
+    uint32_t dump_video_codec = 1;   // the launcher's dump writes the cutscenes as 0 H.264, 1 HEVC (H.265), 2 AV1
+    bool replace_movies = true;      // movies\replacement\<movie>.mp4 beside the exe played in place of the movie (gpu/movies.h)
+    bool custom_textures = true;     // images in textures\replacement\ beside the exe replace the game's
+    bool preload_textures = true;   // the whole pack decoded and on the GPU from the start, kept for the session
+    bool dump_textures = false;      // each texture once into textures\dumps\ beside the exe, as it is drawn
+    uint32_t texture_dump_format = 0;  // 0 PNG, 1 DDS
+    bool rt_shadows = true;           // ray traced sun shadows (DXR 1.1); F4 toggles them in game
+    uint32_t rt_shadow_strength = 45;  // how much a ray traced shadow darkens, 0 to 100%
+    bool rt_soft_shadows = true;       // penumbras from the sun's disc: sharp at contact, softer with distance
+    uint32_t rt_shadow_sun_size = 100;  // the sun's size for the soft shadows, % of the real one's (0.53 degrees)
+    bool rt_ao = true;                 // ray traced ambient occlusion (DXR 1.1; gpu/rt_gi.h)
+    bool rt_gi = true;                 // ray traced one bounce diffuse global illumination
+    uint32_t rt_ao_strength = 100;     // 0 to 300%
+    uint32_t rt_gi_strength = 100;     // 0 to 300%
+    bool modern_sky = true;            // physically based sky and volumetric clouds over the game's sky dome; F6
+    uint32_t cloud_coverage = 60;       // modern sky: share of the sky under cloud, 0 to 100%
+    uint32_t cloud_bottom = 1500;       // modern sky: cloud layer base and top, in game units (about metres)
+    uint32_t cloud_top = 4000;
+    uint32_t cirrus_coverage = 40;      // modern sky: the high, wispy cirrus layer, 0 to 100%
+    bool sky_dome = true;               // modern sky: the level's own painted sky (the game's panorama) over it
+    uint32_t sky_dome_strength = 60;    // how much of it shows, 0 to 100%
+    // the camera's effects after the world, before the HUD (gpu/post_fx.h)
+    bool motion_blur = false;            // the world blurred along the camera's motion (not the plane it follows)
+    uint32_t motion_blur_strength = 25; // 0 to 200%
+    bool bloom = true;                  // bright light glows
+    uint32_t bloom_strength = 50;       // 0 to 200%
+    bool lens_flare = true;             // the sun's flare and ghosts when it is in view
+    bool auto_exposure = true;          // the eye adapts: darker scenes brightened, bright ones toned down a little
+    bool contrails = true;              // vapour trails from the wingtips in hard turns and at top speed
+    bool terrain_mist = true;           // mist and low cloud on the high ground, fog in the valleys (with the modern sky)
+    uint32_t terrain_mist_strength = 100;  // 0 to 300%
+    bool god_rays = true;               // shafts of sunlight through clouds, smoke and gaps
+    uint32_t god_rays_strength = 50;    // 0 to 200%
+    bool smoke_lighting = true;         // smoke and dust shaded by the sun: lit edges, darker cores, glowing against it
+    bool surface_detail = true;         // relief from the textures themselves, lit from the sun's side
+    uint32_t surface_detail_strength = 50;  // 0 to 200%
+    std::string film_look = "off";      // colour grading: "off", "technicolor", "newsreel", "noir", "vivid"
+    uint32_t film_grain = 0;            // 0 to 100%
+    uint32_t vignette = 0;              // darker corners, 0 to 100%
+    bool depth_of_field = false;         // close-ups (the hangar, cutscenes): the background softly out of focus
+    std::string rain = "auto";          // "auto" (stormy, overcast skies), "on", "off": wet surfaces and falling rain
+    bool exhaust_haze = true;           // heat shimmer behind the planes' engines
+    bool soft_particles = true;         // blended effects fade where they meet a surface instead of cutting a hard line
+    bool effect_lights = true;          // the game's fire, explosions, tracers and flashes light the world around them
+    uint32_t effect_light_strength = 100;  // their light, 0 to 300%
+    bool subtitles = true;              // subtitles from subtitles\subtitles_<lang>.txt (gpu/subtitles.h)
+    std::string subtitles_language = "auto";  // "auto": the dialogue's language; "en", "de", "fr"
+    bool subtitles_positional = true;   // lines at their source in the world, or on the screen's edge toward it
+    bool subtitle_speaker_names = true; // the speaker's name over the line
+    bool closed_captions = true;       // captions for sounds that are not lines or music ([explosion]...)
+    bool music_captions = true;         // a caption as a music track starts ([Intense battle music])
+    uint32_t subtitle_size = 120;       // 50 to 300%
+    uint32_t subtitle_background = 25;  // the box behind a line, 0 (none) to 100% opaque
+    bool modern_boost = true;           // the boost's heat haze and speed blur at full resolution in place of the game's
+                                        // 256x256 shimmer (gpu/spray.h kBoostHlsl)
+    bool lens_water = true;             // modern water on the lens in place of the game's droplets (gpu/spray.h)
+    bool water_spray = true;            // spray and wakes from planes and boats low over the sea
+    uint32_t spray_strength = 250;      // 0 to 400%: how much and how high the sea sprays up under low planes
+    uint32_t lens_water_density = 150;  // 0 to 300%: how many drops gather and run on the lens
+    std::string weather = "auto";       // "auto": each level's own sky sets the modern sky's colours, its cloud cover and
+                                        // the sea's wind (around cloud_coverage and water_wind); "fixed": the settings
+    bool cloud_shadows = true;          // modern sky's clouds shadow the world (in the ray traced shadow pass)
+    std::string hdr = "auto";           // HDR10 output: "auto" while Windows HDR is on for the game's display, "off"
+    uint32_t hdr_paper_white = 300;     // HDR: brightness of the game's white, in nits
+    uint32_t hdr_peak = 0;              // HDR: brightest highlight in nits; 0: the display's own peak
+    uint32_t hdr_highlights = 60;       // HDR: how far the brightest parts reach past paper white, 0 to 100%
+    bool modern_fog = true;             // with the modern sky: aerial perspective height fog in place of the game's fog
+    uint32_t fog_distance = 20000;          // modern fog: how far (game units) until the world is nearly gone; 0: the game's
+                                        // (times draw_distance)
+    uint32_t draw_distance = 500;       // the game's draw distance (its camera's far value), 100 (original) to 500%;
+                                        // its fog reaches as far (src/common/draw_distance.cpp)
+    bool rt_reflections = true;         // ray traced reflections on the modern water and in place of the game's env maps (DXR 1.1)
+    bool modern_water = true;          // a simulated (FFT) ocean in place of the game's sea; F11
+    uint32_t water_wind = 9;            // modern water: wind speed in m/s, 1 to 30 (sets the waves' size)
+    uint32_t water_choppiness = 100;    // modern water: how sharp the crests are, 0 to 200%
+    uint32_t water_foam = 50;           // modern water: whitecaps and shore foam, 0 to 100%
+    // temporal upscaling of the 3D world, the HUD drawn after it at the output's size (gpu/upscaler.h): "auto" picks
+    // the GPU maker's own (NVIDIA DLSS, AMD FSR, Intel XeSS), or "dlss", "fsr", "xess", "off" (render_percent then)
+    std::string upscaler = "auto";
+    std::string upscaler_quality = "native";  // "native" (DLAA / native AA: the default), "quality", "balanced", "performance",
+                                               // "ultra_performance"
+    uint32_t upscaler_sharpness = 0;           // FSR and its RCAS: 0 to 100%
+    // "auto" (2x), "2x", "3x", "4x": the GPU maker's frame generation where it runs (needs an upscaler; read at start)
+    std::string frame_generation = "auto";
+    // whose: "auto" DLSS-G on NVIDIA RTX 40 and later, XeSS-FG on Intel, else FSR; or "dlss", "fsr", "xess"
+    std::string frame_generator = "auto";
+    std::string shader_compiler = "auto";  // "auto": DXC (Shader Model 6) where it and the GPU can; "fxc": SM 5.0
+    uint32_t language = 1;             // the console's language (XC_LANGUAGE): 1 English, 2 Japanese, 3 German,
+                                       // 4 French, 5 Spanish, 6 Italian, 7 Korean, 8 Chinese (traditional)
+    uint32_t audio_output = 0;         // audio::kOutputAuto, Stereo, Surround or Mono
+    std::string join_ip;                   // co-op: a host past the LAN the system link search also asks
+    std::string game_path;                 // the game: a disc image (.iso) or a folder with the xbe; empty: assets
+    std::string accepted_release;          // SHA-1 of another release's xbe the player chose to start: not asked again
+};
+
+Settings& Get();
+void Load();
+void Save();
+// every setting and GameInfo option back to its default but the game's path, the accepted release and the options
+// named in keep; what GameInfo::load reads (key bindings) stays. The caller saves
+void ResetToDefaults(const std::vector<std::string>& keep);
+void LogSettings();  // every setting, as the settings file has them
+void LogSystem();    // the machine and the settings, at a run's start
+void ApplyDisplay();  // any thread
+struct Mode {
+    uint32_t width, height;
+};
+Mode Desktop();
+Mode Output();
+Mode CachedOutput();  // Output, looked up again only when the resolution setting or the window's monitor changes
+float RenderScale(uint32_t guest_height);
+// the window is 3:2 or wider: the console reports a widescreen TV (original_aspect off)
+bool Widescreen();
+// the shape the frame is shown in: the window's own (portrait, 16:10, 16:9, 21:9, 32:9, anything), so the view widened
+// or heightened to match fills it with nothing stretched and no bars; 4:3 with original_aspect
+float PresentAspect();
+
+std::filesystem::path ExeDir();
+// the game in assets (game_files.cpp): its folder and this executable's xbe, from the extracted files or a disc
+// image (.iso), which it mounts as D:; false after telling the player what is missing
+struct GameFiles {
+    std::filesystem::path dir;
+    std::vector<uint8_t> xbe;
+};
+bool FindGame(GameFiles& game);
+// what a disc image or game folder holds, for a launcher to show before the game starts
+enum class GameProbe { Missing, Match, OtherRelease };
+GameProbe ProbeGame(const std::filesystem::path& path);
+std::filesystem::path DefaultGamePath();  // the assets folder beside the exe or above it, empty without one
+std::string Sha1(const std::vector<uint8_t>& data);  // lower case hex
+// the recompiled code, <exe>.dll, built from the game in assets when missing or out of date (game_code.cpp) and
+// loaded; false after telling the player why the game cannot start, or when they chose not to start it yet
+bool PrepareGameCode(const GameFiles& game);
+int Instance();  // --instance N on the command line, 0 without: a second copy on this PC for system link tests
+void* Window();  // HWND
+// boot splash: GameInfo::splash .bmp or .png beside the exe, up before the game window
+bool OpenSplash();        // window thread, at launch; false without one, and the game window opens at once
+void SplashFirstFrame();  // the game's first Swap: waits out the splash's minimum, then opens the game window
+void CloseSplash();       // window thread
+void OpenGameWindow(bool apply = true);  // any thread but the window thread's; returns once the window is up
+// relaunched: the previous instance keeps its window up until this one has shown its first frames (handover.cpp)
+bool StartHandover();   // window thread, at launch; true: the game window starts hidden
+bool HandingOver();
+void FinishHandover();  // any thread but the window thread's: opens the game window, lets the old instance go
+
+// a short line for the player at the bottom of the screen, which the game's ui draws for a few seconds; a note posted
+// with relaunch set waits for the next instance (a title relaunch), handed over in the environment
+void PostNote(const std::string& text, bool relaunch = false);
+std::string TakeNote();  // a note posted since the last call, once; empty without one
+
+// held around ImGui: the window thread's messages and the renderer's frame
+std::recursive_mutex& UiLock();
+
+// what the game repo defines once
+struct Option {  // a setting in the settings file, flag or value
+    const char* key;
+    bool* flag;
+    uint32_t* value;
+};
+struct GameInfo {
+    const wchar_t* title;        // window and splash
+    const wchar_t* short_title;  // message boxes
+    const wchar_t* name;         // window classes, crash dumps, handover event
+    const char* log;             // log prefix
+    const char* settings;        // settings file beside the exe
+    const wchar_t* splash;       // .bmp or .png beside the exe
+    const wchar_t* missing;      // message when neither the game files nor a disc image are found
+    std::vector<std::pair<const char*, const char*>> images;  // xbe file name, executable name
+    std::vector<Option> options;
+    // the settings file's toml::table, for what options cannot hold
+    void (*load)(const void* table);
+    void (*save)(void* table);
+    void (*init)();                // after the settings load, before the window and boot
+    void (*loaded)();              // image in memory, before its entry runs
+    void (*window)(void* hwnd);    // the game window is up, before boot
+    // window thread, each message after ImGui's; true returns result instead of the host's handling
+    bool (*message)(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result);
+    void (*ui)(double fps);        // each frame inside the ImGui frame, UiLock held
+    void (*pad)(int port, input::Pad& pad);  // a polled pad before the game gets it
+    void (*rumble)(int port, uint16_t& left, uint16_t& right);
+    // xbe file name, SHA-1: other releases the executable runs, each from its own [xbe] named config
+    std::vector<std::pair<const char*, const char*>> releases;
+    const char* version = nullptr;  // the release, in the log's first line
+};
+extern const GameInfo kGame;
+
+// sleeps out the rest of the frame for the fps cap
+void Pace();
+// frame generation's frames made between two rendered ones (0: off), set by the renderer each frame: Pace then caps
+// the rendered frames at 95% of the display's refresh over the frames shown for each, so the generated ones never
+// outrun the display and queue up (input lag, uneven motion)
+void SetGeneratedFrames(uint32_t n);
+// the game window's monitor's refresh rate (0 unreadable), and the rendered frame rate Pace holds to (0 none): the
+// fps cap, or with frame generation 95% of the refresh over the frames shown for each rendered one
+uint32_t DisplayRefresh();
+uint32_t PacedFps();
+
+}  // namespace app

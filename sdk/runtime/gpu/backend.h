@@ -1,0 +1,116 @@
+#pragma once
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <vector>
+
+#include "gpu/state.h"
+
+namespace gpu {
+
+// D3DCLEAR flags as the XDK defines them
+enum : uint32_t {
+    kClearTarget = 0xF0,  // ARGB channels
+    kClearZ = 0x01,
+    kClearStencil = 0x02,
+};
+
+class Backend {
+public:
+    virtual ~Backend() = default;
+    // the title's back buffer size, the output window may differ
+    virtual bool Init(uint32_t width, uint32_t height) = 0;
+    // rects: count D3DRECTs (4 x int32), null for the whole viewport
+    virtual void Clear(const State& s, uint32_t count, const uint8_t* rects, uint32_t flags, uint32_t color, float z,
+                       uint32_t stencil) = 0;
+    // indices: the title's 16 bit indices, null for non indexed draws, then start is the first vertex
+    virtual void Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) = 0;
+    // src_kx, src_ky: the source's guest pixels per pixel of its image, above 1 where the console's frame buffer is
+    // multisampled or drawn scaled down
+    virtual void Copy(const Surface& src, const Surface& dst, uint32_t count, uint32_t src_rects_va,
+                      uint32_t dst_points_va, float src_kx, float src_ky) = 0;
+    virtual void Present(const Surface& front) = 0;
+    // the CPU is about to touch this resource's memory: write GPU results back first
+    virtual void Sync(uint32_t data_va, uint32_t size) = 0;
+    // a lock that does not wait for the GPU (NOOVERWRITE): a result a frame or two old is what the console gives too
+    virtual void SyncLate(uint32_t data_va) = 0;
+    // SyncLate in two for the render thread: DeliverLate (any thread) writes the newest finished copy to guest memory,
+    // false when there is none recent; RecordLate (in order with the draws) starts a copy for a later lock
+    virtual bool DeliverLate(uint32_t) { return false; }
+    virtual void RecordLate(uint32_t) {}
+    virtual void Flush() = 0;
+    virtual void SetGamma(const uint8_t* ramp /*3 x 256*/) = 0;
+    // visibility tests: draws count passing pixels while simple[kMCountEnable / 4] is set, ClearReport zeroes the
+    // count, GetReport writes it to a 16 byte report once the GPU is past those draws; without them it stays pending
+    virtual void ClearReport() {}
+    virtual void GetReport(uint32_t /*report*/) {}
+
+    // the XDK's fences and busy checks against the render thread; a backend that draws at once is never behind
+    virtual uint32_t Fence() { return ++fence_; }
+    virtual bool FencePending(uint32_t) { return false; }
+    virtual void WaitFence(uint32_t) {}
+    virtual bool Busy(uint32_t /*resource*/) { return false; }
+    virtual void WaitResource(uint32_t /*resource*/) {}
+    // until the GPU has drawn present number n, counted from 0; any thread
+    virtual void WaitGpuFrame(uint64_t /*n*/) {}
+
+private:
+    uint32_t fence_ = 0;
+};
+
+std::unique_ptr<Backend> CreateBackend();
+// the same backend driven from a thread of its own: calls return once recorded
+std::unique_ptr<Backend> CreateThreadedBackend(std::unique_ptr<Backend> inner);
+
+// perf diagnostic: the title's thread recording for the render thread, and waiting on it
+inline std::atomic<uint64_t> g_perf_capture_ns{0}, g_perf_wait_ns{0}, g_perf_waits{0};
+inline std::atomic<uint64_t> g_perf_wait_kind_ns[6];  // read-back, resource, fence, flush, copy, next frame
+inline std::atomic<uint64_t> g_perf_sync_late{0}, g_perf_sync_block{0};  // read-backs the title waited for, by cause
+
+// F3: save the next frame, every draw and target, under diag::CaptureDir
+inline std::atomic<bool> g_capture{false};
+// F4: ray traced shadows on or off for this session
+inline std::atomic<bool> g_rt_toggle{false};
+// vertex programs (by the census's hash) of the game's own shadows, set by the game before boot: their draws are
+// skipped while ray traced shadows are on, so a shadow map keeps its cleared, unshadowed contents
+inline std::vector<uint64_t> g_rt_replaced_programs;
+// F6: the modern sky (atmosphere and volumetric clouds) on or off for this session
+inline std::atomic<bool> g_sky_toggle{false};
+// vertex programs of the game's sky dome, set by the game before boot: while the modern sky is on, the first of their
+// draws in a frame draws it in their place and all of them are skipped
+inline std::vector<uint64_t> g_sky_programs;
+// F11: the modern (simulated) water on or off for this session
+inline std::atomic<bool> g_water_toggle{false};
+// vertex programs of the game's sea, set by the game before boot: while the modern water is on, their draws near sea
+// level are skipped and the first one draws the simulated ocean in their place
+inline std::vector<uint64_t> g_water_programs;
+// F12: the next presented frame, without the overlays, as a PNG in screenshots\ beside the exe, then an app::PostNote
+inline std::atomic<bool> g_screenshot{false};
+// the game's HUD hidden: its screen space (pretransformed) draws skipped while set, which the game sets each frame while
+// a mission is played with its HUD option off (not over the game's own menus)
+inline std::atomic<bool> g_hide_hud{false};
+
+
+// what the renderer last presented, for the FPS overlay: written at each present, read under g_stats_mutex
+struct FrameStats {
+    uint32_t out_w = 0, out_h = 0;          // the swap chain
+    uint32_t world_w = 0, world_h = 0;      // the world as the upscaler took it (0: no upscaler ran lately)
+    uint32_t up_w = 0, up_h = 0;            // and as it gave it back
+    uint32_t draws = 0;                     // the game's draws in the last frame
+    uint32_t generated = 0;                 // frame generation's frames made per rendered one (0 off)
+    bool vsync = false, hdr = false;
+    uint64_t vram_used = 0, vram_budget = 0;  // bytes of the GPU's own memory: in use by the game, and what Windows allows
+    char gpu[128] = {};
+    char upscaler[48] = {};                 // the upscaler's name while it runs, else empty
+    char framegen[48] = {};                 // the frame generator's while it runs
+    // texture memory on the GPU, about once a second: the pack's images (and how many of the pack's files are up,
+    // still decoding), and the game's own textures drawn as they are (not replaced)
+    uint64_t pack_bytes = 0, game_bytes = 0;
+    uint32_t pack_count = 0, pack_files = 0, pack_decoding = 0, game_count = 0;
+    bool preload = false;
+};
+inline std::mutex g_stats_mutex;
+inline FrameStats g_stats;
+
+}  // namespace gpu

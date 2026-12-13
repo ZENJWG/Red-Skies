@@ -1,0 +1,117 @@
+#pragma once
+// The camera's effects, after the world and before the HUD (docs/MODERN_RENDERER.md, "Camera effects"):
+//
+// - Contrails (kPostHlsl pscontrail): vapour trails from the wingtips of the planes while they fly through clouds
+//   (and briefly after), stronger in hard turns.
+//   The planes come from the game's units (g_craft_source, src/common/aircraft.cpp): their place and axes each frame;
+//   Contrails follows each one for its speed and the g of its turn and lays a trail of points behind each wingtip.
+//   The pass draws each pair of points as a soft tube, lit by the sun, cut by the world's depth.
+// - Motion blur (psblur): the frame smeared along the camera's motion of each pixel (its place now and on last frame's
+//   camera, from the depth). What is close to the camera (the plane it follows) stays sharp.
+// - Bloom (psbright, psdown, psup): the frame at half size, then halved five times with bright parts kept, and added
+//   back up; lens flare (pscomposite): ghosts, a halo and a glare on the sun when it is in view, as much as clouds and
+//   the ground leave of it; god rays (psrays): the bright sky around the sun streaked toward it, so clouds, smoke and
+//   terrain cast shafts of light; auto exposure (psexpose): the frame's mean brightness eased toward a key.
+#include <cstdint>
+#include <functional>
+#include <unordered_map>
+#include <vector>
+
+namespace gpu {
+
+// a unit in the world this frame, for the contrails
+struct Craft {
+    uint32_t id = 0;            // the same each frame for the same unit
+    float pos[3] = {};          // its place
+    float axes[3][3] = {};      // its own axes when axes_ok: forward, along the wings, up (unit length; the signs of
+                                // the wings and up not known)
+    bool axes_ok = false;
+    float size = 0;             // across its box, 0 when not known
+};
+// fills out with up to max units; set by the game (src/common/aircraft.cpp)
+using CraftSource = std::function<size_t(Craft* out, size_t max)>;
+extern CraftSource g_craft_source;
+// the game's own clock in seconds (set by the game, src/common/frame_rate.cpp), for the frame generation report:
+// whether the game runs at real time; empty when unknown
+using GameClock = std::function<double()>;
+extern GameClock g_game_clock;
+
+// The game's light glows (coronas: lamps, runway and navigation lights, strobes) as lights on the world around them
+// (the effect lights, docs/MODERN_RENDERER.md). The game (src/common/glow_lights.cpp) adds each glow as it draws it,
+// already faded by distance and by how much of it its occlusion query saw; the renderer takes them at its effect
+// light pass. Any thread.
+struct GlowLight {
+    float pos[3];  // its place in the world
+    float col[3];  // linear light, times its strength now (0 hidden)
+    float size;    // across, in world units, before the game's scaling for distance
+};
+void AddGlowLight(const GlowLight& g);
+void TakeGlowLights(std::vector<GlowLight>& out);  // those added since the last take (out is replaced)
+bool GlowLightsPending();
+// while set the game draws a glow: its draw is not gathered again as an additive effect
+void SetGlowDrawing(bool on);
+bool GlowDrawing();
+
+class Contrails {
+public:
+    static constexpr uint32_t kSegments = 96;  // to the pass, 3 float4 each
+    static constexpr float kLife = 1.6f;       // seconds a trail point lives
+
+    // cloud: the clouds' density at each unit (ModernSky::DensityAt), below 0 when not known; null: none known.
+    // Vapour trails only in clouds, and for a moment after leaving one
+    void Update(const Craft* c, size_t n, double now, float dt, const float* cloud);
+    int InCloud() const { return in_cloud_; }
+    // the pass's tubes, nearest and densest first: p0 r0 | p1 r1 | alpha0 alpha1 age0 age1
+    uint32_t Segments(float* out, const float eye[3]) const;
+    size_t Tracked() const { return tracks_.size(); }
+    float FastestSpeed() const { return fastest_; }
+    float HighestG() const { return highest_g_; }
+    int Emitting() const { return emitting_; }
+    // for the log: where the wings' roll comes from
+    const char* WingSource() const { return with_axes_ ? "the planes' own axes" : "from the flight (axes not found yet)"; }
+    // the followed units flying (over 20 units/s): place, flight direction, speed; for the exhaust haze
+    struct Flyer {
+        float pos[3], dir[3], speed;
+    };
+    size_t Flyers(Flyer* out, size_t max) const;
+
+private:
+    struct Point {
+        float p[3];
+        double t;
+        float a;
+    };
+    struct Track {
+        float pos[3] = {}, vel[3] = {}, acc[3] = {};
+        bool have_pos = false, have_vel = false;
+        double seen = 0;
+        float g = 0, speed = 0, intensity = 0;
+        float bank_wing[3] = {};  // the wings from the flight (across the lift), smoothed; zero until known
+        float wait = 0;           // seconds since its place last changed (the game moves it on its own frames)
+        float wet = 0;            // in a cloud: 1, easing off after it leaves (the air it carries out)
+        double last_emit = 0;
+        std::vector<Point> tips[2];
+    };
+    std::unordered_map<uint32_t, Track> tracks_;
+    std::vector<std::vector<Point>> orphans_;  // trails of units no longer seen, until they fade
+    double now_ = 0;
+    bool with_axes_ = false;  // a unit this frame had its own axes
+    int in_cloud_ = 0;        // units in a cloud this frame
+    float fastest_ = 0, highest_g_ = 0;
+    int emitting_ = 0;
+};
+
+// PassN entries: pscontrail, pshaze, psrain, psfocus, psdof, psblur, psbright, psdown, psup, psrays, psexpose,
+// pscomposite; constants as D3D12Backend::PostFxApply writes them
+//
+// - Exhaust haze (pshaze): a short tube of hot air behind each plane near the camera, the frame refracted through it
+//   by noise; only what is behind the tube moves.
+// - Rain (psrain): surfaces facing up (their facing from the depth) darkened and given a sheen of the sky's colour at
+//   grazing angles; three layers of falling streaks, slanted by the camera's motion, each behind what is nearer.
+// - Depth of field (psfocus, psdof): the distance at the middle of the screen, eased (1 x 1); in a close-up (under
+//   12 units, fully at 8) what is beyond the focus is blurred with a disc of 16 taps. In flight the followed plane
+//   is farther, so it never applies.
+// - Film looks, grain and vignette: the last step of pscomposite.
+extern const char* kPostHlsl;
+
+}  // namespace gpu

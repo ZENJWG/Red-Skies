@@ -1,0 +1,435 @@
+// the settings file beside the exe
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+#include <algorithm>
+#include <atomic>
+#include <fstream>
+#include <mutex>
+#include <sstream>
+
+#include <toml++/toml.hpp>
+
+#include "app/app.h"
+#include "audio/audio.h"
+#include "core/log.h"
+
+namespace app {
+
+namespace {
+
+const char* kModes[] = {"fullscreen", "borderless", "windowed"};
+
+std::filesystem::path File() { return ExeDir() / kGame.settings; }
+
+}  // namespace
+
+Settings& Get() {
+    static Settings s;
+    return s;
+}
+
+namespace {
+// the defaults, as they were before the settings file first loaded
+struct Defaults {
+    bool taken = false;
+    Settings settings;
+    std::vector<uint32_t> options;  // kGame.options in order, a flag as 0 or 1
+} g_defaults;
+}  // namespace
+
+void Load() {
+    Settings& s = Get();
+    if (!g_defaults.taken) {
+        g_defaults.taken = true;
+        g_defaults.settings = s;
+        for (const Option& o : kGame.options) g_defaults.options.push_back(o.flag ? uint32_t(*o.flag) : *o.value);
+    }
+    toml::table t;
+    try {
+        t = toml::parse_file(File().string());
+    } catch (...) {
+        return;
+    }
+    std::string mode = t["display_mode"].value_or(std::string(kModes[uint32_t(s.display_mode)]));
+    for (uint32_t i = 0; i < 3; i++)
+        if (mode == kModes[i]) s.display_mode = DisplayMode(i);
+    s.width = t["width"].value_or(s.width);
+    s.height = t["height"].value_or(s.height);
+    s.render_percent = t["render_percent"].value_or(s.render_percent);
+    s.fps_cap = t["fps_cap"].value_or(s.fps_cap);
+    s.vsync = t["vsync"].value_or(s.vsync);
+    s.aniso = t["anisotropic_filtering"].value_or(s.aniso);
+    s.sharpening = std::min(t["sharpening"].value_or(s.sharpening), 100u);
+    s.original_aspect = t["original_aspect"].value_or(s.original_aspect);
+    s.fit_hud = t["fit_hud"].value_or(s.fit_hud);
+    s.hud_scale = std::clamp(t["hud_scale"].value_or(s.hud_scale), 50u, 200u);
+    s.overlay_scale = std::clamp(t["overlay_scale"].value_or(s.overlay_scale), 50u, 300u);
+    s.upscale_videos = t["upscale_videos"].value_or(s.upscale_videos);
+    s.replace_movies = t["replace_movies"].value_or(s.replace_movies);
+    s.dump_video_codec = std::min(t["dump_video_codec"].value_or(s.dump_video_codec), 2u);
+    s.dump_video_format = std::min(t["dump_video_format"].value_or(s.dump_video_format), 1u);
+    s.custom_textures = t["custom_textures"].value_or(s.custom_textures);
+    s.preload_textures = t["preload_textures"].value_or(s.preload_textures);
+    s.dump_textures = t["dump_textures"].value_or(s.dump_textures);
+    s.texture_dump_format = std::min(t["texture_dump_format"].value_or(s.texture_dump_format), 1u);
+    s.shader_compiler = t["shader_compiler"].value_or(s.shader_compiler);
+    s.rt_shadows = t["rt_shadows"].value_or(s.rt_shadows);
+    s.rt_shadow_strength = std::min(t["rt_shadow_strength"].value_or(s.rt_shadow_strength), 100u);
+    s.rt_soft_shadows = t["rt_soft_shadows"].value_or(s.rt_soft_shadows);
+    s.rt_shadow_sun_size = std::clamp(t["rt_shadow_sun_size"].value_or(s.rt_shadow_sun_size), 25u, 1000u);
+    s.subtitles = t["subtitles"].value_or(s.subtitles);
+    s.subtitles_language = t["subtitles_language"].value_or(s.subtitles_language);
+    s.subtitles_positional = t["subtitles_positional"].value_or(s.subtitles_positional);
+    s.subtitle_speaker_names = t["subtitle_speaker_names"].value_or(s.subtitle_speaker_names);
+    s.closed_captions = t["closed_captions"].value_or(s.closed_captions);
+    s.music_captions = t["music_captions"].value_or(s.music_captions);
+    s.subtitle_size = std::clamp(t["subtitle_size"].value_or(s.subtitle_size), 50u, 300u);
+    s.subtitle_background = std::min(t["subtitle_background"].value_or(s.subtitle_background), 100u);
+    s.rt_ao = t["rt_ao"].value_or(s.rt_ao);
+    s.rt_gi = t["rt_gi"].value_or(s.rt_gi);
+    s.rt_ao_strength = std::min(t["rt_ao_strength"].value_or(s.rt_ao_strength), 300u);
+    s.rt_gi_strength = std::min(t["rt_gi_strength"].value_or(s.rt_gi_strength), 300u);
+    s.modern_sky = t["modern_sky"].value_or(s.modern_sky);
+    s.cloud_coverage = std::min(t["cloud_coverage"].value_or(s.cloud_coverage), 100u);
+    s.cloud_bottom = std::clamp(t["cloud_bottom"].value_or(s.cloud_bottom), 100u, 20000u);
+    s.cloud_top = std::clamp(t["cloud_top"].value_or(s.cloud_top), s.cloud_bottom + 100u, 30000u);
+    s.cloud_shadows = t["cloud_shadows"].value_or(s.cloud_shadows);
+    s.effect_lights = t["effect_lights"].value_or(s.effect_lights);
+    s.effect_light_strength = std::min(t["effect_light_strength"].value_or(s.effect_light_strength), 300u);
+    s.lens_water = t["lens_water"].value_or(s.lens_water);
+    s.modern_boost = t["modern_boost"].value_or(s.modern_boost);
+    s.soft_particles = t["soft_particles"].value_or(s.soft_particles);
+    s.motion_blur = t["motion_blur"].value_or(s.motion_blur);
+    s.motion_blur_strength = std::min(t["motion_blur_strength"].value_or(s.motion_blur_strength), 200u);
+    s.bloom = t["bloom"].value_or(s.bloom);
+    s.bloom_strength = std::min(t["bloom_strength"].value_or(s.bloom_strength), 200u);
+    s.lens_flare = t["lens_flare"].value_or(s.lens_flare);
+    s.auto_exposure = t["auto_exposure"].value_or(s.auto_exposure);
+    s.contrails = t["contrails"].value_or(s.contrails);
+    s.terrain_mist = t["terrain_mist"].value_or(s.terrain_mist);
+    s.terrain_mist_strength = std::min(t["terrain_mist_strength"].value_or(s.terrain_mist_strength), 300u);
+    s.god_rays = t["god_rays"].value_or(s.god_rays);
+    s.god_rays_strength = std::min(t["god_rays_strength"].value_or(s.god_rays_strength), 200u);
+    s.smoke_lighting = t["smoke_lighting"].value_or(s.smoke_lighting);
+    s.surface_detail = t["surface_detail"].value_or(s.surface_detail);
+    s.surface_detail_strength = std::min(t["surface_detail_strength"].value_or(s.surface_detail_strength), 200u);
+    s.film_look = t["film_look"].value_or(s.film_look);
+    if (s.film_look != "technicolor" && s.film_look != "newsreel" && s.film_look != "noir" && s.film_look != "vivid")
+        s.film_look = "off";
+    s.film_grain = std::min(t["film_grain"].value_or(s.film_grain), 100u);
+    s.vignette = std::min(t["vignette"].value_or(s.vignette), 100u);
+    s.depth_of_field = t["depth_of_field"].value_or(s.depth_of_field);
+    s.rain = t["rain"].value_or(s.rain);
+    if (s.rain != "on" && s.rain != "off") s.rain = "auto";
+    s.exhaust_haze = t["exhaust_haze"].value_or(s.exhaust_haze);
+    s.water_spray = t["water_spray"].value_or(s.water_spray);
+    s.spray_strength = std::min(t["spray_strength"].value_or(s.spray_strength), 400u);
+    s.lens_water_density = std::min(t["lens_water_density"].value_or(s.lens_water_density), 300u);
+    s.weather = t["weather"].value_or(s.weather);
+    if (s.weather != "fixed") s.weather = "auto";
+    s.cirrus_coverage = std::min(t["cirrus_coverage"].value_or(s.cirrus_coverage), 100u);
+    s.sky_dome = t["sky_dome"].value_or(s.sky_dome);
+    s.sky_dome_strength = std::min(t["sky_dome_strength"].value_or(s.sky_dome_strength), 100u);
+    s.hdr = t["hdr"].value_or(s.hdr);
+    if (s.hdr != "off") s.hdr = "auto";
+    s.hdr_paper_white = std::clamp(t["hdr_paper_white"].value_or(s.hdr_paper_white), 80u, 500u);
+    s.hdr_peak = std::min(t["hdr_peak"].value_or(s.hdr_peak), 10000u);
+    s.hdr_highlights = std::min(t["hdr_highlights"].value_or(s.hdr_highlights), 100u);
+    s.modern_fog = t["modern_fog"].value_or(s.modern_fog);
+    s.fog_distance = std::min(t["fog_distance"].value_or(s.fog_distance), 200000u);
+    s.draw_distance = std::clamp(t["draw_distance"].value_or(s.draw_distance), 100u, 500u);
+    s.rt_reflections = t["rt_reflections"].value_or(s.rt_reflections);
+    s.modern_water = t["modern_water"].value_or(s.modern_water);
+    s.water_wind = std::clamp(t["water_wind"].value_or(s.water_wind), 1u, 30u);
+    s.water_choppiness = std::min(t["water_choppiness"].value_or(s.water_choppiness), 200u);
+    s.water_foam = std::min(t["water_foam"].value_or(s.water_foam), 100u);
+    s.upscaler = t["upscaler"].value_or(s.upscaler);
+    if (s.upscaler != "dlss" && s.upscaler != "fsr" && s.upscaler != "xess" && s.upscaler != "off") s.upscaler = "auto";
+    s.upscaler_quality = t["upscaler_quality"].value_or(s.upscaler_quality);
+    if (s.upscaler_quality != "native" && s.upscaler_quality != "balanced" && s.upscaler_quality != "performance" &&
+        s.upscaler_quality != "ultra_performance")
+        s.upscaler_quality = "quality";
+    s.upscaler_sharpness = std::min(t["upscaler_sharpness"].value_or(s.upscaler_sharpness), 100u);
+    s.frame_generation = t["frame_generation"].value_or(s.frame_generation);
+    if (s.frame_generation != "auto" && s.frame_generation != "2x" && s.frame_generation != "3x" &&
+        s.frame_generation != "4x")
+        s.frame_generation = "off";
+    s.frame_generator = t["frame_generator"].value_or(s.frame_generator);
+    if (s.frame_generator != "dlss" && s.frame_generator != "fsr" && s.frame_generator != "xess")
+        s.frame_generator = "auto";
+    if (s.shader_compiler != "fxc") s.shader_compiler = "auto";
+    s.join_ip = t["join_ip"].value_or(s.join_ip);
+    s.game_path = t["game_path"].value_or(s.game_path);
+    s.accepted_release = t["accepted_release"].value_or(s.accepted_release);
+    s.audio_output = std::min(t["audio_output"].value_or(s.audio_output), audio::kOutputMono);
+    s.language = std::clamp(t["language"].value_or(s.language), 1u, 8u);
+    for (const Option& o : kGame.options) {
+        if (o.flag) *o.flag = t[o.key].value_or(*o.flag);
+        else *o.value = t[o.key].value_or(*o.value);
+    }
+    if (kGame.load) kGame.load(&t);
+    audio::SetOutputMode(s.audio_output);
+}
+
+void ResetToDefaults(const std::vector<std::string>& keep) {
+    if (!g_defaults.taken) return;
+    Settings& s = Get();
+    Settings d = g_defaults.settings;
+    d.game_path = s.game_path;
+    d.accepted_release = s.accepted_release;
+    s = d;
+    for (size_t i = 0; i < kGame.options.size() && i < g_defaults.options.size(); i++) {
+        const Option& o = kGame.options[i];
+        if (std::find(keep.begin(), keep.end(), o.key) != keep.end()) continue;
+        if (o.flag) *o.flag = g_defaults.options[i] != 0;
+        else *o.value = g_defaults.options[i];
+    }
+    audio::SetOutputMode(s.audio_output);
+}
+
+namespace {
+
+toml::table Table() {
+    const Settings& s = Get();
+    toml::table t{{"display_mode", kModes[uint32_t(s.display_mode)]},
+                  {"width", int64_t(s.width)},
+                  {"height", int64_t(s.height)},
+                  {"render_percent", int64_t(s.render_percent)},
+                  {"fps_cap", int64_t(s.fps_cap)},
+                  {"vsync", s.vsync},
+                  {"anisotropic_filtering", int64_t(s.aniso)},
+                  {"sharpening", int64_t(s.sharpening)},
+                  {"original_aspect", s.original_aspect},
+                  {"fit_hud", s.fit_hud},
+                  {"hud_scale", int64_t(s.hud_scale)},
+                  {"overlay_scale", int64_t(s.overlay_scale)},
+                  {"upscale_videos", s.upscale_videos},
+                  {"replace_movies", s.replace_movies},
+                  {"dump_video_codec", int64_t(s.dump_video_codec)},
+                  {"dump_video_format", int64_t(s.dump_video_format)},
+                  {"custom_textures", s.custom_textures},
+                  {"preload_textures", s.preload_textures},
+                  {"dump_textures", s.dump_textures},
+                  {"texture_dump_format", int64_t(s.texture_dump_format)},
+                  {"shader_compiler", s.shader_compiler},
+                  {"rt_shadows", s.rt_shadows},
+                  {"rt_shadow_strength", int64_t(s.rt_shadow_strength)},
+                  {"rt_soft_shadows", s.rt_soft_shadows},
+                  {"rt_shadow_sun_size", int64_t(s.rt_shadow_sun_size)},
+                  {"subtitles", s.subtitles},
+                  {"subtitles_language", s.subtitles_language},
+                  {"subtitles_positional", s.subtitles_positional},
+                  {"subtitle_speaker_names", s.subtitle_speaker_names},
+                  {"closed_captions", s.closed_captions},
+                  {"music_captions", s.music_captions},
+                  {"subtitle_size", int64_t(s.subtitle_size)},
+                  {"subtitle_background", int64_t(s.subtitle_background)},
+                  {"rt_ao", s.rt_ao},
+                  {"rt_gi", s.rt_gi},
+                  {"rt_ao_strength", int64_t(s.rt_ao_strength)},
+                  {"rt_gi_strength", int64_t(s.rt_gi_strength)},
+                  {"modern_sky", s.modern_sky},
+                  {"cloud_coverage", int64_t(s.cloud_coverage)},
+                  {"cloud_bottom", int64_t(s.cloud_bottom)},
+                  {"cloud_top", int64_t(s.cloud_top)},
+                  {"cloud_shadows", s.cloud_shadows},
+                  {"cirrus_coverage", int64_t(s.cirrus_coverage)},
+                  {"sky_dome", s.sky_dome},
+                  {"sky_dome_strength", int64_t(s.sky_dome_strength)},
+                  {"weather", s.weather},
+                  {"effect_lights", s.effect_lights},
+                  {"effect_light_strength", int64_t(s.effect_light_strength)},
+                  {"lens_water", s.lens_water},
+                  {"modern_boost", s.modern_boost},
+                  {"soft_particles", s.soft_particles},
+                  {"motion_blur", s.motion_blur},
+                  {"motion_blur_strength", s.motion_blur_strength},
+                  {"bloom", s.bloom},
+                  {"bloom_strength", s.bloom_strength},
+                  {"lens_flare", s.lens_flare},
+                  {"auto_exposure", s.auto_exposure},
+                  {"contrails", s.contrails},
+                  {"terrain_mist", s.terrain_mist},
+                  {"terrain_mist_strength", s.terrain_mist_strength},
+                  {"god_rays", s.god_rays},
+                  {"god_rays_strength", s.god_rays_strength},
+                  {"smoke_lighting", s.smoke_lighting},
+                  {"surface_detail", s.surface_detail},
+                  {"surface_detail_strength", s.surface_detail_strength},
+                  {"film_look", s.film_look},
+                  {"film_grain", s.film_grain},
+                  {"vignette", s.vignette},
+                  {"depth_of_field", s.depth_of_field},
+                  {"rain", s.rain},
+                  {"exhaust_haze", s.exhaust_haze},
+                  {"water_spray", s.water_spray},
+                  {"spray_strength", int64_t(s.spray_strength)},
+                  {"lens_water_density", int64_t(s.lens_water_density)},
+                  {"hdr", s.hdr},
+                  {"hdr_paper_white", int64_t(s.hdr_paper_white)},
+                  {"hdr_peak", int64_t(s.hdr_peak)},
+                  {"hdr_highlights", int64_t(s.hdr_highlights)},
+                  {"modern_fog", s.modern_fog},
+                  {"fog_distance", int64_t(s.fog_distance)},
+                  {"draw_distance", int64_t(s.draw_distance)},
+                  {"rt_reflections", s.rt_reflections},
+                  {"modern_water", s.modern_water},
+                  {"water_wind", int64_t(s.water_wind)},
+                  {"water_choppiness", int64_t(s.water_choppiness)},
+                  {"water_foam", int64_t(s.water_foam)},
+                  {"upscaler", s.upscaler},
+                  {"upscaler_quality", s.upscaler_quality},
+                  {"upscaler_sharpness", int64_t(s.upscaler_sharpness)},
+                  {"frame_generation", s.frame_generation},
+                  {"frame_generator", s.frame_generator},
+                  {"join_ip", s.join_ip},
+                  {"game_path", s.game_path},
+                  {"accepted_release", s.accepted_release},
+                  {"audio_output", int64_t(s.audio_output)},
+                  {"language", int64_t(s.language)}};
+    for (const Option& o : kGame.options) {
+        if (o.flag) t.insert(o.key, *o.flag);
+        else t.insert(o.key, int64_t(*o.value));
+    }
+    if (kGame.save) kGame.save(&t);
+    return t;
+}
+
+}  // namespace
+
+// written beside the real file and renamed over it, so a crash mid save keeps the old settings
+void Save() {
+    std::filesystem::path tmp = File();
+    tmp += ".tmp";
+    std::ofstream f(tmp);
+    f << Table() << "\n";
+    f.close();
+    if (f) MoveFileExW(tmp.c_str(), File().c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+}
+
+void LogSettings() {
+    std::ostringstream text;
+    text << Table();
+    std::istringstream lines(text.str());
+    LOGR("Settings:");
+    for (std::string line; std::getline(lines, line);)
+        if (!line.empty()) LOGR("  %s", line.c_str());
+}
+
+Mode Desktop() {
+    HMONITOR mon = MonitorFromWindow(static_cast<HWND>(Window()), MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    DEVMODEW dm{};
+    dm.dmSize = sizeof(dm);
+    if (GetMonitorInfoW(mon, &mi) && EnumDisplaySettingsW(mi.szDevice, ENUM_REGISTRY_SETTINGS, &dm))
+        return {dm.dmPelsWidth, dm.dmPelsHeight};
+    return {uint32_t(GetSystemMetrics(SM_CXSCREEN)), uint32_t(GetSystemMetrics(SM_CYSCREEN))};
+}
+
+Mode Output() {
+    const Settings& s = Get();
+    if (s.width && s.height) return {s.width, s.height};
+    return Desktop();
+}
+
+// Output for every frame: the desktop mode lookup reads the registry, so it runs again only when the resolution
+// setting or the window's monitor changes
+Mode CachedOutput() {
+    struct Key {
+        uint32_t width;
+        uint32_t height;
+        HMONITOR monitor;
+        bool operator==(const Key&) const = default;
+    };
+    static std::mutex lock;
+    static Key key{};
+    static Mode mode{};
+    const Settings& s = Get();
+    Key now{s.width, s.height, MonitorFromWindow(static_cast<HWND>(Window()), MONITOR_DEFAULTTOPRIMARY)};
+    std::lock_guard<std::mutex> guard(lock);
+    if (!(now == key) || !mode.height) {
+        key = now;
+        mode = Output();
+    }
+    return mode;
+}
+
+namespace {
+// the window's own shape (its client area: what the frame is presented into), looked at again every 100 ms; the
+// output mode's until the window is there. Asked per frame and per HUD quad, from any thread
+float WindowAspect() {
+    static std::atomic<float> aspect{0};
+    static std::atomic<ULONGLONG> next{0};
+    ULONGLONG now = GetTickCount64();
+    if (now >= next.load(std::memory_order_relaxed) || aspect.load(std::memory_order_relaxed) <= 0) {
+        next.store(now + 100, std::memory_order_relaxed);
+        RECT r{};
+        HWND w = static_cast<HWND>(Window());
+        float a = 0;
+        if (w && GetClientRect(w, &r) && r.right - r.left > 8 && r.bottom - r.top > 8 && !IsIconic(w))
+            a = float(r.right - r.left) / float(r.bottom - r.top);
+        if (a <= 0 && aspect.load(std::memory_order_relaxed) <= 0) {  // no window yet: the output mode
+            Mode m = CachedOutput();
+            if (m.width && m.height) a = float(m.width) / float(m.height);
+        }
+        if (a > 0) aspect.store(a, std::memory_order_relaxed);  // minimized keeps the last shape
+    }
+    float a = aspect.load(std::memory_order_relaxed);
+    return a > 0 ? a : 4.0f / 3.0f;
+}
+}  // namespace
+
+bool Widescreen() {
+    if (Get().original_aspect) return false;
+    return WindowAspect() >= 1.5f;  // 3:2 or wider
+}
+
+float PresentAspect() {
+    if (Get().original_aspect) return 4.0f / 3.0f;
+    return std::clamp(WindowAspect(), 0.2f, 8.0f);  // any shape: portrait, square, 16:10, 16:9, 21:9, 32:9 and past
+}
+
+namespace {
+std::mutex g_note_lock;
+std::string g_note;
+constexpr wchar_t kRelaunchNote[] = L"XBE_RELAUNCH_NOTE";
+}  // namespace
+
+void PostNote(const std::string& text, bool relaunch) {
+    if (relaunch) {
+        std::wstring w(text.begin(), text.end());  // ASCII notes
+        SetEnvironmentVariableW(kRelaunchNote, w.c_str());
+        return;
+    }
+    std::lock_guard<std::mutex> guard(g_note_lock);
+    g_note = text;
+}
+
+std::string TakeNote() {
+    static std::once_flag handed;  // a note the previous instance left for this one
+    std::call_once(handed, [] {
+        wchar_t w[256];
+        DWORD n = GetEnvironmentVariableW(kRelaunchNote, w, 256);
+        if (n > 0 && n < 256) {
+            SetEnvironmentVariableW(kRelaunchNote, nullptr);  // not handed on again by itself
+            std::lock_guard<std::mutex> guard(g_note_lock);
+            for (DWORD i = 0; i < n; i++) g_note += char(w[i]);
+        }
+    });
+    std::lock_guard<std::mutex> guard(g_note_lock);
+    return std::exchange(g_note, {});
+}
+
+float RenderScale(uint32_t guest_height) {
+    float h = CachedOutput().height * (Get().render_percent / 100.0f);
+    return guest_height ? std::max(h / guest_height, 0.1f) : 1.0f;
+}
+
+}  // namespace app

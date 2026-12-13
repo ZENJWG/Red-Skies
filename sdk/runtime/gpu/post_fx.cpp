@@ -1,0 +1,642 @@
+#include "gpu/post_fx.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstring>
+#include <mutex>
+
+namespace gpu {
+
+CraftSource g_craft_source;
+GameClock g_game_clock;
+
+namespace {
+std::mutex g_glow_mu;
+std::vector<GlowLight> g_glows;
+std::atomic<bool> g_glow_drawing{false};
+}  // namespace
+
+void AddGlowLight(const GlowLight& g) {
+    std::lock_guard<std::mutex> lock(g_glow_mu);
+    if (g_glows.size() < 1024) g_glows.push_back(g);
+}
+void TakeGlowLights(std::vector<GlowLight>& out) {
+    out.clear();
+    std::lock_guard<std::mutex> lock(g_glow_mu);
+    out.swap(g_glows);
+}
+bool GlowLightsPending() {
+    std::lock_guard<std::mutex> lock(g_glow_mu);
+    return !g_glows.empty();
+}
+void SetGlowDrawing(bool on) { g_glow_drawing = on; }
+bool GlowDrawing() { return g_glow_drawing; }
+
+namespace {
+
+float Dot(const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+float Len(const float* a) { return std::sqrt(Dot(a, a)); }
+float Smooth(float e0, float e1, float x) {
+    float t = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
+    return t * t * (3 - 2 * t);
+}
+
+}  // namespace
+
+void Contrails::Update(const Craft* c, size_t n, double now, float dt, const float* cloud) {
+    now_ = now;
+    dt = std::clamp(dt, 1e-3f, 0.1f);
+    fastest_ = 0;
+    highest_g_ = 0;
+    emitting_ = 0;
+    with_axes_ = false;
+    in_cloud_ = 0;
+    for (size_t i = 0; i < n; i++) {
+        const Craft& cr = c[i];
+        Track& tr = tracks_[cr.id];
+        tr.seen = now;
+        if (!tr.have_pos) {
+            std::memcpy(tr.pos, cr.pos, sizeof(tr.pos));
+            tr.have_pos = true;
+            continue;
+        }
+        // the game moves its units on its own frames: a frame that did not move this one says nothing of its speed,
+        // and counting it as a stop and a jump made the turns' g and the bank shake. The time is kept until it moves
+        tr.wait += dt;
+        bool moved = cr.pos[0] != tr.pos[0] || cr.pos[1] != tr.pos[1] || cr.pos[2] != tr.pos[2];
+        if (moved && tr.wait > 0.25f) {  // a long pause (a menu, a load): start again from here
+            std::memcpy(tr.pos, cr.pos, sizeof(tr.pos));
+            tr.wait = 0;
+            tr.have_vel = false;
+            continue;
+        }
+        if (moved) {
+            float step = std::max(tr.wait, 1e-3f);
+            tr.wait = 0;
+            float v[3];
+            for (int k = 0; k < 3; k++) v[k] = (cr.pos[k] - tr.pos[k]) / step;
+            std::memcpy(tr.pos, cr.pos, sizeof(tr.pos));
+            if (Len(v) > 600.0f) {  // moved, not flown: a respawn, a cut
+                tr.have_vel = false;
+                tr.intensity = 0;
+                for (auto& t : tr.tips)
+                    if (!t.empty()) orphans_.push_back(std::move(t)), t.clear();
+                continue;
+            }
+            if (!tr.have_vel) {
+                std::memcpy(tr.vel, v, sizeof(v));
+                std::fill(tr.acc, tr.acc + 3, 0.0f);
+                tr.have_vel = true;
+                continue;
+            }
+            float kv = 1 - std::exp(-step * 20.0f), ka = 1 - std::exp(-step * 10.0f);
+            float old[3];
+            std::memcpy(old, tr.vel, sizeof(old));
+            for (int k = 0; k < 3; k++) {
+                tr.vel[k] += (v[k] - tr.vel[k]) * kv;
+                tr.acc[k] += ((tr.vel[k] - old[k]) / step - tr.acc[k]) * ka;
+            }
+        }
+        if (!tr.have_vel) continue;
+        tr.speed = Len(tr.vel);
+        if (tr.speed < 1e-3f) continue;
+        float dir[3] = {tr.vel[0] / tr.speed, tr.vel[1] / tr.speed, tr.vel[2] / tr.speed};
+        // the turn's pull: the acceleration across the flight path, in g (the game's units are about metres)
+        float along = Dot(tr.acc, dir);
+        float side[3] = {tr.acc[0] - dir[0] * along, tr.acc[1] - dir[1] * along, tr.acc[2] - dir[2] * along};
+        float g = Len(side) / 9.81f;
+        tr.g += (g - tr.g) * (1 - std::exp(-dt * 10.0f));
+        fastest_ = std::max(fastest_, tr.speed);
+        if (tr.speed > 25.0f) highest_g_ = std::max(highest_g_, tr.g);
+        // vapour only in clouds: wet at once in one (density over 0.02, fully at 0.12), drying over about a second
+        // after; in a cloud half strength, full in a hard turn (from 2 g, full at 6)
+        float d = cloud ? cloud[i] : -1.0f;
+        float in = d > 0 ? Smooth(0.02f, 0.12f, d) : 0.0f;
+        if (in > 0.5f) in_cloud_++;
+        tr.wet = in > tr.wet ? in : tr.wet + (in - tr.wet) * (1 - std::exp(-dt * 1.2f));
+        float want = tr.speed < 40.0f ? 0.0f : tr.wet * (0.5f + 0.5f * Smooth(2.0f, 6.0f, tr.g));
+        tr.intensity += (want - tr.intensity) * (1 - std::exp(-dt * (want > tr.intensity ? 12.0f : 5.0f)));
+
+        // the wings: the plane's own axes when the game's turn of it was found (src/common/aircraft.cpp), else from
+        // the flight: a plane turns by banking its lift into the turn, so the wings lie across the lift, the pull
+        // across the path plus what holds it up against gravity
+        float wing[3] = {-dir[2], 0, dir[0]};  // nothing known yet: level wings across the flight path
+        float wl = Len(wing);
+        if (cr.axes_ok) {
+            std::memcpy(wing, cr.axes[1], sizeof(wing));
+            std::memcpy(tr.bank_wing, wing, sizeof(wing));
+            wl = 1;
+            with_axes_ = true;
+        } else {
+            float up = 9.81f - dir[1] * 9.81f * dir[1];  // gravity's share across the path, upward
+            float lift[3] = {side[0] - dir[0] * dir[1] * 9.81f, side[1] + up, side[2] - dir[2] * dir[1] * 9.81f};
+            float w[3] = {dir[1] * lift[2] - dir[2] * lift[1], dir[2] * lift[0] - dir[0] * lift[2],
+                          dir[0] * lift[1] - dir[1] * lift[0]};
+            float l = Len(w);
+            if (l > 1e-3f) {
+                for (float& x : w) x /= l;
+                if (Dot(w, tr.bank_wing) < 0) for (float& x : w) x = -x;  // the same tip stays the same side
+                float kb = Len(tr.bank_wing) < 0.5f ? 1.0f : 1 - std::exp(-dt * 16.0f);
+                for (int k = 0; k < 3; k++) tr.bank_wing[k] += (w[k] - tr.bank_wing[k]) * kb;
+                float bl = Len(tr.bank_wing);
+                if (bl > 1e-4f) for (float& x : tr.bank_wing) x /= bl;
+            }
+            if (Len(tr.bank_wing) > 0.5f) {
+                std::memcpy(wing, tr.bank_wing, sizeof(wing));
+                wl = 1;
+            }
+        }
+        if (wl < 1e-4f) continue;
+        for (float& x : wing) x /= wl;
+        float half = cr.size > 2.0f && cr.size < 60.0f ? std::clamp(cr.size * 0.45f, 3.0f, 9.0f) : 5.5f;
+        if (tr.intensity > 0.02f) emitting_++;
+        // a point a tip every 1/20 s, while it trails or the last point did
+        bool last_on = !tr.tips[0].empty() && tr.tips[0].back().a > 0.02f;
+        if ((tr.intensity > 0.02f || last_on) && now - tr.last_emit >= 1.0 / 20.0) {
+            tr.last_emit = now;
+            for (int s = 0; s < 2; s++) {
+                float sign = s ? 1.0f : -1.0f;
+                Point p;
+                for (int k = 0; k < 3; k++) p.p[k] = cr.pos[k] + wing[k] * half * sign - (cr.axes_ok ? cr.axes[0][k] : dir[k]) * 1.5f;
+                p.t = now;
+                p.a = tr.intensity > 0.02f ? tr.intensity : 0.0f;
+                tr.tips[s].push_back(p);
+            }
+        }
+    }
+    // units gone: their trails fade on their own
+    for (auto it = tracks_.begin(); it != tracks_.end();) {
+        if (now - it->second.seen > 0.5) {
+            for (auto& t : it->second.tips)
+                if (!t.empty()) orphans_.push_back(std::move(t));
+            it = tracks_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    auto prune = [&](std::vector<Point>& pts) {
+        size_t k = 0;
+        while (k < pts.size() && now - pts[k].t > kLife) k++;
+        if (k) pts.erase(pts.begin(), pts.begin() + long(k));
+    };
+    for (auto& [id, tr] : tracks_)
+        for (auto& t : tr.tips) prune(t);
+    for (auto& t : orphans_) prune(t);
+    orphans_.erase(std::remove_if(orphans_.begin(), orphans_.end(), [](const std::vector<Point>& t) { return t.size() < 2; }),
+                   orphans_.end());
+}
+
+size_t Contrails::Flyers(Flyer* out, size_t max) const {
+    size_t n = 0;
+    for (const auto& [id, tr] : tracks_) {
+        if (n >= max) break;
+        if (!tr.have_vel || tr.speed < 20.0f || now_ - tr.seen > 0.05) continue;
+        Flyer& f = out[n++];
+        std::memcpy(f.pos, tr.pos, sizeof(f.pos));
+        for (int k = 0; k < 3; k++) f.dir[k] = tr.vel[k] / tr.speed;
+        f.speed = tr.speed;
+    }
+    return n;
+}
+
+uint32_t Contrails::Segments(float* out, const float eye[3]) const {
+    struct Seg {
+        const Point* a;
+        const Point* b;
+        float score;
+    };
+    std::vector<Seg> segs;
+    auto add = [&](const std::vector<Point>& pts) {
+        for (size_t i = 1; i < pts.size(); i++) {
+            const Point& a = pts[i - 1];
+            const Point& b = pts[i];
+            if (a.a < 0.01f && b.a < 0.01f) continue;
+            float age = float(now_ - a.t) / kLife;
+            float d[3] = {a.p[0] - eye[0], a.p[1] - eye[1], a.p[2] - eye[2]};
+            segs.push_back({&a, &b, std::max(a.a, b.a) * (1 - age) / (1 + Len(d) / 150.0f)});
+        }
+    };
+    for (const auto& [id, tr] : tracks_)
+        for (const auto& t : tr.tips) add(t);
+    for (const auto& t : orphans_) add(t);
+    std::sort(segs.begin(), segs.end(), [](const Seg& x, const Seg& y) { return x.score > y.score; });
+    uint32_t n = uint32_t(std::min<size_t>(segs.size(), kSegments));
+    for (uint32_t i = 0; i < n; i++) {
+        const Seg& s = segs[i];
+        float age0 = float(now_ - s.a->t), age1 = float(now_ - s.b->t);
+        auto radius = [](float age) { return 0.3f + 1.4f * std::sqrt(std::max(age, 0.0f) / kLife); };
+        auto fade = [](float a, float age) { return 0.65f * a * std::pow(std::max(1 - age / kLife, 0.0f), 1.5f); };
+        float* o = out + i * 12;
+        o[0] = s.a->p[0], o[1] = s.a->p[1], o[2] = s.a->p[2], o[3] = radius(age0);
+        o[4] = s.b->p[0], o[5] = s.b->p[1], o[6] = s.b->p[2], o[7] = radius(age1);
+        o[8] = fade(s.a->a, age0), o[9] = fade(s.b->a, age1), o[10] = age0, o[11] = age1;
+    }
+    return n;
+}
+
+// k[16] of constants a pass; t0 to t2 its sources; s0 linear, s1 point (the blit samplers). The world's colour is
+// display referred (sRGB): the passes work in linear light (^2.2) and go back
+const char* kPostHlsl = R"(
+cbuffer P : register(b1) { float4 k[16]; };
+Texture2D<float4> t0 : register(t0);
+Texture2D<float4> t1 : register(t1);
+Texture2D<float4> t2 : register(t2);
+SamplerState ls : register(s0);
+SamplerState ps : register(s1);
+float4 vs(uint id : SV_VertexID) : SV_Position {
+    float2 t = float2((id << 1) & 2, id & 2);
+    return float4(t * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+float3 lin(float3 c) { return pow(max(c, 0), 2.2); }
+float3 srgb(float3 c) { return pow(max(c, 0), 1.0 / 2.2); }
+float luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+float hash13(float3 p) { p = frac(p * 0.1031); p += dot(p, p.zyx + 31.32); return frac((p.x + p.y) * p.z); }
+float vnoise(float3 p) {
+    float3 i = floor(p), f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = lerp(lerp(hash13(i), hash13(i + float3(1, 0, 0)), f.x), lerp(hash13(i + float3(0, 1, 0)), hash13(i + float3(1, 1, 0)), f.x), f.y);
+    float b = lerp(lerp(hash13(i + float3(0, 0, 1)), hash13(i + float3(1, 0, 1)), f.x), lerp(hash13(i + float3(0, 1, 1)), hash13(i + float3(1, 1, 1)), f.x), f.y);
+    return lerp(a, b, f.z);
+}
+// a world place from a pixel's ndc and stored depth (reversed: the console's z / w is 1 - d; 0 the far sky);
+// m: inverse(View x Projection) in k[i] to k[i + 3]
+float3 world(int i, float2 ndc, float d) {
+    float4 c = float4(ndc, d > 0 ? 1 - d : 0.999999, 1);
+    float4 q = float4(dot(k[i], c), dot(k[i + 1], c), dot(k[i + 2], c), dot(k[i + 3], c));
+    return q.xyz / q.w;
+}
+
+// ---- contrails: k0-3 inverse(View x Projection), k4 eye + count, k5 sun dir + time, k6 sun colour, k7 ambient,
+// k8 1 / size, depth size over the target's; t0 scene, t1 depth, t2 the tubes (3 texels each)
+float4 pscontrail(float4 pos : SV_Position) : SV_Target {
+    float4 c = t0.Load(int3(pos.xy, 0));
+    float d = t1.Load(int3(pos.xy * k[8].zw, 0)).r;
+    float2 ndc = float2(pos.x * k[8].x * 2 - 1, 1 - pos.y * k[8].y * 2);
+    float3 e = k[4].xyz;
+    float3 p = world(0, ndc, d);
+    float3 dir = p - e;
+    float tmax = length(dir);
+    dir /= max(tmax, 1e-3);
+    if (d <= 0) tmax = 1e7;
+    float3 col = lin(c.rgb);
+    float3 sun = normalize(k[5].xyz + 1e-6);
+    float fwd = pow(saturate(dot(dir, sun)), 6.0);
+    float3 vap = k[7].rgb * 0.95 + k[6].rgb * (0.7 + 0.8 * fwd);
+    uint count = uint(k[4].w);
+    for (uint i = 0; i < count; i++) {
+        float4 A = t2.Load(int3(3 * i, 0, 0));
+        float4 B = t2.Load(int3(3 * i + 1, 0, 0));
+        float4 C = t2.Load(int3(3 * i + 2, 0, 0));
+        float3 u = B.xyz - A.xyz;
+        float3 w0 = e - A.xyz;
+        float b = dot(dir, u), cc = max(dot(u, u), 1e-6), dd = dot(dir, w0), ee = dot(u, w0);
+        float den = cc - b * b;
+        float s = den > 1e-6 ? saturate((ee - b * dd) / den) : 0;
+        float t = clamp(s * b - dd, 0, tmax);
+        s = saturate(dot(e + dir * t - A.xyz, u) / cc);
+        float3 q = A.xyz + u * s;
+        float dist = length(e + dir * t - q);
+        float r = lerp(A.w, B.w, s);
+        if (dist > r * 2.5 || t <= 0) continue;
+        float a = lerp(C.x, C.y, s);
+        float n = vnoise(q * 0.22 + float3(0, k[5].w * 0.6, 0)) * 0.7 + vnoise(q * 0.7) * 0.3;
+        float dens = a * exp(-dist * dist / (r * r) * 2.0) * (0.45 + 1.1 * n);
+        dens *= saturate((tmax - t) / max(r, 0.5));  // soft where it meets a surface
+        float op = 1 - exp(-dens * 1.6);
+        col = lerp(col, vap, saturate(op));
+    }
+    return float4(srgb(col), c.a);
+}
+
+)" R"(
+// ---- exhaust haze: k0-3 inverse(View x Projection), k4 eye + count, k5 1 / size, depth scale, k6 time, strength;
+// t0 scene, t1 depth, t2 the tubes (2 texels each: start + radius, end + strength)
+float4 pshaze(float4 pos : SV_Position) : SV_Target {
+    float2 uv = pos.xy * k[5].xy;
+    float d = t1.Load(int3(pos.xy * k[5].zw, 0)).r;
+    float2 ndc = float2(uv.x * 2 - 1, 1 - uv.y * 2);
+    float3 e = k[4].xyz;
+    float3 p = world(0, ndc, d);
+    float3 dir = p - e;
+    float tmax = d > 0 ? length(dir) : 1e7;
+    dir = normalize(dir);
+    float2 off = 0;
+    uint count = uint(k[4].w);
+    for (uint i = 0; i < count; i++) {
+        float4 A = t2.Load(int3(2 * i, 0, 0));
+        float4 B = t2.Load(int3(2 * i + 1, 0, 0));
+        float3 u = B.xyz - A.xyz;
+        float3 w0 = e - A.xyz;
+        float b = dot(dir, u), cc = max(dot(u, u), 1e-6), dd = dot(dir, w0), ee = dot(u, w0);
+        float den = cc - b * b;
+        float s = den > 1e-6 ? saturate((ee - b * dd) / den) : 0;
+        float t = max(s * b - dd, 0);
+        if (t >= tmax - 0.5) continue;  // the tube is behind what this pixel shows
+        s = saturate(dot(e + dir * t - A.xyz, u) / cc);
+        float3 q = A.xyz + u * s;
+        float r = A.w * (0.6 + 0.8 * s);
+        float dist = length(e + dir * t - q);
+        if (dist > r) continue;
+        float f = (1 - dist / r) * (1 - dist / r) * (1 - s) * B.w / max(t, 1.0);
+        float3 nq = q * 1.7 - float3(0, k[6].x * 6.0, 0) + u * (k[6].x * -1.5);
+        off += (float2(vnoise(nq), vnoise(nq + 19.1)) - 0.5) * f;
+    }
+    if (all(off == 0)) return t0.Load(int3(pos.xy, 0));
+    return t0.SampleLevel(ls, uv + off * k[6].y, 0);
+}
+
+// ---- rain: k0-3 inverse(View x Projection), k4 eye, amount; k5 1 / size, depth scale; k6 time, slant x, y, -;
+// k7 the sky's colour (linear); t0 scene, t1 depth
+float streaks(float2 uv, float scale, float speed, float2 slant, float time, float seed) {
+    float2 p = uv * float2(scale, scale * 0.25);
+    p.x += p.y * slant.x * 4;
+    p.y -= time * speed;
+    float2 cell = floor(p), f = frac(p);
+    float h = hash13(float3(cell, seed));
+    float x = frac(h * 13.7) * 0.8 + 0.1;
+    float on = step(0.55, h);
+    float w = 0.035 + 0.02 * frac(h * 7.3);
+    float stroke = smoothstep(w, 0, abs(f.x - x)) * smoothstep(0, 0.3, f.y) * smoothstep(1, 0.6, f.y);
+    return stroke * on;
+}
+float4 psrain(float4 pos : SV_Position) : SV_Target {
+    float2 uv = pos.xy * k[5].xy;
+    float4 c0 = t0.Load(int3(pos.xy, 0));
+    float3 c = lin(c0.rgb);
+    float amount = k[4].w;
+    int2 dp = int2(pos.xy * k[5].zw);
+    float d = t1.Load(int3(dp, 0)).r;
+    float2 ndc = float2(uv.x * 2 - 1, 1 - uv.y * 2);
+    float3 e = k[4].xyz;
+    float dist = 1e6;
+    if (d > 0) {
+        float3 p = world(0, ndc, d);
+        float2 px = k[5].xy * 2;
+        float3 px1 = world(0, ndc + float2(px.x, 0), t1.Load(int3(dp + int2(2, 0), 0)).r);
+        float3 py1 = world(0, ndc - float2(0, px.y), t1.Load(int3(dp + int2(0, 2), 0)).r);
+        float3 n = normalize(cross(px1 - p, py1 - p) + 1e-6);
+        float3 v = normalize(e - p);
+        if (dot(n, v) < 0) n = -n;
+        dist = length(p - e);
+        float wet = amount * smoothstep(0.45, 0.85, n.y) * (1 - smoothstep(800, 2500, dist));
+        float fres = pow(1 - saturate(dot(n, v)), 4);
+        c = c * lerp(1, 0.72, wet) + k[7].rgb * (0.08 + 0.6 * fres) * wet;
+    }
+    // falling rain: three layers, each hidden behind what is nearer than it
+    const float depthL[3] = {6, 18, 45};
+    const float scaleL[3] = {28, 55, 110};
+    const float speedL[3] = {2.4, 1.9, 1.5};
+    float r = 0;
+    [unroll] for (int i = 0; i < 3; i++) {
+        if (dist < depthL[i]) continue;
+        r += streaks(uv * float2(k[6].w, 1), scaleL[i], speedL[i], k[6].yz, k[6].x, i * 17.0) * (0.55 - 0.13 * i);
+    }
+    c = lerp(c, k[7].rgb * 1.2 + 0.15, saturate(r * amount * 0.35));
+    return float4(srgb(c), c0.a);
+}
+
+// ---- depth of field. psfocus (1 x 1): t1 depth, t2 last focus; k0-3 inverse(View x Projection), k4 eye, easing,
+// k5 depth size. The nearest of 25 taps in the middle of the screen
+float4 psfocus(float4 pos : SV_Position) : SV_Target {
+    float f = 1e6;
+    [unroll] for (int y = -2; y <= 2; y++)
+        [unroll] for (int x = -2; x <= 2; x++) {
+            float2 uv = 0.5 + float2(x, y) * 0.02;
+            float d = t1.Load(int3(uv * k[5].xy, 0)).r;
+            if (d > 0) f = min(f, length(world(0, float2(uv.x * 2 - 1, 1 - uv.y * 2), d) - k[4].xyz));
+        }
+    float last = t2.Load(int3(0, 0, 0)).r;
+    return last > 0 ? lerp(last, f, k[4].w) : f;
+}
+// psdof: t0 scene, t1 depth, t2 focus; k0-3 inverse(View x Projection), k4 eye, k5 1 / size, depth scale,
+// k6 close-up from, fully at, widest blur (uv), aspect
+float coc(float2 uv, float focus, float amount) {
+    float d = t1.Load(int3(uv / k[5].xy * k[5].zw, 0)).r;
+    float dist = d > 0 ? length(world(0, float2(uv.x * 2 - 1, 1 - uv.y * 2), d) - k[4].xyz) : 1e6;
+    return amount * saturate((dist - focus * 1.5) / (focus * 3.0));
+}
+float4 psdof(float4 pos : SV_Position) : SV_Target {
+    float2 uv = pos.xy * k[5].xy;
+    float4 c0 = t0.Load(int3(pos.xy, 0));
+    float focus = t2.Load(int3(0, 0, 0)).r;
+    float amount = smoothstep(k[6].x, k[6].y, focus);
+    if (amount <= 0.001) return c0;
+    float me = coc(uv, focus, amount);
+    if (me <= 0.01) return c0;
+    float3 sum = lin(c0.rgb);
+    float wsum = 1;
+    const float GA = 2.39996323;
+    for (int i = 0; i < 16; i++) {
+        float r = sqrt((i + 0.5) / 16);
+        float a = i * GA;
+        float2 o = float2(cos(a), sin(a)) * r * me * k[6].z * float2(1 / k[6].w, 1);
+        float w = coc(uv + o, focus, amount);  // a sharp foreground tap does not bleed into the blur
+        sum += lin(t0.SampleLevel(ls, uv + o, 0).rgb) * w;
+        wsum += w;
+    }
+    return float4(srgb(sum / wsum), c0.a);
+}
+
+// ---- motion blur: k0-3 last frame's clip from this frame's, k4-7 inverse(View x Projection), k8 eye, k9 1 / size,
+// depth size over the target's, k10 scale (shutter), longest (uv), sharp near, blurred from; t0 scene, t1 depth
+float nearness(float2 uv, float2 px_to_depth) {
+    float d = t1.Load(int3(uv / k[9].xy * px_to_depth, 0)).r;
+    float2 ndc = float2(uv.x * 2 - 1, 1 - uv.y * 2);
+    float dist = d > 0 ? length(world(4, ndc, d) - k[8].xyz) : 1e6;
+    return smoothstep(k[10].z, k[10].w, dist);
+}
+float4 psblur(float4 pos : SV_Position) : SV_Target {
+    float2 uv = pos.xy * k[9].xy;
+    float4 c0 = t0.Load(int3(pos.xy, 0));
+    float d = t1.Load(int3(pos.xy * k[9].zw, 0)).r;
+    float2 ndc = float2(uv.x * 2 - 1, 1 - uv.y * 2);
+    float4 cc = float4(ndc, d > 0 ? 1 - d : 0.999999, 1);
+    float4 pq = float4(dot(k[0], cc), dot(k[1], cc), dot(k[2], cc), dot(k[3], cc));
+    if (pq.w <= 1e-6) return c0;
+    float2 prev = pq.xy / pq.w;
+    float2 mv = (ndc - prev) * float2(0.5, -0.5);  // in uv: from where it was to where it is
+    float keep = nearness(uv, k[9].zw);
+    mv *= k[10].x * keep;
+    float l = length(mv);
+    if (l > k[10].y) mv *= k[10].y / l;
+    if (length(mv / k[9].xy) < 0.75) return c0;
+    const int N = 12;
+    float3 sum = lin(c0.rgb);
+    float wsum = 1;
+    float jit = hash13(float3(pos.xy, k[11].x)) - 0.5;
+    for (int i = 0; i < N; i++) {
+        float f = (i + 0.5 + jit) / N - 0.5;
+        float2 u2 = uv + mv * f;
+        // what is near (the followed plane) does not smear over the background
+        float w = nearness(u2, k[9].zw);
+        sum += lin(t0.SampleLevel(ls, u2, 0).rgb) * w;
+        wsum += w;
+    }
+    return float4(srgb(sum / wsum), c0.a);
+}
+
+// ---- bloom: the frame to half size in linear light; alpha: the bright sky around the sun, the god rays' source.
+// k0 1 / this size, depth size; k1 sun uv, on screen, aspect; k2-5 inverse(View x Projection); k6 eye, sky distance
+float4 psbright(float4 pos : SV_Position) : SV_Target {
+    float2 uv = pos.xy * k[0].xy;
+    float2 h = k[0].xy * 0.25;
+    float3 c = lin(t0.SampleLevel(ls, uv + float2(-h.x, -h.y), 0).rgb) + lin(t0.SampleLevel(ls, uv + float2(h.x, -h.y), 0).rgb) +
+               lin(t0.SampleLevel(ls, uv + float2(-h.x, h.y), 0).rgb) + lin(t0.SampleLevel(ls, uv + float2(h.x, h.y), 0).rgb);
+    c *= 0.25;
+    float d = t1.Load(int3(uv * k[0].zw, 0)).r;
+    float2 ndc = float2(uv.x * 2 - 1, 1 - uv.y * 2);
+    float sky = d <= 0 ? 1 : smoothstep(k[6].w * 0.6, k[6].w, length(world(2, ndc, d) - k[6].xyz));
+    float2 o = (uv - k[1].xy) * float2(k[1].w, 1);
+    float near_sun = exp(-dot(o, o) * 6.0) * k[1].z;
+    float src = sky * smoothstep(0.35, 0.85, luma(c)) * near_sun;
+    return float4(c, src);
+}
+)" R"(
+// k0 1 / the source's size, threshold (0: none), knee
+float4 psdown(float4 pos : SV_Position) : SV_Target {
+    // the target is half the source: this pixel's centre in the source's uv
+    float2 tx = k[0].xy;
+    float2 uv = pos.xy * 2 * tx;
+    float3 c = t0.SampleLevel(ls, uv, 0).rgb * 0.5;
+    c += t0.SampleLevel(ls, uv + float2(-tx.x, -tx.y), 0).rgb * 0.125;
+    c += t0.SampleLevel(ls, uv + float2(tx.x, -tx.y), 0).rgb * 0.125;
+    c += t0.SampleLevel(ls, uv + float2(-tx.x, tx.y), 0).rgb * 0.125;
+    c += t0.SampleLevel(ls, uv + float2(tx.x, tx.y), 0).rgb * 0.125;
+    if (k[0].z > 0) {  // the first step keeps what is bright, with a soft knee
+        float l = luma(c);
+        float knee = k[0].w;
+        float soft = clamp(l - k[0].z + knee, 0, 2 * knee);
+        soft = soft * soft / (4 * knee + 1e-5);
+        c *= max(soft, l - k[0].z) / max(l, 1e-4);
+    }
+    return float4(c, 1);
+}
+// t0 the smaller level, t1 this level's own down step, t2 the exposure (1 x 1): k0 1 / the smaller level's size,
+// spread; k1.x 1: the last step, alpha the exposure
+float4 psup(float4 pos : SV_Position) : SV_Target {
+    float2 tx = k[0].xy * k[0].z;
+    float2 uv = pos.xy * k[0].xy * 0.5;
+    float3 c = t0.SampleLevel(ls, uv, 0).rgb * 4;
+    c += (t0.SampleLevel(ls, uv + float2(-tx.x, 0), 0).rgb + t0.SampleLevel(ls, uv + float2(tx.x, 0), 0).rgb +
+          t0.SampleLevel(ls, uv + float2(0, -tx.y), 0).rgb + t0.SampleLevel(ls, uv + float2(0, tx.y), 0).rgb) * 2;
+    c += t0.SampleLevel(ls, uv + float2(-tx.x, -tx.y), 0).rgb + t0.SampleLevel(ls, uv + float2(tx.x, -tx.y), 0).rgb +
+         t0.SampleLevel(ls, uv + float2(-tx.x, tx.y), 0).rgb + t0.SampleLevel(ls, uv + float2(tx.x, tx.y), 0).rgb;
+    c /= 16;
+    c += t1.Load(int3(pos.xy, 0)).rgb;
+    float a = k[1].x > 0 ? t2.Load(int3(0, 0, 0)).r : 1;
+    return float4(c, a);
+}
+// god rays: t0 the half size frame (alpha the source). k0 sun uv, on screen, length; k1 decay, 1 / this size.
+// Alpha: how much of the sun is in view, for the flare
+float4 psrays(float4 pos : SV_Position) : SV_Target {
+    float2 uv = pos.xy * k[1].yz;
+    float2 sun = k[0].xy;
+    const int N = 48;
+    float2 step = (sun - uv) * k[0].w / N;
+    float jit = hash13(float3(pos.xy, 7.0));
+    float2 p = uv + step * jit;
+    float decay = 1, sum = 0;
+    for (int i = 0; i < N; i++) {
+        sum += t0.SampleLevel(ls, p, 0).a * decay;
+        decay *= k[1].x;
+        p += step;
+    }
+    float3 rays = sum / N * float3(1, 1, 1) * k[0].z;
+    // the sun's own disc and a little around it
+    float vis = 0;
+    [unroll] for (int y = -2; y <= 2; y++)
+        [unroll] for (int x = -2; x <= 2; x++)
+            vis += t0.SampleLevel(ls, sun + float2(x, y) * 0.004, 0).a;
+    vis = saturate(vis / 25 * 1.6) * k[0].z;
+    return float4(rays, vis);
+}
+// auto exposure: t0 the half size frame, t1 last frame's exposure (1 x 1); k0 easing (0 to 1), key, lowest, highest.
+// Half way to the key (the square root): a frame as bright as the game usually is stays as it is
+float4 psexpose(float4 pos : SV_Position) : SV_Target {
+    float sum = 0, wsum = 0;
+    for (int y = 0; y < 16; y++)
+        for (int x = 0; x < 16; x++) {
+            float2 uv = (float2(x, y) + 0.5) / 16;
+            float w = 1.5 - length(uv - 0.5);  // the middle counts more
+            sum += log(max(luma(t0.SampleLevel(ls, uv, 0).rgb), 1e-3)) * w;
+            wsum += w;
+        }
+    float avg = exp(sum / wsum);
+    float want = clamp(sqrt(k[0].y / max(avg, 1e-3)), k[0].z, k[0].w);
+    float last = t1.Load(int3(0, 0, 0)).r;
+    return last > 0 ? lerp(last, want, k[0].x) : want;
+}
+// everything onto the frame: t0 the frame, t1 the bloom (alpha the exposure), t2 the god rays (alpha the sun's
+// visibility). k0 1 / size, bloom strength, rays strength; k1 sun uv, on screen, aspect; k2 sun colour, flare on;
+// k3 exposure on, flare strength
+float3 shoulder(float3 x) {
+    float s = 0.8;
+    return x <= s ? x : s + (1 - s) * (1 - exp(-(x - s) / (1 - s)));
+}
+float ring(float r, float at, float w) { return exp(-pow((r - at) / w, 2)); }
+float4 pscomposite(float4 pos : SV_Position) : SV_Target {
+    float2 uv = pos.xy * k[0].xy;
+    float4 c0 = t0.Load(int3(pos.xy, 0));
+    float3 c = lin(c0.rgb);
+    float4 bl = t1.SampleLevel(ls, uv, 0);
+    float4 gr = t2.SampleLevel(ls, uv, 0);
+    float vis = t2.SampleLevel(ls, float2(0.5, 0.5), 0).a;
+    float expo = k[3].x > 0 ? bl.a : 1;
+    c *= expo;
+    if (expo > 1.0001) c = shoulder(c);
+    float3 add = bl.rgb * k[0].z + gr.rgb * k[2].rgb * k[0].w * 0.6;
+    // lens flare: ghosts on the line from the sun through the middle, a halo and a glare on the sun
+    if (k[2].w > 0 && k[1].z > 0 && vis > 0.01) {
+        float2 asp = float2(k[1].w, 1);
+        float2 sun = k[1].xy;
+        float2 axis = float2(0.5, 0.5) - sun;
+        float3 fl = 0;
+        const float at[6] = {0.35, 0.65, 1.15, 1.45, 1.75, 2.1};
+        const float sz[6] = {0.035, 0.06, 0.025, 0.09, 0.045, 0.12};
+        const float3 tint[6] = {float3(1.0, 0.75, 0.45), float3(0.5, 0.8, 1.0), float3(1.0, 0.55, 0.35),
+                                float3(0.45, 1.0, 0.6), float3(0.85, 0.55, 1.0), float3(0.6, 0.75, 1.0)};
+        [unroll] for (int i = 0; i < 6; i++) {
+            float2 g = sun + axis * at[i];
+            float r = length((uv - g) * asp);
+            float disc = smoothstep(sz[i], sz[i] * 0.6, r) * (0.6 + 0.4 * smoothstep(sz[i] * 0.2, sz[i], r));
+            fl += disc * tint[i] * 0.09;
+        }
+        float rs = length((uv - sun) * asp);
+        float2 mirror = 0.5 + (0.5 - sun) * 0.6;
+        float rh = length((uv - mirror) * asp);
+        fl += ring(rh, 0.38, 0.025) * float3(0.55, 0.7, 1.0) * 0.06;  // the halo
+        fl += exp(-rs * 9.0) * 0.35 * float3(1.0, 0.9, 0.75);       // the glare
+        float2 d = (uv - sun) * asp;
+        fl += exp(-abs(d.y) * 160.0) * exp(-abs(d.x) * 3.0) * 0.18 * float3(0.75, 0.85, 1.0);  // a streak
+        add += fl * vis * k[2].rgb * k[3].y;
+    }
+    c = 1 - (1 - saturate(c)) * (1 - saturate(add));  // screen: what is added never clips hard
+    // film looks (k4.x): 1 Technicolor, 2 sepia newsreel, 3 black and white, 4 vivid; grain k4.y, vignette k4.z
+    float look = k[4].x;
+    float l = luma(c);
+    if (look == 1) {
+        c = lerp(l, c, 1.25) * float3(1.06, 1.0, 0.9);
+        c = c * c * (3 - 2 * c) * 0.35 + c * 0.65;
+    } else if (look == 2) {
+        float g = l * l * (3 - 2 * l) * 0.6 + l * 0.4;
+        c = g * float3(1.08, 0.94, 0.74) * (0.97 + 0.03 * sin(k[4].w * 41.0));
+    } else if (look == 3) {
+        float g = saturate((l - 0.5) * 1.25 + 0.5);
+        c = g * g * (3 - 2 * g) * 0.5 + g * 0.5;
+    } else if (look == 4) {
+        c = lerp(l, c, 1.35);
+        c = saturate((c - 0.5) * 1.08 + 0.5);
+    }
+    c = saturate(c);
+    if (k[4].z > 0) {
+        float2 v = (uv - 0.5) * float2(k[1].w, 1);
+        c *= 1 - k[4].z * 0.55 * pow(saturate(length(v) / 0.95), 2.2);
+    }
+    float3 o = srgb(c);
+    if (k[4].y > 0) o += (hash13(float3(pos.xy, frac(k[4].w * 7.13) * 977.0)) - 0.5) * k[4].y * 0.09;
+    return float4(saturate(o), c0.a);
+}
+)";
+
+}  // namespace gpu

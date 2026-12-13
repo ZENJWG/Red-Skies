@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Setup help and how to play
+    url: https://github.com/ZENJWG/Red-Skies#playing
+    about: Where the game files go, the first start, settings and command-line options are in the README.

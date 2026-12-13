@@ -1,0 +1,763 @@
+# Modern renderer roadmap
+
+This fork moves the renderer (`sdk/runtime/gpu/d3d12.cpp`, Direct3D 8 drawn with Direct3D 12) toward current PC
+techniques: Shader Model 6, HDR, ray tracing, temporal upscaling. The SDK work is on branch
+`graphics/modern-renderer` in both this repository and `sdk/`.
+
+The renderer is D3D12 only. There is no Vulkan backend; Proton reaches Vulkan through vkd3d-proton. A native Vulkan
+backend would be a second implementation of `gpu::Backend` (`runtime/gpu/backend.h`), not needed for DXR.
+
+## Phase 1: Shader Model 6 base (done, not yet play-tested)
+
+- `runtime/gpu/dxc.{h,cpp}` loads `dxcompiler.dll` and `dxil.dll` from beside the exe and compiles HLSL to signed
+  DXIL. The renderer's HLSL was written for FXC, so DXC reads it as HLSL 2018 (`-HV 2018`): HLSL 2021 rejects the
+  generator's vector `&&`, `||` and `?:`.
+- `D3D12Backend::Compile` maps every `*_5_0` profile to `*_6_0` when DXC is in use. If DXC ever fails on a shader,
+  the backend logs it and switches to FXC for the rest of the session. It drops the program-to-shader keys and remakes
+  a draw's or pass's other stage, so no pipeline mixes DXIL and DXBC.
+- **Shader disk cache** (`shader_cache` in `d3d12.cpp`): every compiled shader is also written to `shadercache\`
+  beside the exe, named by the compile's hash (source, entry, model) mixed with the compiler and its version, so a
+  new DXC compiles again. `Compile` looks there before compiling. So later runs load the shaders earlier runs compiled
+  instead of compiling them on the render thread: the stutter at a mission's start, when the level's shaders and the
+  camera effects' all compile at once. Files are written whole under a temporary name and renamed into place; a
+  file that is not a DXBC container of the right kind (DXIL or not) is ignored.
+  - **Warm-up:** at start (`WarmShaders`), a below-normal thread compiles the full-screen passes' shaders
+    (`kPostHlsl`'s 12 entries, spray, lens, boost, effect lights, upscaler depth and motion) into the cache while the
+    intro and menus play. So even the first mission start finds them. Log: `d3d12: shaders of the camera effects
+    ready on disk: …`, and every 600 frames while it changes `shaders: N compiled this run, M loaded from the disk
+    cache`.
+  - Delete `shadercache\` to start it again; it refills by itself.
+- `QueryCaps` logs the highest feature level, shader model, DXR, mesh shader, VRS and binding tiers, wave ops and
+  enhanced barriers. Extensions read them through `Context::Caps()` (`DeviceCaps` in `ext.h`); `RayQuery()` says
+  whether inline ray tracing (DXR 1.1 with SM 6.5) is available.
+- Setting `shader_compiler = "auto" | "fxc"`; environment variable `XBE_SHADER_COMPILER=fxc` overrides it.
+- The build copies both DLLs beside the exe from the Windows SDK's `Redist\D3D\x64`. `tools/make_release.ps1` packs
+  them.
+
+Checked without the game: 1,600 shaders from `shaders.cpp` (fixed function and random vertex programs, fixed
+function and combiner pixel shaders), plus the blit, FSR, depth-copy, clear and point passes, compiled with FXC 5.0
+and with DXC 6.0. DXC compiled every one FXC compiled. On an RTX 4070 SUPER (SM 6.8, DXR 1.2), 169 pipelines with
+the renderer's root signature were made from each compiler's output, 169/169 for both. DXC was about as fast (10.4 s
+against 11.3 s).
+
+Still to check in game: identical pictures (F3 captures on both compilers), first-run shader compile hitches, and
+Proton.
+
+## Phase 2a: how the game draws (measured)
+
+`XBE_CENSUS=1` logs one frame's draws every 600 frames. On its first census frame it also writes each vertex
+program's HLSL and the constants of up to 4 of its draws to `logs\census\<program>.txt`. Results from the menu
+fly-by scenes (8 frames, about 2,700 3D draws):
+
+- Every 3D draw uses a vertex program: 11 to 19 programs a frame, none fixed function. There are 15 to 75 2D draws
+  (HUD, menus) and 43 to 48 draws to a 256x256 shadow map.
+- Every program computes the position as `v0 . c0..c3`. The game fills the same registers for every draw, including
+  in programs that don't read all of them:
+
+| D3D register | Contents |
+|---|---|
+| c0-c3 | World x View x Projection, rows |
+| c4 / c5 / c6 | sun direction (unit length) / sun colour / ambient |
+| c14-c17 | World, rows (3x4 plus `0 0 0 1`): identity for terrain, a translation for placed objects |
+| c18 | eye position in world space |
+
+- Check: `c0..c3 x inverse(c14..c17)` gave the same View x Projection for all main-target draws in every frame
+  (0 mismatches), and c18 sat on the camera plane (clip w = 0) for all of them.
+
+So world-space geometry comes straight from the constants: object-space `v0` and the World rows c14-c17 for each
+draw, with one camera a frame. Vertex-program output needs no capture.
+
+## Phase 2: HDR and scene data
+
+1. Scene targets in `R16G16B16A16_FLOAT` and an HDR10 or scRGB swap chain; tonemapping in place of the 8-bit gamma
+   ramp's output.
+2. Classify each draw as world, plane, sky, effect or 2D: main target with depth test and not pretransformed is
+   world (Phase 2a); 256x256 is the shadow map.
+3. World-space geometry: object-space v0 with World from c14-c17 (Phase 2a).
+4. Stable per-object identity across frames, for motion vectors.
+
+## Phase 3: DXR
+
+**First step done: ray traced sun shadows** (`runtime/gpu/rt_shadows.{h,cpp}`). Settings `rt_shadows` (off by
+default) and `rt_shadow_strength` (0-100, 45 by default); **F4** toggles them in game.
+
+- Each world draw is added on the CPU: main target, z buffer, writing depth, and not mirrored (the water's
+  reflection draws the scene again under a mirrored World). Most of this game's world is drawn blended and alpha
+  tested, so those draws count as solid unless their texture has cut-out texels: a 1-bit flag per texture
+  (`Tex::cutout`), set at upload from BGRA8, DXT1 (3-colour blocks), DXT3 and DXT5 alpha.
+- Its v0 goes to world space by c14-c16 and is kept under a key: World and a sample of 16 indices and positions.
+  A draw met in 3 frames is static. Once off screen it stays in the scene for 1800 frames (about 30 s), so hills
+  and buildings behind and beside the camera still cast shadows into view. A kept draw inside the view frustum that
+  the game did not draw (a LOD swap, a moved object) is dropped, up to 3M kept triangles. Measured in the first
+  level: 110-280 draws on screen and 220-400 more kept off screen a frame. The frame's drawn and kept triangles go
+  into one BLAS (fast build) under an identity TLAS.
+- Before the frame's first 2D draw (or at present), one full-screen SM 6.5 pass rebuilds world position from
+  reversed depth and `inverse(VP)`, then traces a `RayQuery` toward c4. Shadowed pixels are multiplied by
+  `1 - strength`. Surfaces facing away from the sun are skipped; the game's own lighting already darkens them.
+- While they are on, the game's own shadow is skipped: the draws of program `13B2B39CA78BD041` into the 256x256
+  shadow map, listed in `gpu::g_rt_replaced_programs` by `src/common/game_info.cpp`. The map is still cleared each
+  frame, so it stays empty.
+- The map's readers are skipped too: world draws that sample it while it is blended or in stage 0.
+  - These draws are the game's projected shadow pass, which draws the water under a plane again in its own old look.
+  - That had left a lighter or darker disc around the plane over the modern water.
+  - The first four are logged as "rt shadows: a draw reads the game's shadow map (...)".
+- `XBE_RT_DEBUG=1` tints shadowed pixels red and surfaces facing away blue. `XBE_SHOT_EVERY=n` saves a screenshot
+  every n frames.
+- With the modern sky (Phase 3b) on and `cloud_shadows` set, the pass also marches the clouds' base density toward
+  the sun (10 samples through the layer). Where the ray is not blocked, the colour is multiplied by
+  `lerp(1 - strength, 1, cloud transmittance)`.
+- Checked in game: the shadows fall on the side away from the sun, and on the water. Distant rocks shade too, since
+  the blended draws went in.
+
+### Soft shadows from the sun's disc (`rt_soft_shadows`, `rt_shadow_sun_size`)
+
+A real shadow is sharp where the object touches the ground and widens with the distance between the object and the
+ground. The sun is a disc about 0.53 degrees across, not a point. With `rt_soft_shadows` on (the default), the pass is
+split in two:
+
+- `pstrace` casts 4 rays a pixel inside the cone of the sun's disc (half angle 0.0046513 rad times
+  `rt_shadow_sun_size` / 100, which is 25-1000, 100 by default). The rays follow a Vogel spiral turned each frame by
+  interleaved gradient noise. It writes visibility, the mean distance to what blocked the rays, the clouds'
+  transmittance and the pixel's kind to an RGBA16F target the size of the screen.
+- `psresolve` filters it in PCSS style. The penumbra is the blocker's distance times the cone's angle, in pixels at
+  the pixel's depth (at most 40 px). It takes 16 taps on a spiral over that radius, weighted against taps off the
+  centre's plane so shadows do not bleed across edges, and multiplies the colour as the hard pass did. The
+  upscaler's temporal accumulation removes the per-frame noise that is left.
+
+Off, the single hard ray of the first version runs.
+
+Next: alpha-tested foliage (any-hit with texture alpha), a BLAS per mesh with instances instead of one rebuilt each
+frame.
+
+Per-frame bottom-level acceleration structures, cached by vertex data hash, and a top-level one. Inline `RayQuery`
+(SM 6.5) for sun shadows (replacing the 256x256 shadow map), AO, and water and metal reflections. Then GI with
+ReSTIR, denoised with NRD.
+
+## Phase 3b: modern sky and volumetric clouds
+
+`runtime/gpu/modern_sky.{h,cpp}`, after Guerrilla's Nubis. The research and formulas are in
+[NUBIS_CLOUDS.md](NUBIS_CLOUDS.md). Setting `modern_sky` (off by default); **F6** toggles it in game. Settings
+`cloud_coverage` (0-100, 45), `cloud_bottom` and `cloud_top` (game units, 1500 and 4000), `cloud_shadows` (on).
+
+- The game's sky is program `162F75947F17F05F` (two draws, first in each frame, z test off), listed in
+  `gpu::g_sky_programs` by `src/common/game_info.cpp`. While the modern sky is on, its first draw is replaced by
+  one full-screen pass from the same camera, and both are skipped. The projection's near and far planes are about
+  0.4 and 50,000 units, with the camera at 14 units over the sea. That fits 1 unit as about 1 metre, so Nubis'
+  heights are used as they are.
+- **Noise** made once by compute (SM 6.0): a 128³ RGBA8 volume (R Perlin-Worley, G B A Worley fBm at periods 4, 8
+  and 16) and a 32³ volume (Worley fBm at periods 2, 4 and 8). Both tile.
+- **Atmosphere**: Rayleigh and Mie single scattering (16 view samples by 6 sun samples) on a 6360 km planet, a
+  limb-darkened sun disk at c4, and sun irradiance tinted by the game's sun colour c5, so each level's time of day
+  carries over. The horizon fades to the fog colour (render state 138), which the game's terrain and sea fade to.
+- **Clouds**: a spherical shell between `cloud_bottom` and `cloud_top`. Weather (coverage and type) comes from a
+  slow slice of the base noise, moving with a 12 units/s wind. Density uses the 2017 height gradients (stratus to
+  cumulus), Perlin-Worley eroded by the Worley fBm, coverage, and detail erosion (billowy at the base, wispy above).
+  The march (64-128 steps) is cheap until a hit, then full, and goes back to cheap after 8 empty samples. Light uses
+  6 cone samples and one far one toward c4, `max(exp(-d), 0.7 exp(-d/4))`, the dual-lobe Henyey-Greenstein with a
+  silver lining, the 2017 in-scatter probability, and ambient c6 by height. Far clouds fade into the sky colour
+  (aerial perspective).
+- **Two passes.** Pass 1 renders the atmosphere and clouds at half resolution into an RGBA16F target (linear
+  colour, alpha = cloud transmittance). The march start is jittered per frame, and each result is blended 20/80 with
+  last frame's. To find a pixel's place last frame, the shader projects its first cloud hit (or a far point) through
+  last frame's View x Projection, and two targets ping-pong. Pass 2 upsamples at full resolution, adds the sun disk
+  behind the clouds, then applies exposure `1 - exp(-x)` and gamma 2.2, since the game's targets hold display
+  values.
+
+- **Pass 3, after the world** (where the RT shadows go: before the first 2D draw, or at present). This pass is full
+  resolution, blended as `target x T + clouds`. It reads the depth buffer and marches the clouds between the
+  camera and each surface, so a mountain can stand inside a cloud and the sea stays under the clouds when flying
+  above them. Only pixels whose path crosses the cloud layer pay for it. Then it adds **god rays**: 32 samples
+  from each pixel toward the sun on screen, counting sky pixels near the sun that neither the world (depth) nor a
+  cloud (the half-resolution alpha) hides. The rays fade out as the sun leaves the screen or sets.
+- **GPU time** (RTX 4070 SUPER, 1280x720, timestamp queries, logged every 600 frames as `gpu time:`): sky 0.38-0.45
+  ms, overlay and god rays 0.1 ms, RT shadows with cloud shadows 0.45-0.56 ms.
+
+### Sky dome (`sky_dome`, `sky_dome_strength`)
+
+Each level's own painted sky (the game's panorama, the sky draw's texture) is drawn over the modern atmosphere, in its own colours. The modern clouds are tinted to match the panorama's painted clouds. No sky textures of the player's own are read any more: the earlier `textures\skydome\*.png` pictures and `stars.png` are not used. The stars are the procedural ones.
+
+- **The picture:**
+  - Level 0 of the sky draw's texture is kept when the level's sky is read (`SkyWeather`): as BGRA, or as the guest's bytes to decode on the dome's thread.
+  - When the texture pack (`custom_textures`) holds a copy of the same shape under the dump's name (`textures\replacement\<w>x<h>_<key>_<format>.png`), that copy is used instead.
+  - On a thread of its own, it is remapped into the 1024x1024 fisheye the shader reads (2048 from a pack copy 2048 or wider, 4096 from 8192): overhead in the middle, the horizon at radius 0.49. A new level's picture fades in over 1.5 s.
+- **How it lies on the sky** (`SkyPanoMap`), fitted once per panorama from the sky draw's own vertices:
+  - Each vertex's direction from the eye (World c14-c17, eye c18) is set against its texture coordinate (`v2 x c20.x`, as program `162F75947F17F05F` computes it).
+  - Across: the best circular fit of u against the azimuth, at +-1 or +-2 turns.
+  - Down: least squares of v against the angle from overhead. The first level fits as v = -1.06 + 0.60 x the angle, so v wraps, as the game's sampler wraps it. Clamping it had painted the whole sky in one row's colour.
+  - Log: `sky dome: the game's sky lies as u = ...`. When the vertices do not read or fit, u is the azimuth / 2 pi and v the angle / 90 degrees, top row overhead.
+- **It does not turn.** The dome is laid on once and stays fixed to the world. The slow drift the earlier painted decks had (0.0015 rad/s) was our own, not the game's, and is gone. Whether the game's own sky turns is checked each level from its World matrix's yaw, and logged once: "sky dome: the game turns its own sky ..." or "... did not turn in 60 s".
+- **Drawing it** (`SkyAndClouds`): the display colour is taken back to the radiance the composite's exposure shows as that colour (`-log(1 - lin) / exposure`, as `LevelSky` does). The atmosphere is blended toward it by `sky_dome_strength` before the horizon fog. Below the horizon its bottom row is used. The volumetric clouds, altocumulus and cirrus are drawn over it.
+- **The clouds' colour** (`PaintedCloudTint`):
+  - Each row of the panorama's upper 85% has a clear-sky level, its 30th percentile of luminance.
+  - The pixels more than 0.08 brighter than that level count as painted cloud, weighted by how much brighter.
+  - Their mean linear colour, scaled to luminance 1 and clamped to 0.55-1.6, tints the sun and sky light on the modern clouds.
+  - That tint now applies only to the cirrus and altocumulus, as far as `0.8 x sky_dome_strength` (`CloudConstants::paint`, `cloud9`).
+- **The sun behind the painting:** the dome's alpha says how much of the sun the painting lets through (`PaintedSunThrough`).
+  - Painted cloud is where the painting's brightness strays from its local mean, spread a little, holding back at most 85%.
+  - `pscomposite` dims the sun disc by it, never below a quarter, as far as `sky_dome_strength` says.
+  - The sun shows fully through the painting's clear sky.
+- **The volumetric clouds' grading** (`GradeClouds`, in the half-resolution march and the overlay):
+  - Each cloud's colour (its light over its cover) takes the chroma of the painting around its direction, from a blurred level of the dome (mip 5).
+  - Its brightness is 90% the painting's there: 0.6 x it in shade to 1.3 x on the lit side, set by its own light against the painting's. Applied as far as `min(1, 0.4 + sky_dome_strength)`.
+  - So, under a painted sunset: orange by the glow, slate higher up, not lit white against it.
+  - Log: `sky dome: level sky ..., its painted clouds' colour r g b`.
+
+- `XBE_RT_DEBUG=1` shows cloud shadow in magenta, beside geometry shadow in red and surfaces facing away from the sun
+  in blue. Checked: cloud shadows fall on the first level's beaches.
+
+Not done: the sea's sun glint still comes from the game's own water shader and its idea of the sun, which may sit
+elsewhere than c4. Moving it means finding the constant or texture that water program `059DE1AE0934F491` reads.
+
+## Phase 3c: modern water (Sea of Thieves style FFT ocean)
+
+Research and sources are in [SEA_OF_THIEVES_WATER.md](SEA_OF_THIEVES_WATER.md). The code is in `sdk/runtime/gpu/modern_water.{h,cpp}`.
+
+- **Settings**: `modern_water` (off by default; F11 toggles it in game), `water_wind` (m/s, 9), `water_choppiness` (%, 100) and
+  `water_foam` (%, 50).
+- **Replacing the sea**: at the first draw of a frame by `0CF9C60C8E58BBF7` or `92E7D8E443E0C1E7` whose sampled
+  vertices lie at sea level on the world's target, the backend does three things. It copies the depth buffer (for
+  shore foam), runs the simulation, and draws the ocean grid with reversed depth. Later sea draws in that frame are
+  skipped. The ray traced shadows and the cloud overlay then see the new sea in depth, as they saw the old one.
+- **Simulation** (compute, each frame): three 256² cascades of 1013, 229 and 53 units. Phillips spectrum per band,
+  with A = 0.0017 (significant wave height about 0.2 V²/g). Stockham radix-2 inverse FFTs pack two real fields into
+  each complex transform. Choppy displacement, slopes and Jacobian. Foam is injected where J folds, then faded and
+  blurred with feedback.
+- **Shading**: Schlick Fresnel reflection of the modern sky's environment map. The sun is a Karis sphere light on
+  GGX. Rare's deep/subsurface colour blend uses view angle, the sun behind the wave and a peak mask. Shore foam and a
+  soft edge come from the depth copy. The game's linear fog is applied last, and the sky's exposure and gamma.
+- **F11 shadowing**: F5-F10 are the cheat keys, and their handler runs first. F6 (modern sky) is therefore reached only
+  while cheat keys are off, which is why water uses F11.
+
+### Shore: shallows and surf
+
+- **The game's shore water is skipped while the modern water is on.** That is the strip of coloured, foaming water laid over the beaches.
+  - Only blended draws that write no depth (overlays) are skipped: the beaches' own ground samples the same textures, opaque or blended with depth, and skipping it had removed the beaches. Each case is logged once ("modern water: a draw samples the game's shore textures ...").
+  - A blended draw is skipped when any of its stages samples SH_Shore2 (256x256 DXT5, key `27e108b0de47f96f`), SH_waterRampNarrow (32x512 DXT5, `3337d876fb3a9eb0`) or SH_waterRampNarrow_drk (`ff192bc1f50dd810`).
+  - Uploads of textures with those shapes are keyed, as for the propwash.
+  - A kept draw with SH_Shore2 in a stage has that stage unbound (it reads as transparent black), and its generated pixel shader is logged once ("the beach strip's foam stage unbound"). In the tutorial the kept beach strip samples only the water ramp, and the game's foam is the skipped overlay.
+  - Logged once: "modern water: the game's shore water skipped".
+- **The sea's own surf** (`kDrawHlsl`) works from the water's depth straight down to what lies under it, so it does not change with the view's angle. It reaches 3.5 units deep (`fogp.w`).
+  - Breaking-wave lines roll in toward the beach along the depth's contours, through a surf zone 4.5 times the shallows' depth (forming faint from about 16 units deep, full by 1.75), six lines across it, about one arriving every 8 s.
+  - Only near a shore (`LandNear`): the game's depth before the sea is looked up around the water, 8 directions at 3 distances out to 12.5 units for each unit of depth (at least 25), for ground over the sea's level. None seen: no surf lines and no edge foam, so a sandbar or reef out in open water stays clear. Land at the nearest distance gives full surf, at the farthest 40%; points off the screen are not counted.
+  - Each is long (torn only by noise about 20 units across). The foam is see-through and full of holes at two scales: a thin, denser crest (at most 60%) and a thinning wash behind it (35%).
+  - The swash's own foam is as soft: its front at most 70%, holed by lace.
+  - The waterline moves (`Swash`): each wave runs up past the sea's level and slides back below it. In the sea's shader the water's depth is measured from the sea's level, not the wave over it, plus that offset (`de`), so the waves do not cut the sand along their own jagged lines. Above the waterline (drawn back, or a crest over the sand) the sea discards, writing no depth. Where the water meets the sand along the view it fades over 0.6 units instead of a hard cut.
+  - Broken foam rides the moving front, bright as a wave comes in and thin as it slides back, with a trail of lace behind. There is no fixed ring along the sea's own waterline.
+  - A lace of old foam lies between.
+- **The swash** (`vsswash` / `psswash`, a full-screen pass after the sea) runs each wave's thin sheet of water up the sand above the sea and back.
+  - It works from the game's depth before the sea: only ground within about 2 units of the sea's level that lies flat enough to be a beach (not hulls, posts or trunks). It writes the ground's own depth (`SV_Depth`) and is tested against the depth buffer, so it is not drawn where the sea drew nearer. Below the sea's level it covers sand a wave's trough bares, more opaque the lower the sand.
+  - `Swash(xz, t)`: each stretch of beach has its own period (6.5–9.5 s), timing, run-up height (30–55% of the surf depth over the sea's level, new for each wave) and draw-back (10–18% under it). The water runs up quickly, over 30% of the cycle, then slides back slowly. Its front is scalloped by noise.
+  - Layers: wet sand darkening up to the wave's highest reach; the sheet, clear with a little of the shallows' colour; a foam front while it runs up; lace behind it that thins as it slides back.
+  - It takes the game's fog and fades out between 2500 and 5000 units.
+  - The shallows are lighter and greener, and see-through: 40% at 0.3 deep, opaque by 2.8, clear at the very edge.
+  - The amount follows `water_foam`.
+
+### Sky look: ozone, cloud lighting, cirrus
+
+- **Ozone:** an absorbing layer (peak 25 km, 15 km either side; coefficients 0.650, 1.881 and 0.085 per million
+  metres) in the atmosphere's view and light paths. It deepens the blue overhead and gives violet tones at dusk.
+- **Sunlight on clouds:** the sun's colour at the cloud layer is filtered by the air between them (`SunTransmittance`,
+  12 steps), so a low sun lights clouds gold and pink.
+- **Cloud ambient:** the sky's own zenith colour from above, darkening toward a dim sea bounce at the cloud base, plus a
+  little of the game's ambient for its mood.
+- **Multiple scattering:** three octaves (Wrenninge 2013; Hillaire 2016), each half as strong as the last, reaching
+  0.35x as deep and half as forward. This replaces the single Beer-plus-powder term, and lights the cores while
+  keeping the silver lining.
+- **Cirrus:** a thin sheet at `max(9000, cloud_top + 3000)` units. The base noise is streaked 3.5:1 along the wind and
+  broken up by the detail noise. It is lit mostly in front of the sun and fades toward the horizon. Its amount is
+  `cirrus_coverage` (45%).
+- **Horizon:** it takes only 45% of the game's fog colour now (`HorizonFog`, shared with the modern fog), so the
+  horizon keeps the atmosphere's own colour.
+
+**Measured:** modern sky 0.79 ms, up from about 0.6.
+
+### Native HDR output (HDR10)
+
+`hdr` = "auto" (the default) or "off". Further settings: `hdr_paper_white` (nits, 200), `hdr_peak` (nits; 0 takes the
+display's reported peak) and `hdr_highlights` (%, 60).
+
+**Detection:** every 120 presents the backend matches the window's monitor against a fresh DXGI factory. A factory made
+before the switch would report the old HDR state. When the output's colour space is PQ (Windows HDR on), the swap
+chain switches to R10G10B10A2 with `DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020`; when it isn't, it switches back.
+
+**Drawing:** the usual frame (gamma LUT, FSR, sharpening) and the ImGui overlays draw into an 8-bit intermediate.
+The `kHdrHlsl` pass then writes the backbuffer:
+1. sRGB to linear.
+2. Paper white for everything.
+3. The brightest channel above a knee (0.55 linear) lifts the pixel toward the peak with a cubic curve, so hues keep.
+   This mostly affects the sun, glints, clouds and sky.
+4. Rec. 709 to Rec. 2020, then PQ.
+
+Screenshots stay SDR (taken before the pass).
+
+**Pitfall:** ImGui leaves its own descriptor heap and root signature bound, so the backend binds its own again (`Begin`)
+before the HDR pass. Without that the device was removed on the first HDR frame.
+
+### Ray traced reflections on the water
+
+`rt_reflections` (on by default) works with or without RT shadows: the RT scene is built for either one.
+
+1. The water draw writes a second target (RGBA32F): normal x and z, its reflection weight (Fresnel, less foam, times
+   alpha), and its depth.
+2. After the RT scene is built (and its shadows drawn), the colour target is copied.
+3. A full-screen pass runs on each pixel whose depth still equals the water's. It casts the reflected ray as an
+   inline ray query into the same scene.
+   - **Hit on screen and not hidden** (checked against the depth buffer): the hit takes the frame's own colour there,
+     so islands, planes and zeppelins reflect with their real textures.
+   - **Hit off screen or hidden:** the hit is shaded plainly, from the triangle's normal (read from the scene's
+     position and index buffers), a sun term with a shadow ray, and the ambient.
+   - **Miss:** the water keeps its environment map reflection.
+4. The result is blended by the reflection weight.
+5. The fog overlay runs afterwards, so reflections fade into the haze too.
+
+**Measured:** 0.06 ms at 1440x1080, because most rays leave for the sky.
+
+### Ray traced reflections in place of the game's environment maps (`gpu/env_reflect.{h,cpp}`)
+
+The game fakes shine on planes, zeppelins and metal with cube maps. Its env shaders (`assets/shaders.zip`,
+`ca/res/shaders/`) were disassembled from their D3D8 bytecode:
+- `env.h`, shared by `model_env`, `model_emask_env`, `skin_env` and the other env vertex shaders, builds the world
+  position from World (c14-c16) and reflects the eye ray from the camera (c18) about the world normal:
+  `R = I - 2(I.N)N`. That vector goes to the cube's texture coordinates.
+- The bump variants (`model_bump_env*`) do the same per pixel with `texm3x3vspec` through a tangent-to-world matrix,
+  with the eye vector in the coordinates' w.
+
+So the lookup direction is a world-space reflection ray, in the same space as the RT scene, which is built from the
+same World rows. How strongly each material reflects is the game's own: an env mask in a texture's alpha (`lrp` by
+`t1.w` in `model_emask_env`, by `t0.w` in `model_bump_env`), constants (c0, c1 and a fresnel term in
+`model_bump_env_fresnel`), the vertex light (`mul r0, r0, v0`) and the fog.
+
+With `rt_reflections` on and DXR 1.1 available:
+
+1. **Choosing the draws.** `EnvStage` picks draws with a vertex program that read a cube (not the sky's programs),
+   drawn with a depth test into the world's target, and not under the mirrored World of the planar water pass. The
+   cube's stage goes into `PixelKey::env`.
+   - Only a cube that is a reflection is taken: `texm3x3vspec` / `texm3x3spec` through a bump map, or a plain cube
+     lookup from a vertex program that reads the eye position c18 (`env.h` reflects the eye ray). The title also
+     lights models with cubes looked up by the normal (`diffuse.h`; `texm3x3tex` in `model_bump_env_diffuse`, the
+     plain normal in `model_detail_env_diffuse`), multiplied in with a 2x modulating blend. Those are the place's
+     diffuse light, not a reflection, and are kept; the log counts them as lighting cube draws kept. Taking them
+     had turned the planes black.
+   - Much of the shine is a pass of its own over the base (the `_add` and `_p2` shaders). These are additive or
+     alpha blended, without depth writes, at the same depth, and are taken too. With alpha blending the weight is
+     scaled by the pass's alpha (`kEnvAlphaBlend`).
+   - Other blends are taken by how much of the draw's colour lands: one minus alpha (`kEnvInvAlphaBlend`), whole
+     for `ONE` and the rest. A source factor of `ZERO` with a destination that does not read the source colour
+     never shows, and is left alone.
+   - Modulating passes multiply the target by the draw's colour: `ZERO`/`SRCCOLOR` and `DESTCOLOR`/`ZERO`
+     (`kEnvModulate`), and `DESTCOLOR`/`SRCCOLOR`, twice it (`kEnvModulate2x`; the planes' metal). Black is not
+     neutral there: drawn with a black cube the plane turned black. They are drawn with the cube at its neutral
+     instead (white; mid grey for 2x), which keeps the target's colour, and the pass then multiplies the target by
+     `1 + m x weight x (reflection - neutral)`.
+   - `ZERO`/`INVSRCCOLOR`, other `DESTCOLOR` blends, min, max and reverse subtract keep the game's cube. The log
+     lists them as `src/dst op`.
+   - Every 600 frames the log reports `env reflections: N env map draws, M ray traced; left: ...` with the reason
+     each remaining draw was left alone.
+2. **Taking the shine out.** The pixel shader runs the game's combiners (or fixed-function stages) twice: once with
+   the cube texel white, once black (`envpick`, `kEnvHlsl` in `shaders.cpp`). The black result is drawn, so the fake
+   shine is gone. The difference is the game's per-pixel reflection weight, with every mask, constant, fresnel, light
+   and fog term honoured exactly, since the combiners are linear in the texel.
+3. **The info target.** A second target (`R32G32B32A32_UINT`, cleared once a frame) gets the reflection direction
+   (octahedral, 2 x 16 bits), the weight (3 x 10 bits over 0 to 2), the game's cube texel (3 x 10 bits) and the
+   pixel's depth.
+4. **The trace.** After the world, `EnvApply` runs a full-screen pass, after the water's reflections. Each pixel
+   where nothing nearer was drawn since casts the game's own reflection ray into the RT scene (opaque instance), starting a little
+   off the surface.
+   - **Hit on screen and not hidden:** the frame's own colour there.
+   - **Hit off screen or hidden:** plain shading under the game's sun (c4, c5) with a shadow ray, plus its ambient (c6).
+   - **Miss:** the sky: the modern sky's own map (`ModernSky::Env`, mapped to display colour with its exposure),
+     mirrored and darkened for rays going down. Without the modern sky, a plain sky in the level's ambient and sun.
+     The game's cube map is never shown.
+
+   The colour is added at the game's weight.
+
+The mirrored-World planar pass of the
+original water is left alone: it cannot be told apart from mirrored model parts, and the modern water covers it.
+
+### Stars
+
+The sky's composite pass adds a procedural star field:
+- **Layers:** two cube-mapped grids, a dense faint one and a sparse bright one, each about a pixel across, with colour
+  temperature and twinkle.
+- **When:** they fade in as the sun drops below about 8 degrees (sun y 0.14 to -0.1).
+- **Light:** they are added as radiance before exposure, dimmed by the atmosphere's transmittance and by the clouds,
+  so a lit sky hides them naturally.
+- **First level:** its sun is 30 degrees up (warm coloured, but daytime), so no stars show there.
+
+### Modern fog (with the modern sky)
+
+`modern_fog` (on by default) and `fog_distance` (0 means 15000 units). Once the modern sky has drawn in a frame, that
+frame's draws leave out the game's fog. The sky's post-world overlay then fogs every world pixel by its depth:
+- **Density:** exponential height fog with a 1500-unit scale. At sea level it keeps 4% of a level ray at
+  `fog_distance`; a thin floor of density stays at all heights.
+- **Colour:** in each direction, the atmosphere's colour as the sky shows it at the horizon, so the far world fades
+  into the sky behind it.
+- **Order:** clouds in front of the world are blended over the fog.
+- **Water:** the modern water skips the game's fog and is fogged by the same pass.
+
+The game fogs in its vertex programs (fog table mode 0). Its render state holds only 0 to 1 for fog start and end,
+and those values are ignored. That range is what made the first modern water a flat, fully fogged mauve plane
+(fog colour 0.49 0.41 0.41).
+
+**Measured** (1440x1080): modern water 0.19-0.31 ms. The overlay with fog, clouds and god rays takes 0.18-0.37 ms.
+
+## Phase 4: materials, lights, upscaling
+
+PBR materials keyed by the texture packs' 16-hex-digit keys. The game's D3D lights, the sun and emissive surfaces
+as RT lights. DLSS, FSR 3 or XeSS with frame generation, once motion vectors exist.
+
+## Temporal upscaling (DLSS, FSR, XeSS)
+
+`gpu/upscaler.{h,cpp}`. The world is drawn at the output size divided by the quality ratio (quality 1.5, balanced 1.7,
+performance 2.0, ultra performance 3.0, native 1.0). A Halton (2, 3) sub-pixel jitter of 8 × ratio² phases is added
+in the vertex shaders' epilogue (`DrawConstants::jitter`), but only for 3D draws to the world target. After the
+post-world passes (RT shadows, effect lights, water reflections, sky overlay), the renderer:
+
+1. copies the depth to R32_FLOAT;
+2. draws the camera's motion vectors from depth and last frame's View × Projection (`kUpscaleHlsl`, render pixels,
+   last frame's place minus this frame's);
+3. hands colour, depth and motion to the vendor library;
+4. swaps the output, at the output size, in for the world target until the present, so the HUD is drawn sharp on top
+   of the upscaled frame.
+
+| setting | values |
+|---|---|
+| `upscaler` | `auto` (NVIDIA → DLSS, AMD → FSR, Intel → XeSS, else FSR), `dlss`, `fsr`, `xess`, `off` |
+| `upscaler_quality` | `native` (the default: anti-aliasing at full resolution, DLAA / FSR Native AA / XeSS Native AA; the launcher's Anti-aliasing row), `quality`, `balanced`, `performance`, `ultra_performance` |
+| `upscaler_sharpness` | 0–100 (FSR's RCAS) |
+
+Each library is loaded from the exe's folder at run time:
+
+- **DLSS**: Streamline 2.14 with manual hooking. `slInit` runs before the device is made, and only an NVIDIA-signed
+  `sl.interposer.dll` is loaded. The swap chain is made through Streamline's proxy factory, so it sees every present.
+- **FSR**: FidelityFX SDK 2.4 through `amd_fidelityfx_loader_dx12.dll`. FSR 4 on RDNA 4, FSR 3.1 elsewhere.
+- **XeSS**: XeSS SDK 3 through `libxess.dll`. XMX on Arc, DP4a elsewhere.
+
+If the chosen library can't run, the others are tried in turn. If none can, `render_percent` applies as before.
+`XBE_JITTER_SIGN=sx,sy` flips the jitter handed to the library, for checking a sign convention.
+
+On an RTX 4070 SUPER, 960×720 to 1440×1080 costs 0.50 ms with DLSS and 0.28 ms with FSR 3.1.6.
+
+Frame generation (DLSS-G, FSR FG, XeSS-FG) is not in yet. The `frame_generation` setting is read but has no effect.
+
+## Level weather
+
+`gpu/weather.{h,cpp}`. Every level paints its sky in a panorama texture: dusk over the sea, night over Chicago
+(`CH_sky_Dk_02`), the volcano's red sky (`MP_Redsky`), twilight (`CH_Sky_Twilight`). The sky draw's texture is decoded
+once per level and averaged into eight bands. From those, with `weather = "auto"`:
+
+- **Colour:** the modern sky takes on the panorama's overhead and horizon colours, 40% at least and more as the sky
+  strays from a clear day (dark, red or overcast).
+- **Darkness:** a dark panorama dims the sun's light on the sky and clouds and brings out the stars.
+- **Clouds:** cloud cover is `cloud_coverage` scaled by how streaked the panorama is (its brightness spread), plus more
+  for overcast.
+- **Wind:** the sea's wind is `water_wind` raised for overcast and cloudy skies. It changes in 0.5 m/s steps, because
+  each change rebuilds the spectrum.
+
+Changes are eased over a few seconds. Each new level's values are logged (`weather: level sky …`).
+`weather = "fixed"` keeps the settings as they are.
+
+## Effect lights
+
+The game's additive world draws are gathered as point lights each frame. These are its fire, explosions, tracers,
+muzzle flashes and navigation lights, found by blend: destination ONE, no depth write. For each draw:
+
+- **Place and size:** sampled vertices taken through World.
+- **Colour:** the texture's mean colour, worked out at upload for textures up to 256², times the vertices' colour.
+- **Merging:** lights close together become one.
+
+After the world, one full-screen pass (`kFxLightHlsl`) lights every pixel from the strongest 48 lights. It rebuilds
+each pixel's position and normal from depth and adds a windowed inverse-square diffuse term and a highlight, so the
+sea and metal glint. The pass runs before the water's ray-traced reflections, so the reflections show the lit world.
+It costs about 0.02 ms. Settings: `effect_lights` (on), `effect_light_strength` (100%).
+
+Alpha blended effects (destination INVSRCALPHA, no depth write) are gathered too when they look like fire: the
+texture's mean colour times the vertices' bright and warm (red over 0.4, red over 1.6 x blue, green over 1.1 x blue).
+That takes in fire drawn with ordinary blending, such as the boost's afterburner flame and burning wrecks, and leaves
+out smoke, dust, clouds and spray. The log line counts them ("N alpha blended fire").
+
+**Smooth and occluded (2026-12-13).** Each frame's gathered lights used to be drawn as they were, so a flickering,
+merging or briefly hidden effect stepped its light from frame to frame. They now feed lights that last (`FxSmooth`):
+each of this frame's (the strongest 96) eases the nearest shown light within 0.6 of their reach toward it (about
+70 ms), a new one fades in over 60 ms, and one no longer met fades out over 250 ms; the pass keeps running for the
+fading ones when no effect is drawn. The light no longer reaches through what is in its way:
+- No light on a surface facing away from it (the old wrap of 0.2 lit the far side of rocks and hills).
+- With the ray traced scene of the frame built (for the shadows, reflections or GI) and DXC, the pass compiles at
+  SM 6.5 with the scene's TLAS in t3 (`PassN`'s new `tlas`) and casts a ray from each surface to each light in
+  reach (opaque instance, first hit ends it). The last fifth or 2 units before the light are not tested, since its
+  centre is often inside what burns. The log line says "occluded by the ray traced scene".
+
+**Light glows (2026-12-13).** The game's coronas (lamps, runway and navigation lights, strobes; 0x18B9F0) draw
+with an occlusion query, not as a world effect the gather sees. Two hooks (`src/common/glow_lights.cpp`) take each one
+just before its visible draw (0x18BBEF): its place, colour (+0x44) and strength (+0x1C), which the game has already
+faded by distance and by the share of its pixels the query saw, so a lamp behind a building gives no light. Its
+unscaled size sets the reach (4 times, 10 to 600 units). They join the frame's lights in `FxGlows`, and the glow's
+own draw is not gathered again. The log line counts them ("N light glows").
+
+## Terrain mist (`gpu/terrain_mist.{h,cpp}`, `terrain_mist`, `terrain_mist_strength`)
+
+Mist and low cloud around mountains, rock stacks and ridges, and fog in the valleys, found from each level's own
+shape. It needs the modern sky and the ray traced scene.
+- **The height field.** Every 3 s, the RT scene's static draws within about 4.4 km of the camera
+  (`RtShadows::StaticTriangles`) go to a thread that draws them from above into a 256 x 256 grid of 24-unit cells
+  (each keeping its highest point, triangles rasterised by barycentrics), sea level where nothing is. It is smoothed
+  twice by a 5x5 binomial blur, so a roof or a lamp post does not count as a peak. Each cell also gets how much it
+  stands out: its height over the mean of the 17 x 17 cells around it (over 40 units) or its height in the level's
+  terms (squared). Checked offline: a 300-unit cone stands out 1.0 at its top and 0.71 halfway down; a 20-unit box
+  building 0.06.
+- **The mist.** The sky's overlay marches it (24 steps, jittered) in front of everything, from the eye to the
+  world's depth (6 km on the sky) through the slab from the sea to the highest ground plus four thicknesses. Density:
+  - on high ground, falling off with the height above the ground (thickness 25 units, more with grey weather and
+    night, more over what stands out);
+  - in valleys, over land only, low over low ground;
+  - both shaped by the clouds' base noise drifting with a third of the wind, the field's edges faded out.
+  It is lit like the clouds (the sun through the air with a forward phase, half lost in the bank, and the sky's
+  ambient) with an extinction of 0.025 a unit at full density.
+- **By the weather** (`gpu/weather.h`, so it varies by level, time of day and the clouds): on the high ground
+  `0.10 + 0.45 overcast + 0.30 cover + 0.20 night`; in the valleys `0.30 night + 0.25 overcast`; both times the
+  strength (100%, 0 to 300%).
+- The log says `terrain mist: a 256x256 field of 6144 units over N triangles, the highest ground H` for the first few
+  fields. The launcher's **Mountain mist** rows (Advanced graphics, Sky and fog) switch it and set its strength, also
+  in game (Insert).
+
+## Soft particles
+
+Every blended world draw that writes no depth (smoke, fire, explosions, spray, glows) fades where it meets the scene
+behind it instead of cutting a hard line into the ground, the sea or a hull (`soft_particles`, on).
+
+- Which: depth test on, blending on, depth write off, not 2D; source SRCALPHA over INVSRCALPHA or ONE fades the
+  alpha (`kSoftAlpha`), ONE + ONE the colour (`kSoftColour`), ONE over INVSRCALPHA both (premultiplied).
+- Depth: the first such draw of a frame copies the depth target (D32_FLOAT_S8X24) into a texture of the same typeless
+  format (CopyResource), read at t4 through an R32_FLOAT_X8X24 view; a fifth root parameter holds it. A world draw
+  that writes depth (or a clear) since then makes the next soft draw copy again, at most 4 times a frame; after that
+  the last copy serves.
+- Distance: the renderer stores depth reversed. For a z buffer d = 1 - z/w, close to near/w, so the scene's distance
+  at the pixel is w x d / d_scene, with w and d the particle's own (SV_Position.w and .z); for a w buffer
+  d = zparams.x (zparams.y / w - 1), so w = x y / (d + x). The fade runs over 2% of the distance (2 to 40 units). The
+  sky (d 0) does not fade anything.
+
+## Boost effect
+
+The game's boost draws `shimmer.psh` over a boosting plane: a pretransformed quad, stage 0 a bump map, stage 1
+`texbem` into a 256x256 copy of the screen, stage 2 the shape, alpha = shape x vertex alpha (texture modes 0x4C1).
+At high resolutions the 256x256 copy smeared into blocks over the plane. With `modern_boost` (on) the quad is skipped
+and `BoostApply` draws `kBoostHlsl` (gpu/spray.cpp) over the frame at the output's resolution instead:
+
+- heat haze inside an ellipse over the quad's area, refracting the frame itself with two layers of rising noise,
+  as strong as the quad's vertex alpha (the game's own fade in and out);
+- for the player's plane (the quad's middle within 0.2 of the screen's horizontally, 0.3 to 0.85 down, over 2% of the
+  screen), a radial speed blur from just above the screen's middle, 10 jittered taps, none in the middle and full
+  toward the edges. Once a frame.
+
+The game's droplets (`water_droplet.psh`, texture modes 0xC1, stages 0 and 1 only) stay with the lens water.
+
+The sea spray is `kSprayHlsl` (gpu/spray.cpp), ray marched through each piece of a low, fast object's track.
+
+- **Height:** it rises from a plane about two wingspans above the sea (25 to 70 units, by size), more the lower it flies.
+- **Its parts:**
+  - Two sheets are blown out to the sides. They rise, lean outward, arc over and fall back as they spread.
+  - From a skim, a rooster tail climbs on the track.
+  - A low mist is left behind.
+- **Look:** droplet noise is streaked down by the fall and torn into wisps with age.
+- **The game's own propwash** (`ripples.tga`, 128x128 DXT5, key `3a67c96143db8b90`) is not drawn while `water_spray` is on.
+  - Each upload of a texture of that shape is keyed, and the draw is skipped when stage 0 or 1 holds it.
+  - Both had been drawn at once.
+
+The lens water itself is `kLensHlsl` (gpu/spray.cpp). Every drop lives on its own clock: no two move in step.
+
+- **Resting beads:** three layers of sizes. Each layer's grid is turned and shifted its own way, so the layers never line up. Most beads are fine; now and then there is a big one.
+- **Running drops (`Runners`):** columns along the flow, each column's cells offset at random.
+  - Each drop has its own size (cubed hash, so mostly small), lifetime (3 to 12 s) and start.
+  - It moves stick-slip: it clings, lets go at its own moment, lurches on and wanders sideways.
+  - It is stretched along its motion while moving, with a fuller leading edge.
+  - Bigger drops leave a broken trail of tiny beads that dries from its far end.
+- **What drives them:** below about 0.9 of top speed, two layers run down under gravity. Above 0.1, a polar layer is dragged outward by the airflow, faster with speed.
+- **Settings:**
+  - `lens_water_density` (0 to 300%, default 100) scales how many beads and running drops a wet lens holds. At 0, only the splash of a sudden soaking is left.
+  - `spray_strength` (0 to 400%, default 100) scales the sea spray under low, fast planes: how high and wide it rises, and how much it wets the lens. In the launcher these are "Lens droplet density" and "Sea spray strength".
+
+## Ray traced ambient occlusion and global illumination
+
+This is `runtime/gpu/rt_gi.{h,cpp}`. It needs DXR 1.1 and DXC. It traces into the scene the RT shadow pass builds each frame. That scene is now also built while AO or GI is on with the shadows off (`RtScene()`).
+
+It runs as three full-screen passes, right after the shadow pass and before the effect lights, water reflections and upscaler:
+
+1. **Trace, at half resolution.**
+   - Each pixel's position comes from reversed depth. Its normal comes from the nearer of each pair of neighbours in depth.
+   - One cosine-weighted hemisphere ray per pixel. The noise is interleaved gradient noise stepped each frame.
+   - **AO** is the hit distance within `5 m × (1 + 0.004 × distance)`.
+   - **GI** is the light leaving the hit point:
+     - if the hit is on screen, the frame's own colour there;
+     - otherwise a grey albedo under the sun (with its own shadow ray) and the ambient.
+   - The ray reaches 80 m, scaled with distance, and fades out over its last 40%.
+   - The sky, the game's flat sea and anything past 6 km are skipped.
+2. **Temporal, at half resolution.** A depth-aware 3×3 prefilter of the new sample, then up to 16 frames of history.
+   - The history is reprojected through last frame's View × Projection.
+   - It is rejected where the distance from last frame's eye does not match (disocclusion).
+   - The history is kept only across consecutive presents.
+3. **Composite, at full resolution.** A depth-aware 4×4 upsample, then the pixel is relit:
+   - The albedo is estimated as colour ÷ (ambient c6 + sun c5 × N·L), times the RT shadow factor where a sun ray is blocked.
+   - The occluded share of the ambient is taken away, and albedo × bounce is added, at most half the pixel's own
+     light again (times the strength). Unbounded, the hangar (lit by the game's light cubes, not by c5 and c6, so the
+     albedo read 1 everywhere) got its whole room's light added once more, and every bright texture clipped to one
+     flat tan (2026-12-13).
+   - Both fade out between 2.5 and 6 km.
+   - The colour target is gamma-encoded, so the composite works in linear space (2.2).
+
+Settings:
+
+| Setting | Default | Range |
+|---|---|---|
+| `rt_ao` | on | on / off |
+| `rt_gi` | on | on / off |
+| `rt_ao_strength` | 100% | 0–300%; above 100% the occlusion curve gets stronger |
+| `rt_gi_strength` | 100% | 0–300% |
+
+The GPU time is logged every 600 presents (`gpu time: rt ambient occlusion and global illumination`). Built and shader-checked offline; not yet looked at in game.
+
+## Alpha tested shadows (trees, foliage, fences)
+
+Draws that are alpha tested and whose texture has cut-out texels used to be left out of the ray traced scene, so
+trees cast no shadow. They now go into a second, non-opaque instance (`InstanceMask` 0x02) with their texture
+coordinates and a `CutoutMask`: level 0's alpha reduced to at most 64 × 64, built when the texture is uploaded
+(BGRA8, BC1, BC2, BC3). The shadow pass's ray query tests each candidate triangle against its mask at the hit's
+texture coordinate and passes through the cut-out texels. Reflections and GI trace only the opaque instance (mask
+0x01).
+
+The texture coordinate is what the draw's vertex program writes to oT0 (`FindTexcoordSource`): one instruction
+writing oT0.xy from an input register, as a mov, mul, add or mad with one constant register (the game's tiling and
+scrolling), evaluated with that draw's constants. When oT0 comes another way (a temporary, a texture matrix), it falls
+back to v9, then the lowest other 2 component register. Any vertex format the assembler makes is read
+(`ReadVertexElement`), including the float4 layout of draws converted on the CPU.
+
+Before 2026-12-12 only 2 component float/snorm/half registers were read, and only a guessed register: every alpha
+tested draw in this game failed (the logs showed 0 alpha tested and 70 to 250 draws not read a frame), so trees,
+fences and much of the alpha tested scenery cast no shadow. The shadow log line now splits the draws not read by
+reason: no texture coordinate, texture coordinate or position format, empty mask.
+
+## Camera effects (`gpu/post_fx.{h,cpp}`)
+
+After the world's other passes and the upscale, before the lens water and the HUD (`PostFxApply`, in `PostWorld`).
+They run at the output's size. The depth stays at the render size and is read scaled. The world's colour is 8-bit
+display referred, so each pass works in linear light (^2.2) and converts back. The Advanced graphics page's
+**Camera and light** section sets them.
+
+- **Contrails** (`contrails`): `src/common/aircraft.cpp` reads the mission's units each frame, the way the subtitles'
+  speaker lookup does: the world's object list, the units by their vtable, the model's node at `[[unit+0x118]+0x3C]`.
+  - **What is read:** the place is the node's `+0x68`. The node's rows at `+0x38`… never followed the flight, so they
+    are not the plane's turn.
+  - **Finding the axes:** each unit's flight direction is checked against every 3x3 block of floats that is a rotation.
+    The search covers the unit (`+0x0` to `+0x400`), its model and its node (to `+0x100`), as rows or columns, 12 or 16
+    bytes apart. A check counts only after the flight has turned about 5°.
+    - A block whose one axis lies along the flight in over 90% of at least 300 checks is the plane's turn.
+    - That axis is forward. Of the other two, the one that stays level in level flight (200 votes) is the wings.
+    - Log: `aircraft: the planes' turn found at …`, or `aircraft: looking for …` with the best block so far.
+  - **The turn:** `Contrails` follows each unit for its velocity, and the acceleration across its path in g. Only
+    frames where the game moved the unit count. The time of frames where it did not move is carried to the next step,
+    so the game's own frame rate does not show up as false g.
+  - **When it trails:** only while the plane flies through a cloud. The trail keeps going for about a second after
+    the plane leaves the cloud, then fades. In a cloud it is at half strength, and full in a hard turn (2 g to 6 g).
+  - **Where the clouds are:** the modern sky's volumetric clouds. Once the noise is made, its 128^3 base volume is
+    copied back to the CPU. `ModernSky::DensityAt` then runs the coarse cloud density on the CPU (`CloudWeather` and
+    `CloudDensity` without the detail; keep it the same as the HLSL) at each plane. A density over 0.02 counts as in
+    cloud (full at 0.12). With the modern sky or its clouds off, nothing trails.
+  - **The wings:** the found axes, used as read, with no lag. Until they are found, the wings lie across the lift (the
+    pull across the path plus gravity's share), eased over about 1/16 s.
+  - **The trail:** a point per tip every 1/20 s, living 1.6 s and widening to about 1.7 units. `pscontrail` draws the 96
+    nearest pairs as soft tubes with noise, lit by the sun (forward scattering toward it) and the ambient, cut by the
+    depth. Opacity is 65% of the turn's strength.
+  - **Log:** `contrails: N units, M followed, K trailing, fastest …/s, hardest turn … g, … wings …; N in clouds`, every
+    600 frames. Once at the start: `modern sky: cloud noise copied for the contrails`.
+- **Motion blur** (`motion_blur`, `motion_blur_strength`): each pixel's place now and on last frame's camera, from the
+  depth.
+  - **Length:** 12 taps along the difference. At 100% it is as long as the motion over a 60 fps frame, at any frame
+    rate, at most 5% of the screen.
+  - **The followed plane:** what is within 25 units of the eye stays sharp, fully blurred from 70. A tap on something
+    near is left out, so the followed plane does not smear over the background.
+  - **Cuts:** the eye moving over 80 units in a frame, or turning over about 30°, is a cut and is not blurred.
+- **Bloom** (`bloom`, `bloom_strength`): the frame at half size (`psbright`), then halved five times (`psdown`). The
+  first step keeps what is over 0.75 linear luminance, with a soft knee. Then it goes back up with a tent filter
+  (`psup`), each level added to the one above.
+- **God rays** (`god_rays`, `god_rays_strength`):
+  - **Source:** the half-size pass marks the bright sky around the sun in its alpha. Sky means a far depth, or farther
+    than 2500 units.
+  - **Rays:** `psrays` sums that mask over 48 steps toward the sun, at quarter size. Clouds, smoke and terrain in
+    front of the bright sky leave gaps: the shafts.
+- **Lens flare** (`lens_flare`): ghosts on the line from the sun through the middle, a halo, a glare and a streak.
+  They are dimmed by how much of the sun is in view (`psrays`' alpha, from the mask around the sun's place).
+- **Auto exposure** (`auto_exposure`): `psexpose` takes the log-average brightness of the half-size frame (the middle
+  weighted). Its exposure goes half way toward a key of 0.22 (the square root), within 0.85 to 1.5, eased over about
+  a second. A frame as bright as the game usually is stays as it is; dark canyons brighten, bright sky tones down.
+  Above 1 a soft shoulder keeps highlights from clipping.
+- `pscomposite`: the frame times the exposure, then the bloom, rays and flare screen-blended on top.
+- **Frame generation:** its copy of the world without the HUD is taken again after these passes.
+
+Pass order: contrails, exhaust haze, rain, depth of field, motion blur, then the bloom chain and `pscomposite` (which
+also does the film look, grain and vignette).
+
+### Surfaces, weather and look
+
+Set on the Advanced graphics page's **Surfaces and weather** and **Look** sections.
+
+- **Surface detail** (`surface_detail`, `surface_detail_strength`): relief shading from the textures themselves.
+  - **Which draws:** opaque, depth-writing world draws whose stage 0 is a plain 2D texture on texcoord 0 (`PixelKey::relief`).
+  - **How:** five `SampleGrad` taps of the texture's brightness give a slope, shaded against the sun's direction on
+    screen (`DrawConstants::sunfx.xy`), within 0.65 to 1.35, faded out with the fog.
+  - **The sun on screen** is worked out once per frame in `PostFxApply` from the view matrix and used on the next frame.
+    The strength drops when the sun is straight ahead or behind.
+- **Smoke lighting** (`smoke_lighting`): alpha-blended particles (`SRCALPHA`/`INVSRCALPHA`, `PixelKey::smoke`) get a
+  lit side and a shadowed side from their alpha's screen gradient (`ddx_fine`) against the sun, tinted by the sun's
+  colour, with a forward-scattering glow when the camera faces the sun. Bright, fiery pixels are left alone.
+- **Exhaust heat haze** (`exhaust_haze`): the 16 nearest flying planes within 250 units (from the contrails' tracker,
+  which runs for this even with contrails off) each get a tube of hot air from 2.5 to 14 units behind them. `pshaze`
+  shimmers the scene through each tube, stronger with speed, cut by the depth.
+- **Rain** (`rain`: `auto`, `on`, `off`): `auto` rains under overcast skies (the sky match's overcast from 0.5, full at
+  0.8). The amount eases over a few seconds.
+  - `psrain` draws streak layers in the world (reconstructed from depth, so they stop at surfaces), slanted against the
+    camera's sideways motion, tinted by the horizon colour, plus a darker, wetter look on the ground.
+  - The lens water is kept at least at 12% of the rain's amount.
+- **Depth of field** (`depth_of_field`): only for close-ups. `psfocus` reads the depth at the screen's middle into a
+  1x1 target, eased over about a quarter second (two targets ping-pong, RTV slots 13 and 14). `psdof` blurs what lies
+  away from that focus when it is nearer than 12 units, fully from 8.
+  - **Never in flight:** low over the sea, the water under the plane is that near and passed for a close-up, which
+    blurred everything beyond. So `psdof` is skipped while a plane flies (over 20 units/s) within 60 units of the
+    camera, and for 1.5 s after. The planes come from the contrails' tracker, which runs for this even with contrails
+    off.
+- **Film look** (`film_look`: `off`, `technicolor`, `newsreel`, `noir`, `vivid`), **film grain** (`film_grain`,
+  0-100) and **vignette** (`vignette`, 0-100): applied in `pscomposite`. Any of them turns the bloom chain on, even
+  with bloom, flare, rays and exposure off.
+
+## Draw distance
+
+`draw_distance` (100 to 500%, default 250%) scales the camera's far value, `[[camera+0xE3C]+0x50]`, at 0x2D53C
+before the camera builds its projection (`src/common/draw_distance.cpp`). The game's distance checks read the same
+value. The game's fog (start, end and density), the modern fog's default distance and the modern water's fog scale by
+the same factor, so the extra distance is not hidden in fog.
+
+Some things keep their own distance besides the far value, and those scale by the same factor:
+- Detail objects (trees, bushes, rocks): each detail type's `MaxDistance` (detail.db), at 0x9B1A3.
+- Particle clouds: their `MinDistance`/`MaxDistance` fade, at 0x99767.
+- Particle systems (smoke, fire, trails): their `MinDistance`/`MaxDistance` fade, at 0x184200.
+- Light glows and strobes: the hard-coded 1000–1500 fade, at 0x18BA42 and 0x18BBB6.
+
+No other per-object distance cull or LOD switch was found in the code. Models are culled by the camera's frustum,
+whose far plane is the scaled far value.
+
+## Launcher pages
+
+The pre-game launcher (`src/common/launcher.cpp`) has a **Draw distance** row and two pages. **Advanced graphics** has
+the upscaler and frame generation, ray tracing, the sky and fog, the water and effects, and HDR. **Subtitles** has the
+subtitles and captions. The pages scroll when their rows do not fit, and each change is saved at once.
+
+**In game, Insert** opens the same settings over the game (`launcher::DrawOverlay`, drawn with the game's own ImGui
+inside `GameInfo::ui`). The Settings page holds the main panel's rows that make sense while playing, and Advanced
+graphics and Subtitles open from it. Keyboard, mouse or controller work as in the launcher; Esc / B goes back; Insert
+closes it. While it is up the game gets no input (the pads are let go but stay connected, and the cursor is shown and
+free). After it closes, nothing reaches the game until the closing key or button is let go.
+
+The renderer reads its settings every frame, so changes apply at once: the upscaler and its quality, render
+resolution, sharpening, draw distance, filtering, HDR (within about two seconds), every ray tracing, sky, water, effect and
+camera option, and the subtitles. The ray traced shadows, modern sky and modern water switch with their settings
+(F4 / F6 / F11 switch the setting too). Audio output reopens the device in the new mode. Rows marked
+**next start** are read only at startup: frame generation and the frame generator, display mode, resolution, the 4:3
+aspect and the language.
