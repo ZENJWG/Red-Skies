@@ -85,7 +85,10 @@ float4 ps(O i) : SV_Target {
     RayDesc r;
     r.Origin = p + R * (0.05 + dist * 0.002);
     r.Direction = R;
-    r.TMin = 0;
+    // a curved mirror (a canopy) is flat triangles under smooth normals: a ray leaving one meets its neighbours, or
+    // the frame around it, a hand's width away. Those hits were lit flat, triangle by triangle, and sparkled white
+    // over the glass; anything that near is the surface itself, so the ray starts past it
+    r.TMin = 0.25 + dist * 0.004;
     r.TMax = 30000.0;
     RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE> q;
     q.TraceRayInline(scene, 0, 0x01, r);
@@ -100,8 +103,10 @@ float4 ps(O i) : SV_Target {
             if (all(uv > 0) && all(uv < 1)) {
                 int2 hp = int2(uv * size.xy);
                 float hd = depth.Load(int3(hp, 0));
-                if (hd > 0 && length(WorldAt(hp + 0.5, hd) - h) < 1.5 + 0.01 * t) {
-                    col = colour.Load(int3(hp, 0)).rgb;
+                if (hd > 0 && length(WorldAt(hp + 0.5, hd) - h) < 2.0 + 0.03 * t) {
+                    // filtered, not one pixel: a curved mirror squeezes the screen, and single pixels of it
+                    // (foam, a lit edge) sparkled from pixel to pixel and frame to frame
+                    col = colour.SampleLevel(clamp_linear, clamp(uv, size.zw * 0.5, 1 - size.zw * 0.5), 0).rgb;
                     found = true;
                 }
             }

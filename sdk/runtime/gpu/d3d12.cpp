@@ -685,6 +685,7 @@ struct Tex {
     uint64_t ui_since = 0;
     bool gathered = false;      // those bytes were handed to texturedumper::DumpScreen
     bool propwash = false;      // the game's propwash rings (ripples.tga), replaced by gpu/spray.h's spray
+    bool prop_disc = false;     // a spinning propeller's see-through disc (prop.tga and the like): drawn without depth
     bool shore = false;         // the game's shore water (SH_Shore2, SH_waterRampNarrow[_drk]), replaced by the sea
     bool shore_foam = false;    // of those SH_Shore2, the surf's foam
 };
@@ -752,6 +753,7 @@ struct DrawTextures {
     float k[4] = {1, 1, 1, 1};  // Extension::Sample's k
     float wide[4] = {};         // host texels per console texel of a target read into a smaller one, 0 otherwise
     bool propwash[4] = {};      // Tex::propwash of the stage's texture
+    bool prop_disc[4] = {};     // Tex::prop_disc of the stage's texture
     bool shore[4] = {};         // Tex::shore of the stage's texture
     bool shore_foam[4] = {};    // Tex::shore_foam of the stage's texture
     bool game_shadow[4] = {};   // the stage samples the game's shadow map, which the RT shadows replace
@@ -3073,7 +3075,11 @@ ID3D12Resource* D3D12Backend::BindGuestTexture(const State& s, int stage, const 
             // (256x256 DXT5), and its colour ramps, SH_waterRampNarrow and _drk (32x512 DXT5)
             constexpr uint64_t kRipplesKey = 0x3a67c96143db8b90ull, kShoreKey = 0x27e108b0de47f96full,
                                kRampKey = 0x3337d876fb3a9eb0ull, kRampDarkKey = 0xff192bc1f50dd810ull;
-            tx.propwash = tx.shore = tx.shore_foam = false;
+            // the spinning propellers' discs: prop.tga, prop_yellow.tga, Prop_devastator.tga (128x128 DXT5) and
+            // ss_boss_prop.tga (256x256 DXT5)
+            constexpr uint64_t kPropKeys[] = {0x9355b7dea59a4e9eull, 0xa6d00fb09ad9163dull, 0x49330834686d838full,
+                                              0xd67373d4fe6232ceull};
+            tx.propwash = tx.shore = tx.shore_foam = tx.prop_disc = false;
             if (d.format == 0x0F && !d.cube && d.depth <= 1 &&
                 ((d.width == 128 && d.height == 128) || (d.width == 256 && d.height == 256) ||
                  (d.width == 32 && d.height == 512))) {
@@ -3081,6 +3087,7 @@ ID3D12Resource* D3D12Backend::BindGuestTexture(const State& s, int stage, const 
                 tx.propwash = k == kRipplesKey;
                 tx.shore = k == kShoreKey || k == kRampKey || k == kRampDarkKey;
                 tx.shore_foam = k == kShoreKey;
+                for (uint64_t pk : kPropKeys) tx.prop_disc = tx.prop_disc || k == pk;
             }
         }
     }
@@ -3116,6 +3123,7 @@ ID3D12Resource* D3D12Backend::BindGuestTexture(const State& s, int stage, const 
     stages.cutout[stage] = tx.cutout;
     stages.mask[stage] = &tx.mask;
     stages.propwash[stage] = tx.propwash;
+    stages.prop_disc[stage] = tx.prop_disc;
     stages.movie[stage] = (d.format == 0x1E || d.format == 0x12) && movies::IsMovie(d.width, d.height);
     stages.shore[stage] = tx.shore;
     stages.shore_foam[stage] = tx.shore_foam;
@@ -6687,6 +6695,9 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     // pipeline
     PsoKey k;
     BuildPipelineKey(s, a, sh.vh, sh.ph, k);
+    // a spinning propeller's disc is see-through: its depth would hide what is behind it from the passes after the
+    // world (fog, the sky and clouds' overlay, god rays) and cast a ray traced shadow of a solid disc on the sea
+    if (k.zwrite && !a.pretransformed && (stages.prop_disc[0] || stages.prop_disc[1])) k.zwrite = 0;
     k.sprite = sh.sprite;
     k.env = pk.env && k.has_rt ? 1 : 0;
     if (k.has_ds && k.zwrite) depth_writes_++;  // the soft particles' depth copy is behind by one more
