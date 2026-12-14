@@ -76,6 +76,7 @@ void Load() {
     s.dump_video_format = std::min(t["dump_video_format"].value_or(s.dump_video_format), 1u);
     s.custom_textures = t["custom_textures"].value_or(s.custom_textures);
     s.preload_textures = t["preload_textures"].value_or(s.preload_textures);
+    s.async_shaders = t["async_shaders"].value_or(s.async_shaders);
     s.dump_textures = t["dump_textures"].value_or(s.dump_textures);
     s.texture_dump_format = std::min(t["texture_dump_format"].value_or(s.texture_dump_format), 1u);
     s.shader_compiler = t["shader_compiler"].value_or(s.shader_compiler);
@@ -215,6 +216,7 @@ toml::table Table() {
                   {"dump_video_format", int64_t(s.dump_video_format)},
                   {"custom_textures", s.custom_textures},
                   {"preload_textures", s.preload_textures},
+                  {"async_shaders", s.async_shaders},
                   {"dump_textures", s.dump_textures},
                   {"texture_dump_format", int64_t(s.texture_dump_format)},
                   {"shader_compiler", s.shader_compiler},

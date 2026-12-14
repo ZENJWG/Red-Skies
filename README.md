@@ -16,6 +16,12 @@ Support
 -------
 If you enjoy Red Skies, you can support Zeneric's work on it on Patreon: [patreon.com/cw/zeneric09](https://www.patreon.com/cw/zeneric09)
 
+Texture pack (optional)
+-----------------------
+Zeneric's texture pack (844 MB): [Texture Pack download](https://drive.google.com/file/d/1yJA-WTy0qFWqpZ9VVUMopTEYqU_KFTWj/view?usp=sharing)
+Unzip it into the folder with RedSkies.exe, so the images land in textures\replacement, and keep Texture pack
+On (the default). With RecompLauncher, click Logs on the game's page and go up one folder to find it.
+
 What this fork adds
 -------------------
 
@@ -24,13 +30,15 @@ Graphics
 - Ray tracing: soft sun shadows (including trees and fences), ambient occlusion and global illumination, and
   reflections on the water and in place of the game's old environment maps. Shadows stay put as the camera turns.
   A Status row in the menu shows the GPU's DXR level, the effects running and their GPU time.
-- Modern sky with volumetric clouds, stars, fog, terrain mist and level weather. The sun has a soft edge and a glow,
-  and the far sea fades into the sky at the horizon.
+- Modern sky with volumetric clouds, stars, fog, terrain mist and level weather. The sun has a soft edge and a glow.
+  Fog is light near you and heavy far away, so the distance and the far sea fade into the sky at the horizon.
 - New ocean (an FFT simulation) with shallows, spray and foam, and breaking waves along the coasts: they swell, curl
   and roll in to the beach as foam, each wave with its own height and foam, from a map of the coast made from the
   level itself.
 - Faster sky, fog and god rays: the light that is the same for the whole screen is worked out once a frame.
 - Effect lights, soft particles, a boost effect, contrails and camera effects.
+- Smoother play: new shaders are made on worker threads and the texture pack loads onto the GPU a little each
+  frame, so new effects and areas don't stall the game.
 - Longer draw distance, with trees, smoke, clouds and lights reaching as far.
 - Upscaling and anti-aliasing: DLSS/DLAA, FSR and XeSS, plus RCAS sharpening.
 - Frame generation: DLSS-G (RTX 40 and later), FSR FG or XeSS-FG.
@@ -38,6 +46,11 @@ Graphics
 Screen and aspect
 - Native widescreen at any shape: ultrawide, narrow, portrait. Field of view is correct, with no stretching.
 - Full-screen pictures and videos keep their own shape, with bars at the sides.
+
+Achievements
+- 24 achievements on RecompLauncher (680 points): each region and the campaign, the harder difficulties, every
+  hidden upgrade, every plane found and upgraded, side jobs, aces, the race records and more. An in-game popup in
+  the menu's look shows each one as it unlocks; progress already in your save counts too.
 
 Subtitles
 - Subtitles for in-game dialogue, styled after Crimson Skies (a crimson panel with brass trim). A pointer shows where the
@@ -83,6 +96,7 @@ Credits
   saironbusatto and sp00nznet, whose notes were checked.
 - darkuni's recomp menus (MIT), by way of the Blitz recomps, for the launcher's design.
 - Dear ImGui (MIT), for the launcher and the in-game menu.
+- Recomp Achievements (Ripalda), with rcheevos and cJSON (MIT), for RecompLauncher's achievements.
 - AMD FidelityFX (FSR, RCAS), NVIDIA Streamline (DLSS, DLSS-G) and Intel XeSS, the upscalers and frame
   generators, loaded from their makers' own DLLs.
 - FFmpeg (downloaded on demand, never bundled), for the lossless MP4 video dump.

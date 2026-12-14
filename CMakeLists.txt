@@ -3,7 +3,7 @@
 cmake_minimum_required(VERSION 3.25)
 # the release version: the launcher shows it;
 # tools/make_release.ps1 packs this version
-project(crimsonskies VERSION 1.18.1 LANGUAGES C CXX)
+project(crimsonskies VERSION 1.20.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -45,6 +45,9 @@ target_sources(RedSkies PRIVATE ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp
 target_link_libraries(RedSkies PRIVATE d3d11 comdlg32 winhttp bcrypt)
 target_compile_definitions(RedSkies PRIVATE CS_VERSION="${PROJECT_VERSION}")
 target_sources(RedSkies PRIVATE res/RedSkies.rc)  # the icon
+# RecompLauncher's achievements (src/common/achievements.cpp): the Recomp Achievements library, events only
+add_subdirectory(vendor/rl_achievements/sdk EXCLUDE_FROM_ALL)
+target_link_libraries(RedSkies PRIVATE rl_achievements)
 # the subtitles (subtitles/subtitles_<language>.txt, read by sdk/runtime/gpu/subtitles.cpp), beside the exe
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/subtitles)
     add_custom_command(TARGET RedSkies POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory

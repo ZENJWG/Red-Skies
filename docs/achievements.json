@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "game": "red-skies",
+  "source": "events",
+  "console": "xbox",
+  "versions": ">=1.20.0",
+  "achievements": [
+    {"id": 1, "title": "Hangover Cured", "description": "Finish the Sea Haven chapter.", "points": 10, "type": "progression", "event": "sea_haven_done"},
+    {"id": 2, "title": "Desert Justice", "description": "Finish the Arixo chapter.", "points": 10, "type": "progression", "event": "arixo_done"},
+    {"id": 3, "title": "The Windy City Holds", "description": "Finish the Chicago chapter.", "points": 25, "type": "progression", "event": "chicago_done"},
+    {"id": 4, "title": "Out of the Lost City", "description": "Finish the Lost City chapter.", "points": 25, "type": "progression", "event": "lost_city_done"},
+    {"id": 5, "title": "High Road to Revenge", "description": "Finish the campaign.", "points": 50, "type": "win", "event": "campaign_done"},
+    {"id": 6, "title": "No Easy Way Out", "description": "Finish the campaign on Hard or harder.", "points": 50, "event": "campaign_hard"},
+    {"id": 7, "title": "Ace of the Skies", "description": "Finish the campaign on the hardest difficulty.", "points": 50, "event": "campaign_hardest"},
+    {"id": 8, "title": "Sea Haven Scavenger", "description": "Find all 10 hidden upgrades in Sea Haven.", "points": 10, "event": "sea_haven_secrets"},
+    {"id": 9, "title": "Desert Prospector", "description": "Find all 10 hidden upgrades in Arixo.", "points": 10, "event": "arixo_secrets"},
+    {"id": 10, "title": "Back-Alley Treasures", "description": "Find all 10 hidden upgrades in Chicago.", "points": 10, "event": "chicago_secrets"},
+    {"id": 11, "title": "Lost Relics", "description": "Find all 8 hidden upgrades in the Lost City.", "points": 10, "event": "lost_city_secrets"},
+    {"id": 12, "title": "Nothing Left Behind", "description": "Find all 38 hidden upgrades.", "points": 50, "event": "all_secrets"},
+    {"id": 13, "title": "Full Hangar", "description": "Get all 10 planes.", "points": 25, "event": "all_planes"},
+    {"id": 14, "title": "Grease Monkey", "description": "Upgrade 5 planes.", "points": 25, "event": "planes_upgraded_5"},
+    {"id": 15, "title": "Master Mechanic", "description": "Upgrade all 10 planes.", "points": 50, "event": "all_planes_upgraded"},
+    {"id": 16, "title": "Odd Jobs", "description": "Finish 5 different side jobs.", "points": 10, "event": "jobs_5"},
+    {"id": 17, "title": "Soldier of Fortune", "description": "Finish 15 different side jobs.", "points": 25, "event": "jobs_15"},
+    {"id": 18, "title": "Freelancer", "description": "Finish all 19 side jobs.", "points": 50, "event": "jobs_all"},
+    {"id": 19, "title": "Ace Pilot", "description": "Earn 25 aces.", "points": 10, "event": "aces_25"},
+    {"id": 20, "title": "Flying Ace", "description": "Earn 100 aces.", "points": 25, "event": "aces_100"},
+    {"id": 21, "title": "Ace of Aces", "description": "Earn all 200 aces.", "points": 50, "event": "aces_200"},
+    {"id": 22, "title": "Record Breaker", "description": "Beat the standing times in both Sea Haven races.", "points": 25, "event": "race_records"},
+    {"id": 23, "title": "Fortune Hunter", "description": "Have 25,000 at once.", "points": 25, "event": "money_25k"},
+    {"id": 24, "title": "Completionist", "description": "Earn every other Red Skies achievement.", "points": 50, "event": "completionist"}
+  ]
+}

@@ -83,6 +83,15 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Recomp Achievements
+
+https://github.com/elripalda/RecompAchievements: Recomp Achievements License 1.0, Copyright (c) 2026 Ripalda.
+RecompLauncher's achievements (`src/common/achievements.cpp`). Its license and README are in
+`vendor/rl_achievements/`. It includes [rcheevos](https://github.com/RetroAchievements/rcheevos) (MIT License,
+Copyright (c) 2018 RetroAchievements.org) and [cJSON](https://github.com/DaveGamble/cJSON) (MIT License,
+Copyright (c) 2009-2017 Dave Gamble and cJSON contributors), each with its license in
+`vendor/rl_achievements/sdk/third_party/`.
+
 ## Dear ImGui example code
 
 The launcher's window and Direct3D 11 device setup follow Dear ImGui's `example_win32_directx11` (MIT License,

@@ -96,7 +96,10 @@ foreach ($v in @(@("vendor\streamline\sdk\license.txt", "nvidia-streamline-dlss.
                  @("vendor\fidelityfx\src\Kits\FidelityFX\docs\license.md", "amd-fidelityfx.md"),
                  @("vendor\fidelityfx\src\3rdpartynotice.md", "amd-fidelityfx-third-party.md"),
                  @("vendor\xess\sdk\LICENSE.txt", "intel-xess.txt"),
-                 @("vendor\xess\sdk\third-party-programs.txt", "intel-xess-third-party.txt"))) {
+                 @("vendor\xess\sdk\third-party-programs.txt", "intel-xess-third-party.txt"),
+                 @("vendor\rl_achievements\LICENSE", "recomp-achievements.txt"),
+                 @("vendor\rl_achievements\sdk\third_party\rcheevos\LICENSE", "rcheevos.txt"),
+                 @("vendor\rl_achievements\sdk\third_party\cjson\LICENSE", "cjson.txt"))) {
     $f = Join-Path $root $v[0]
     if (Test-Path $f) { Copy-Item $f (Join-Path $lic $v[1]) }
 }

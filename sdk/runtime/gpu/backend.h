@@ -90,6 +90,9 @@ inline std::atomic<bool> g_screenshot{false};
 // the game's HUD hidden: its screen space (pretransformed) draws skipped while set, which the game sets each frame while
 // a mission is played with its HUD option off (not over the game's own menus)
 inline std::atomic<bool> g_hide_hud{false};
+// hud_scale applies (each HUD element sized about its edge or centre): a game that can tell sets it only while the
+// HUD is up (Red Skies: a mission flown, not its menus, whose pieces sized apart, a keyboard's cursor off its keys)
+inline std::atomic<bool> g_hud_scaling{true};
 
 
 // what the renderer last presented, for the FPS overlay: written at each present, read under g_stats_mutex

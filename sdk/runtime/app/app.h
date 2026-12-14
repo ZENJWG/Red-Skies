@@ -35,6 +35,7 @@ struct Settings {
     bool replace_movies = true;      // movies\replacement\<movie>.mp4 beside the exe played in place of the movie (gpu/movies.h)
     bool custom_textures = true;     // images in textures\replacement\ beside the exe replace the game's
     bool preload_textures = true;   // the whole pack decoded and on the GPU from the start, kept for the session
+    bool async_shaders = true;      // effects' new shaders and pipelines made on workers, the effect drawn once ready
     bool dump_textures = false;      // each texture once into textures\dumps\ beside the exe, as it is drawn
     uint32_t texture_dump_format = 0;  // 0 PNG, 1 DDS
     bool rt_shadows = true;           // ray traced sun shadows (DXR 1.1); F4 toggles them in game

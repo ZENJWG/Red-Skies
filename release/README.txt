@@ -8,6 +8,12 @@ your own copy of the game, and the game's code is translated on your own PC from
 Support
   If you enjoy Red Skies, you can support Zeneric's work on it on Patreon: https://www.patreon.com/cw/zeneric09
 
+Texture pack (optional)
+  Zeneric's texture pack (844 MB): Texture Pack download: https://drive.google.com/file/d/1yJA-WTy0qFWqpZ9VVUMopTEYqU_KFTWj/view?usp=sharing
+  Unzip it into this folder (the one with RedSkies.exe), so the images land in textures\replacement\, and
+  keep Texture pack On (the default). With RecompLauncher, click Logs on the game's page and go up one
+  folder to find this folder. To remove it, delete textures\replacement\ or set Texture pack to Off.
+
 What you need
   - Your own Crimson Skies: High Road to Revenge disc for the original Xbox (the USA retail release), dumped to a
     disc image (.iso, a whole dump or an xiso) or extracted to its files. Other releases and betas won't work: the
@@ -32,6 +38,11 @@ RecompLauncher
   below on the game's page, and keeps the game up to date itself (the in-game update check stays off there).
   Shortcuts and other launchers can name the game too: RedSkies.exe --game "D:\path\to\your game.iso"
   (or the extracted game's folder) uses that copy for the run.
+
+Achievements
+  When RecompLauncher starts the game, its 24 achievements unlock as you play, each with a popup at the bottom
+  right of the screen. Progress already in your save unlocks them too, without a popup, the first time you play.
+  Cheats mark the session as casual. Without RecompLauncher there are none; logs\ shows which would have unlocked.
 
 Steam Deck and Linux (Proton)
   Players run it at a steady 60 fps on the Steam Deck. In Desktop Mode:
@@ -221,8 +232,8 @@ Credits and licenses
   Built on Xbox XBE Recomp by TGP482 (https://github.com/TGP482/XboxXBERecomp), with fixes from its open pull
   requests by maxscipio (XDK 5659 signatures), paulohenriquesn and yacineolivier-maker. The frame rate unlock
   follows crazyriddler's patches for this game in xbased; the menu text fix follows the diagnosis in xemu issue
-  #2902 and its fix by abaire; the launcher's design is adapted from darkuni's MIT-licensed recomp menus. See the licenses
-  folder. The Steam Deck steps follow StealthRook's and ROCraiderny's notes in issue #2.
+  #2902 and its fix by abaire; the launcher's design is adapted from darkuni's MIT-licensed recomp menus; achievements use
+  Ripalda's Recomp Achievements, with rcheevos and cJSON. See the licenses folder. The Steam Deck steps follow StealthRook's and ROCraiderny's notes in issue #2.
   Videos are dumped with FFmpeg (https://ffmpeg.org, Gyan Doshi's Windows build), downloaded on your request and not
   part of this release.
   Crimson Skies is a trademark of Microsoft; this project is not affiliated with or endorsed by Microsoft.

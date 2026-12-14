@@ -1,4 +1,5 @@
 #include "app/app.h"
+#include "achievements.h"
 #include "gpu/backend.h"
 #include "game_dump.h"
 #include "cheats.h"
@@ -51,6 +52,7 @@ void Startup() {
     GameArgument();
     if (game_dump::Wanted()) std::exit(game_dump::Run());  // the dump step (or RecompLauncher's setup) alone, no game
     if (launcher::Wanted() && !launcher::Run()) std::exit(0);
+    achievements::Init();  // RecompLauncher's achievements, when it started the game
     frame_rate::Init();
     speakers::Init();  // radio lines' subtitles under the unit that says them
     aircraft::Init();  // the planes for the contrails
@@ -82,9 +84,11 @@ void Pad(int port, input::Pad& pad) {
 
 // each frame's ImGui: the cursor rule, then the FPS overlay
 void Ui(double fps) {
+    achievements::Frame();
     kbm::Ui();
     fps_overlay::Draw(fps);
     launcher::DrawOverlay();  // Insert: the settings over the game
+    achievements::Draw();     // the achievement popup, over everything
 }
 
 // the key bindings: the plane's, then the free camera's

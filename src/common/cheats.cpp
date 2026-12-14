@@ -56,6 +56,7 @@
 #include <cstring>
 #include <string>
 
+#include "achievements.h"
 #include "app/app.h"
 #include "core/log.h"
 #include "cpu/x86_context.h"
@@ -261,7 +262,18 @@ void Cheats_GetVar(X86Context& ctx, uint8_t* base) {
 
 // at setVar's entry (0x43890): [esp] = the caller, [esp+4] = the name, [esp+8] = the value string; true returns
 // without the write
+static bool DropWrite(X86Context& ctx, uint8_t* base);
+
 bool Cheats_SetVar(X86Context& ctx, uint8_t* base) {
+    if (DropWrite(ctx, base)) return true;
+    // every write that goes through, for achievements (and their logs\game_vars.log)
+    uint32_t n = Read32(base, ctx.esp + 4), v = Read32(base, ctx.esp + 8);
+    if (n) achievements::GameVar(base + n, v ? base + v : nullptr, Read32(base, ctx.esp));
+    return false;
+}
+
+// the money and tokens cheats' part of setVar: true drops the write
+static bool DropWrite(X86Context& ctx, uint8_t* base) {
     if (!cheats::g_money && !cheats::g_tokens) return false;
     uint32_t name = Read32(base, ctx.esp + 4), value = Read32(base, ctx.esp + 8);
     if (!name || !value) return false;

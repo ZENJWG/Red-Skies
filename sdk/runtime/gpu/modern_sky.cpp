@@ -701,7 +701,12 @@ float FogDepth(float3 v, float dist) {
     float e0 = exp(-y0 / H), e1 = exp(-y1 / H);
     // the mean of exp(-y / H) along the ray
     float mean = abs(y1 - y0) > 1e-2 * H ? (e0 - e1) * H / (y1 - y0) : 0.5 * (e0 + e1);
-    return dist * (prev_y.x * saturate(mean) + prev_y.z);
+    // light near, heavy far: the height fog thinned to a third, so what is close stays clear, and a part that grows
+    // as the cube of the distance over the fog's end, so the far land is wholly in the fog at any height and its
+    // edge against the sky never shows (high up the height fog alone left a fifth of the far land showing)
+    float near_fog = dist * (prev_y.x * saturate(mean) + prev_y.z) * 0.3;
+    float x = dist * prev_y.w;
+    return near_fog + 4.0 * x * x * x;
 }
 // ---- the terrain mist (gpu/terrain_mist.h): banks of mist on the slopes and around the tops of the high ground, and
 // at night and in grey weather a low fog lying in the valleys, shaped by the clouds' noise drifting on the wind
@@ -728,7 +733,8 @@ float MistDensity(float3 p) {
     float4 n = base_noise.SampleLevel(wrap, q, 0);
     float4 n2 = base_noise.SampleLevel(wrap, q * 3.1 + 0.37, 0);
     float fbm = n.r * 0.5 + n.g * 0.3 + n2.g * 0.2;
-    float shape = saturate((fbm - (1.0 - amount)) * 2.5 + amount * 0.15);
+    // a soft ramp: the banks thin out at their edges rather than end in a hard outline
+    float shape = saturate((fbm - (1.0 - amount)) * 1.6 + amount * 0.1);
     return shape * edge;
 }
 // the mist along rd from ro over [0, tmax]: in-scattered light (radiance) in rgb, transmittance in a
@@ -736,7 +742,9 @@ float4 MarchMist(float3 ro, float3 rd, float tmax, float jitter) {
     if (cloud7.w + cloud8.w <= 0.001 || cloud7.z <= 0) return float4(0, 0, 0, 1);
     // only the slab the mist can be in: from just under the sea to over the highest ground
     float ylo = -4.0, yhi = cloud8.x + cloud8.y * 4.0;
-    float t0 = 0, t1 = min(tmax, 6000.0);
+    // near and middle distance only: farther, the banks stood against the sky as hard cut-out shapes (one 250 unit
+    // step hid the view, so each bank ended at a step); the level's fog covers what is far
+    float t0 = 0, t1 = min(tmax, 3500.0);
     if (abs(rd.y) > 1e-4) {
         float a = (ylo - ro.y) / rd.y, b = (yhi - ro.y) / rd.y;
         t0 = max(t0, min(a, b));
@@ -745,19 +753,21 @@ float4 MarchMist(float3 ro, float3 rd, float tmax, float jitter) {
         return float4(0, 0, 0, 1);
     }
     if (t1 <= t0) return float4(0, 0, 0, 1);
-    const int N = 24;
+    const int N = 32;
     float dt = (t1 - t0) / N;
     float cosang = dot(rd, sun.xyz);
     float3 sunI = sun_col.rgb * sun.w * str_low.rgb * 1.6 * max(sun.y + 0.1, 0.0);
-    float phase = min(HG(cosang, 0.35) * 4.0 * PI, 3.0) * 0.5 + 0.25;
+    // a gentle forward glow: toward the sun the mist brightens, not blows out to white (it read as a bright hole
+    // cut in the sky), and away from it the sky's light all round keeps it pale mist rather than grey smoke
+    float phase = min(HG(cosang, 0.3) * 4.0 * PI, 2.0) * 0.4 + 0.4;
     float3 ambient = amb_low.rgb + amb.rgb * sun.w * 0.25;
-    float3 light = sunI * phase * 0.35 + ambient * 0.9;  // the sun half lost inside a bank, the sky all around
-    const float ext = 0.025;                             // per unit at full density: 40 units of it hide the view
+    float3 light = sunI * phase * 0.3 + ambient * 1.15;
+    const float ext = 0.010;  // per unit at full density: a bank veils what is behind it, 100 units of it hide it
     float3 L = 0;
     float T = 1;
     [loop] for (int k = 0; k < N; k++) {
         float3 p = ro + rd * (t0 + (k + jitter) * dt);
-        float d = MistDensity(p);
+        float d = MistDensity(p) * (1.0 - smoothstep(1500.0, 3500.0, t0 + (k + jitter) * dt));
         if (d <= 0) continue;
         float tr = exp(-d * ext * dt);
         L += T * (1 - tr) * light;
@@ -1723,7 +1733,7 @@ void ModernSky::Overlay(ID3D12GraphicsCommandList* cl, uint32_t frame, D3D12_CPU
     c.prev_y[0] = fog_distance > 0 ? 3.2f / fog_distance : 0.0f;
     c.prev_y[1] = 1500.0f;
     c.prev_y[2] = fog_distance > 0 ? 0.5f / fog_distance : 0.0f;
-    c.prev_y[3] = 0;
+    c.prev_y[3] = fog_distance > 0 ? 1.0f / fog_distance : 0.0f;  // over the fog's end: its far part
     auto at = [&](uint32_t k) { return D3D12_CPU_DESCRIPTOR_HANDLE{views.cpu.ptr + k * SIZE_T(views.inc)}; };
     WriteNoiseViews(at(0), views.inc);
     D3D12_SHADER_RESOURCE_VIEW_DESC sv{};

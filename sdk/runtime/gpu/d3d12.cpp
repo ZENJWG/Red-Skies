@@ -22,6 +22,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <thread>
 #include <map>
@@ -482,7 +483,17 @@ float4 psmain(float4 pos : SV_Position) : SV_Target {
     }
     float3 lin = pow(saturate(c.rgb), 2.2);
     float3 albedo = max(lin * 1.6, 0.03);  // the surface's own colour lit, a little on the darkest too
-    return float4(pow(lin + albedo * add * z.z, 1.0 / 2.2), c.a);
+    // at most about twice the surface's colour added, eased toward it: a strong light pushed every channel past
+    // white, and a lit surface lost its texture to one flat colour
+    float3 a = add * z.z;
+    a = a * 2.0 / (2.0 + a);
+    float3 lit = lin + albedo * a;
+    // what still passes white is rolled off by its brightest channel, keeping the texture's contrast and hue
+    // (from the unlit surface's own brightest channel or 0.8, whichever is higher: what no light reaches is kept)
+    float m = max(lit.r, max(lit.g, lit.b)), k = max(0.8, max(lin.r, max(lin.g, lin.b)));
+    float room = max(1.0 - k, 0.02);
+    if (m > k) lit *= (k + room * (1 - exp(-(m - k) / room))) / m;
+    return float4(pow(lit, 1.0 / 2.2), c.a);
 }
 )";
 const std::string kFxLightRtHlsl = std::string("#define RT 1\n") + kFxLightHlsl;
@@ -933,7 +944,7 @@ private:
     bool AssembleDraw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices,
                       Assembled& a);
     bool BindTargets(const State& s);
-    void EnsureVertexShader(const State& s, const Assembled& a, DrawShaders& sh);
+    void EnsureVertexShader(const State& s, const Assembled& a, DrawShaders& sh, bool may_wait = false);
     bool BindStageTexturesAndTargets(const State& s, DrawTextures& stages);
     ID3D12Resource* BindTexture(const State& s, int stage, DrawTextures& stages);
     ID3D12Resource* BindTargetTexture(const State& s, int stage, const TextureDesc& d, Target& t, bool box,
@@ -949,10 +960,30 @@ private:
     void CreatePackTexture(Tex& r, const texturedumper::Image& img);
     const Tex* MovieFrame(const TextureDesc& d);
     void ReleasePackTextures();
-    void EnsurePixelShader(const PixelKey& pk, DrawShaders& sh);
+    void EnsurePixelShader(const PixelKey& pk, DrawShaders& sh, bool may_wait = false);
+    // a draw that may wait (an effect: blended over the frame, no depth written) gets its shader from the disk cache
+    // or a worker: null until it is ready, and the draw is left out meanwhile (a puff of smoke a few frames late
+    // rather than the whole game held while DXC compiles; that was the stutter when new effects first showed)
+    ID3DBlob* CompileLater(uint64_t key, const std::string& src_or_empty, const std::function<std::string()>& make,
+                           const char* profile, uint64_t& hash);
+    struct PendingShader {
+        uint64_t hash = 0;
+        std::future<ComPtr<ID3DBlob>> job;
+    };
+    std::unordered_map<uint64_t, PendingShader> pending_shaders_;  // by the shader's key
+    std::unordered_set<uint64_t> async_failed_;                    // keys whose worker compile failed: compiled here
+    std::unordered_map<uint64_t, std::future<ComPtr<ID3D12PipelineState>>> pending_psos_;
+    uint64_t async_shaders_ = 0, async_psos_ = 0;                  // this run, for the log
+    // a frame's costs on the render thread, for the long frame log: shaders compiled here, pipelines made here,
+    // texture pack bytes put on the GPU
+    uint32_t frame_compiles_ = 0, frame_psos_ = 0;
+    uint64_t frame_pack_bytes_ = 0;
+    std::chrono::steady_clock::time_point frame_start_{};
+    double frame_avg_ms_ = 0;
+    uint32_t long_frames_logged_ = 0;
     void BuildPipelineKey(const State& s, const Assembled& a, uint64_t vh, uint64_t ph, PsoKey& k);
     void KeyDepthStencil(const State& s, const Assembled& a, PsoKey& k);
-    ID3D12PipelineState* EnsurePipeline(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps);
+    ID3D12PipelineState* EnsurePipeline(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps, bool may_wait = false);
     void FillPipelineDesc(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps, D3D12_GRAPHICS_PIPELINE_STATE_DESC& d) const;
     void ExpandPoints(D3D12_GRAPHICS_PIPELINE_STATE_DESC& d, bool sprite);
     float TargetScale() const;  // host pixels per console pixel of the bound target
@@ -1266,13 +1297,16 @@ private:
     // muzzle flashes, lamps) gathered as point lights, then one pass after the world lights everything around them
     struct FxLight {
         float pos[3], reach, col[3], power;
+        // a large additive effect: an explosion or flash is brief; one that stays (a lamp's beam or haze, the
+        // Pandora's hangar has one) is not fire and fades out
+        bool brief = false;
     };
     std::vector<FxLight> fx_lights_;
     // the lights as drawn: kept from frame to frame, each eased toward this frame's light nearest it, faded in when
     // new and out when gone, so a flickering or merging effect does not step its light (fx_lights_ is the frame's)
     struct FxShown {
         FxLight l;
-        float fade = 0;
+        float fade = 0, age = 0;
         bool met = false;
     };
     std::vector<FxShown> fx_shown_;
@@ -2360,6 +2394,7 @@ ID3DBlob* D3D12Backend::Compile(const std::string& src, const char* entry, const
         return code.Get();
     }
     g_perf.shaders++;
+    frame_compiles_++;
     if (dxc_) {
         std::string why;
         code.Attach(dxc::Compile(src, entry, model, why));
@@ -2387,6 +2422,48 @@ ID3DBlob* D3D12Backend::Compile(const std::string& src, const char* entry, const
     }
     blobs_[hash] = code;
     shader_cache::Save(hash, false, code.Get());
+    shaders_compiled_++;
+    return code.Get();
+}
+
+ID3DBlob* D3D12Backend::CompileLater(uint64_t key, const std::string&, const std::function<std::string()>& make,
+                                     const char* profile, uint64_t& hash) {
+    auto p = pending_shaders_.find(key);
+    if (p == pending_shaders_.end()) {
+        std::string src = make();
+        char model[8] = {};
+        std::snprintf(model, sizeof(model), "%.3s6_0", profile);  // as Compile names it with DXC
+        hash = shader_cache::CompileHash(src, "main", model);
+        auto it = blobs_.find(hash);
+        if (it != blobs_.end()) return it->second.Get();
+        if (ID3DBlob* cached = shader_cache::Load(hash, true)) {  // a file read: quick
+            ComPtr<ID3DBlob> code;
+            code.Attach(cached);
+            blobs_[hash] = code;
+            shaders_from_disk_++;
+            return cached;
+        }
+        PendingShader& job = pending_shaders_[key];
+        job.hash = hash;
+        job.job = std::async(std::launch::async, [src = std::move(src), m = std::string(model), hash] {
+            std::string why;
+            ComPtr<ID3DBlob> code;
+            code.Attach(dxc::Compile(src, "main", m.c_str(), why));
+            if (code) shader_cache::Save(hash, true, code.Get());
+            return code;
+        });
+        async_shaders_++;
+        return nullptr;
+    }
+    if (p->second.job.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return nullptr;
+    ComPtr<ID3DBlob> code = p->second.job.get();
+    hash = p->second.hash;
+    pending_shaders_.erase(p);
+    if (!code) {  // the draw compiles it here next time, where a failure is handled (FXC from then on)
+        async_failed_.insert(key);
+        return nullptr;
+    }
+    blobs_[hash] = code;
     shaders_compiled_++;
     return code.Get();
 }
@@ -2767,10 +2844,41 @@ float D3D12Backend::RenderTargetShift(const State& s, const DrawShaders& sh) con
     return offset ? -0.5f * TargetScale() : 0.0f;
 }
 
-ID3D12PipelineState* D3D12Backend::EnsurePipeline(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps) {
+ID3D12PipelineState* D3D12Backend::EnsurePipeline(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps, bool may_wait) {
     uint64_t h = Hash(&k, sizeof(k));
     auto it = psos_.find(h);
     if (it != psos_.end()) return it->second.Get();
+    if (may_wait) {
+        // an effect's pipeline made on a worker (the device makes pipelines from any thread); left out till then
+        auto p = pending_psos_.find(h);
+        if (p != pending_psos_.end()) {
+            if (p->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return nullptr;
+            ComPtr<ID3D12PipelineState> made = p->second.get();
+            pending_psos_.erase(p);
+            if (!made) LOGE("d3d12: pipeline creation failed");
+            psos_[h] = made;
+            return made.Get();
+        }
+        struct Job {
+            D3D12_INPUT_ELEMENT_DESC el[16];
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
+            ComPtr<ID3DBlob> vs, ps;
+        };
+        auto job = std::make_shared<Job>();
+        job->vs = vs;
+        job->ps = ps;
+        uint32_t n = FillInputLayout(k, job->el);
+        job->d.InputLayout = {job->el, n};
+        FillPipelineDesc(k, vs, ps, job->d);
+        if (k.topo == uint32_t(Topology::Points)) ExpandPoints(job->d, k.sprite);  // its shader stays in blobs_
+        pending_psos_[h] = std::async(std::launch::async, [dev = dev_, root = root_, job] {
+            ComPtr<ID3D12PipelineState> pso;
+            if (FAILED(dev->CreateGraphicsPipelineState(&job->d, IID_PPV_ARGS(&pso)))) pso.Reset();
+            return pso;
+        });
+        async_psos_++;
+        return nullptr;
+    }
     D3D12_INPUT_ELEMENT_DESC el[16];
     uint32_t n = FillInputLayout(k, el);
     D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
@@ -2779,6 +2887,7 @@ ID3D12PipelineState* D3D12Backend::EnsurePipeline(const PsoKey& k, ID3DBlob* vs,
     if (k.topo == uint32_t(Topology::Points)) ExpandPoints(d, k.sprite);
     ComPtr<ID3D12PipelineState> pso;
     g_perf.psos++;
+    frame_psos_++;
     if (FAILED(dev_->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso)))) LOGE("d3d12: pipeline creation failed");
     psos_[h] = pso;
     return pso.Get();
@@ -3228,6 +3337,10 @@ void D3D12Backend::LatchPackKey(Tex& tx, const TextureDesc& d, const FormatInfo&
 void D3D12Backend::LatchPackImage(Tex& tx) {
     auto it = pack_textures_.find(tx.pack_key);
     if (it == pack_textures_.end()) {
+        // at most so much a frame onto the GPU: a scene that needs many large images at once (a level's first
+        // frames, a new area) takes them over a few frames, the game's own copy drawn meanwhile, not one long frame
+        constexpr uint64_t kPackFrameBytes = 48ull << 20;
+        if (frame_pack_bytes_ >= kPackFrameBytes) return;
         texturedumper::Image img;
         texturedumper::Lookup got = texturedumper::Take(tx.pack_key, img);
         if (got == texturedumper::Lookup::Loading) return;
@@ -3253,7 +3366,10 @@ void D3D12Backend::CreatePackTexture(Tex& r, const texturedumper::Image& img) {
         LOGE("texture pack: a %ux%u image could not be made", img.width, img.height);
         return;
     }
-    for (uint32_t l = 0; l < r.levels; l++) UploadTextureLevel(r, 0, l, img.levels[l].px, img.levels[l].pitch);
+    for (uint32_t l = 0; l < r.levels; l++) {
+        UploadTextureLevel(r, 0, l, img.levels[l].px, img.levels[l].pitch);
+        frame_pack_bytes_ += img.levels[l].px.size();
+    }
     D3D12_RESOURCE_STATES st = D3D12_RESOURCE_STATE_COPY_DEST;
     Transition(r.res.Get(), st, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
@@ -3426,11 +3542,19 @@ std::string VertexHlsl(const State& s, const Assembled& a, const DrawShaders& sh
 }
 
 // sets sh.vh and sh.vs_code, compiling the shader on a cache miss
-void D3D12Backend::EnsureVertexShader(const State& s, const Assembled& a, DrawShaders& sh) {
+void D3D12Backend::EnsureVertexShader(const State& s, const Assembled& a, DrawShaders& sh, bool may_wait) {
     auto vit = shader_src_.find(sh.vkey);
     if (vit != shader_src_.end()) {
         sh.vs_code = blobs_[vit->second].Get();
         sh.vh = vit->second;
+        return;
+    }
+    if (may_wait && dxc_ && !async_failed_.count(sh.vkey)) {
+        sh.vs_code = CompileLater(sh.vkey, {}, [&] {
+            std::string src = ReversedDepthHlsl(VertexHlsl(s, a, sh));
+            return sh.quad ? QuadHlsl(std::move(src)) : src;
+        }, "vs_5_0", sh.vh);
+        if (sh.vs_code) shader_src_[sh.vkey] = sh.vh;
         return;
     }
     std::string src = ReversedDepthHlsl(VertexHlsl(s, a, sh));
@@ -3455,12 +3579,18 @@ bool D3D12Backend::BindStageTexturesAndTargets(const State& s, DrawTextures& sta
 constexpr uint64_t kPixelKeySalt = 0x9E3779B97F4A7C15ull;
 
 // sets sh.ph and sh.ps_code, compiling the shader on a cache miss
-void D3D12Backend::EnsurePixelShader(const PixelKey& pk, DrawShaders& sh) {
+void D3D12Backend::EnsurePixelShader(const PixelKey& pk, DrawShaders& sh, bool may_wait) {
     // pixel shaders share the map with vertex shaders, the salt keeps their keys apart
     auto pit = shader_src_.find(sh.pkey ^ kPixelKeySalt);
     if (pit != shader_src_.end()) {
         sh.ps_code = blobs_[pit->second].Get();
         sh.ph = pit->second;
+        return;
+    }
+    const uint64_t key = sh.pkey ^ kPixelKeySalt;
+    if (may_wait && dxc_ && !async_failed_.count(key)) {
+        sh.ps_code = CompileLater(key, {}, [&] { return PixelHlsl(pk); }, "ps_5_0", sh.ph);
+        if (sh.ps_code) shader_src_[key] = sh.ph;
         return;
     }
     sh.ps_code = Compile(PixelHlsl(pk), "main", "ps_5_0", sh.ph);
@@ -4252,7 +4382,8 @@ void HudFit(const Assembled& a, GuestExtent size, const DrawTextures& stages, bo
     // the HUD scale, about the element's anchor (ax, ay)
     float sc = 1, ax = cx, ay = cy;
     const float user = float(app::Get().hud_scale) / 100.0f;
-    if (std::fabs(user - 1.0f) > 1e-3f && !before_3d && !movie && !across && a.y_max - a.y_min < 0.9f * h &&
+    if (std::fabs(user - 1.0f) > 1e-3f && g_hud_scaling.load(std::memory_order_relaxed) && !before_3d && !movie &&
+        !across && a.y_max - a.y_min < 0.9f * h &&
         a.x_max > a.x_min) {
         sc = user;
         // what is on screen of it: a picture running past the edge (the radar's disc, a padded text line) counts
@@ -4588,7 +4719,7 @@ CloudConstants D3D12Backend::SkyClouds() const {
     const app::Settings& st = app::Get();
     if (st.terrain_mist && sky_ && sky_->MistReady()) {
         float k = float(st.terrain_mist_strength) / 100.0f;
-        c.mist[3] = std::clamp((0.10f + 0.45f * w.overcast + 0.30f * w.coverage + 0.20f * w.night) * k, 0.0f, 1.5f);
+        c.mist[3] = std::clamp((0.07f + 0.35f * w.overcast + 0.25f * w.coverage + 0.20f * w.night) * k, 0.0f, 1.5f);
         c.mist[4] = mist_hmax_;
         c.mist[5] = 25.0f + 45.0f * w.overcast + 15.0f * w.night;
         c.mist[7] = std::clamp((0.30f * w.night + 0.25f * w.overcast) * k, 0.0f, 1.0f);
@@ -5568,11 +5699,23 @@ void D3D12Backend::FxCollect(const State& s, const Assembled& a, const DrawShade
         bright = std::max(bright, l.col[c]);
     }
     if (bright < 0.004f || !(size < 1e5f)) return;
+    // not a flame: a warm haze, a lamp's beam or a backdrop across a room (the Pandora's hangar has one about 97
+    // units across, which as a light reaching 485 washed the whole hangar out flat tan, its textures lost). The
+    // game's fire is many small sprites (5 to 10 units), a burning zeppelin's too; a flash or explosion (additive)
+    // can be larger
+    if (size > (k.dst != 1 ? 40.0f : 400.0f)) {
+        static uint32_t told = 0;
+        if (told++ < 8)
+            LOGR("effect lights: a %s effect %.0f units across at %.0f %.0f %.0f left unlit (too large for a flame)",
+                 k.dst != 1 ? "blended" : "additive", size, l.pos[0], l.pos[1], l.pos[2]);
+        return;
+    }
     // reach: a few times the effect's size, within sense for a muzzle flash and for a burning zeppelin
     l.reach = std::clamp(size * 5.0f, 12.0f, 900.0f);
     float gain = std::clamp(std::sqrt(size / 10.0f), 0.4f, 3.0f) * 3.0f;
     for (int c = 0; c < 3; c++) l.col[c] *= gain;
     l.power = bright * gain * l.reach;
+    l.brief = k.dst == 1 && size > 60.0f;
     if (FxAdd(l) && !fx_frame_.have) {
         fx_frame_.have = true;
         fx_frame_.rt = s.rt;
@@ -5593,6 +5736,7 @@ bool D3D12Backend::FxAdd(const FxLight& l) {
         }
         o.reach = std::max(o.reach, l.reach);
         o.power += l.power;
+        o.brief = o.brief || l.brief;
         return true;
     }
     if (fx_lights_.size() >= 512) return false;
@@ -5645,6 +5789,7 @@ void D3D12Backend::FxSmooth() {
             continue;
         }
         best->met = true;
+        best->l.brief = n.brief;
         for (int c = 0; c < 3; c++) {
             best->l.pos[c] += (n.pos[c] - best->l.pos[c]) * k;
             best->l.col[c] += (n.col[c] - best->l.col[c]) * k;
@@ -5652,11 +5797,18 @@ void D3D12Backend::FxSmooth() {
         best->l.reach += (n.reach - best->l.reach) * k;
         best->l.power += (n.power - best->l.power) * k;
     }
-    for (FxShown& o : fx_shown_) o.fade = o.met ? std::min(1.0f, o.fade + in) : o.fade - out;
-    std::erase_if(fx_shown_, [](const FxShown& o) { return o.fade <= 0; });
+    // a large additive effect still there after 2.5 s is no explosion: it stays tracked (so it is not taken as new)
+    // but unlit
+    for (FxShown& o : fx_shown_) {
+        o.age = o.met ? o.age + dt : 0.0f;
+        bool lit = o.met && !(o.l.brief && o.age > 2.5f);
+        o.fade = lit ? std::min(1.0f, o.fade + in) : o.met ? std::max(0.0f, o.fade - out) : o.fade - out;
+    }
+    std::erase_if(fx_shown_, [](const FxShown& o) { return o.fade <= 0 && !o.met; });
     // what is drawn: the shown lights, faded, the strongest first
     fx_lights_.clear();
     for (const FxShown& o : fx_shown_) {
+        if (o.fade <= 0) continue;
         FxLight l = o.l;
         float f = o.fade * o.fade * (3 - 2 * o.fade);
         for (float& c : l.col) c *= f;
@@ -5738,8 +5890,8 @@ void D3D12Backend::FxApply() {
     static uint32_t logged = 0;
     if (presents_ % 600 == 0 || logged < 3) {
         logged++;
-        LOGR("effect lights: %zu shown (%u alpha blended fire, %u light glows) as %u lights, the brightest %.0f units "
-             "across at %.0f %.0f %.0f, %s, %.2f ms",
+        LOGR("effect lights: %zu shown (%u alpha blended fire, %u light glows) as %u lights, the brightest reaching %.0f "
+             "units at %.0f %.0f %.0f, %s, %.2f ms",
              fx_lights_.size(), fx_fires_, fx_glow_count_, count, fx_lights_[0].reach, fx_lights_[0].pos[0], fx_lights_[0].pos[1],
              fx_lights_[0].pos[2], fx_occluded_ ? "occluded by the ray traced scene" : "not occluded (no ray traced scene)",
              fx_timer_.Measured() ? fx_timer_.Ms() : 0.0f);
@@ -6761,7 +6913,12 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     }
     sh.vkey = VertexKey(s, a, sh);
     uint32_t compiler_gen = compiler_gen_;
-    EnsureVertexShader(s, a, sh);
+    // an effect over the frame (blended, depth tested, no depth written: smoke, fire, sparks, spray, glows) may wait
+    // for its shaders and pipeline: left out for the few frames they take on a worker, never holding the game
+    const bool may_wait = !a.pretransformed && s.rs[kRsZEnable] && SimpleState(s, kMBlendEnable) &&
+                          !SimpleState(s, kMZWriteEnable) && bound_rt_ && bound_rt_->gw == guest_w_ &&
+                          bound_rt_->gh == guest_h_ && app::Get().async_shaders;
+    EnsureVertexShader(s, a, sh, may_wait);
 
     // stage textures, then the pixel shader made for them
     DrawTextures stages;
@@ -6855,7 +7012,7 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
             pk.relief = 1;
     }
     sh.pkey = Hash(&pk, sizeof(pk));
-    EnsurePixelShader(pk, sh);
+    EnsurePixelShader(pk, sh, may_wait);
     if (compiler_gen != compiler_gen_) EnsureVertexShader(s, a, sh);  // the pixel shader moved to FXC: both from it
     if (!sh.vs_code || !sh.ps_code) return;
 
@@ -6873,7 +7030,7 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     k.sprite = sh.sprite;
     k.env = pk.env && k.has_rt ? 1 : 0;
     if (k.has_ds && k.zwrite) depth_writes_++;  // the soft particles' depth copy is behind by one more
-    ID3D12PipelineState* pso = EnsurePipeline(k, sh.vs_code, sh.ps_code);
+    ID3D12PipelineState* pso = EnsurePipeline(k, sh.vs_code, sh.ps_code, may_wait);
     if (!pso) return;
     if (census_) CensusDraw(s, a, sh, count);
     if (RtScene() && !rts_frame_.applied) RtCollect(s, a, sh, k, pk, stages);
@@ -8139,8 +8296,10 @@ void D3D12Backend::Present(const Surface& front) {
              rts_->skip_pos_, rts_->skip_mask_, rts_->repeats_, rts_->kept_, rts_->kept_tris_);
     if (presents_ % 600 == 0 && shaders_compiled_ + shaders_from_disk_ != shaders_logged_) {
         shaders_logged_ = shaders_compiled_ + shaders_from_disk_;
-        LOGR("shaders: %llu compiled this run, %llu loaded from the disk cache (shadercache)",
-             static_cast<unsigned long long>(shaders_compiled_), static_cast<unsigned long long>(shaders_from_disk_));
+        LOGR("shaders: %llu compiled this run (%llu of them on workers for effects, and %llu effect pipelines), %llu "
+             "loaded from the disk cache (shadercache)",
+             static_cast<unsigned long long>(shaders_compiled_), static_cast<unsigned long long>(async_shaders_),
+             static_cast<unsigned long long>(async_psos_), static_cast<unsigned long long>(shaders_from_disk_));
     }
     if (presents_ % 600 == 0 && ((rts_on_ && rt_timer_.Measured()) || (sky_on_ && sky_ && sky_->Timer().Measured()) ||
                                  (water_on_ && water_ && water_->Timer().Measured())))
@@ -8235,6 +8394,25 @@ void D3D12Backend::Present(const Surface& front) {
     if (diag::Census() && presents_ % 600 == 0) census_ = std::make_unique<Census>();
     ApplySettings();
     PreloadPack();
+    // a long frame: what the render thread did in it, so a stutter can be told apart (shaders, pipelines, the pack's
+    // uploads, or none of these: the game's own loading)
+    {
+        auto now = std::chrono::steady_clock::now();
+        if (frame_start_.time_since_epoch().count()) {
+            double ms = std::chrono::duration<double, std::milli>(now - frame_start_).count();
+            if (frame_avg_ms_ > 0 && ms > std::max(40.0, frame_avg_ms_ * 3) && long_frames_logged_ < 200) {
+                long_frames_logged_++;
+                LOGR("long frame: %.0f ms (usually %.1f): %u shaders compiled, %u pipelines made, %.0f MB of the "
+                     "texture pack uploaded, %zu shaders and %zu pipelines on workers",
+                     ms, frame_avg_ms_, frame_compiles_, frame_psos_, double(frame_pack_bytes_) / (1 << 20),
+                     pending_shaders_.size(), pending_psos_.size());
+            }
+            if (ms < 250) frame_avg_ms_ = frame_avg_ms_ > 0 ? frame_avg_ms_ * 0.98 + ms * 0.02 : ms;
+        }
+        frame_start_ = now;
+        frame_compiles_ = frame_psos_ = 0;
+        frame_pack_bytes_ = 0;
+    }
     // Reflex: the CPU waits here so the GPU's queue stays short, then the next frame's simulation starts
     if (fg_) fg_->Sleep(uint32_t(presents_));
 }

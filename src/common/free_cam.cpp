@@ -492,11 +492,15 @@ void FreeCam_Frame(X86Context& ctx, uint8_t* base) {
         g_look_held = false;
     }
 
-    const bool need_mission = !g_show_hud || g_wanted.load();
+    // the HUD size (hud_scale) is for the flight's HUD only: the menus (the game's own over a mission too, and the
+    // front end over its 3D backdrop) keep their size, since their pieces were sized apart (Register Pilot's cursor
+    // left its keys: the keyboard, one wide picture, grew about the middle and the cursor about its own centre)
+    const bool need_mission = !g_show_hud || g_wanted.load() || app::Get().hud_scale != 100;
     const bool mission = need_mission && InMission(ctx, base, game);
     const uint32_t others = R32(base, game + kGamePauseCount) - (g_paused ? 1u : 0u);
     const bool flight = mission && others == 0;
     gpu::g_hide_hud.store(!g_show_hud && flight, std::memory_order_relaxed);
+    gpu::g_hud_scaling.store(flight, std::memory_order_relaxed);
     if (g_wanted.load()) UpdateDiagnostic(base, game, mission);
 
     // the log: each change of the menu, and once a second while the camera is wanted

@@ -1,8 +1,47 @@
 Red Skies changelog
 ==================
 
-Next release (changes since 1.18.1)
------------------------------------
+1.20.0 (changes since 1.19.0)
+-----------------------------
+
+Achievements
+- New: 24 achievements (680 points) for RecompLauncher, none of them for simply starting a level: finish each
+  region and the campaign (also on the two harder difficulties), find every hidden upgrade in a region and in all
+  four, find and upgrade every plane, finish side jobs (5, 15 and all 19), shoot down aces (25, 100 and all 200),
+  beat both Sea Haven race records, hold 25,000 money, and earn every other one.
+- They unlock as you play when RecompLauncher starts the game. Progress already in your save unlocks quietly at
+  start-up as "earned earlier", without a popup. Turning a cheat on marks the session as casual.
+- New: an in-game popup in the menu's own look (a crimson panel with brass trim, a points medallion and the title)
+  slides in at the bottom right corner when one unlocks.
+
+Graphics
+- Fog: light near you and heavy far away, so the distance fades fully into the sky and hides the horizon's edge.
+- Terrain mist reworked: thinner and softer, lit by the sun and sky instead of glowing, and only up to about 3500
+  units away, so it no longer covers the land in a flat bright band.
+- Fixed: surfaces in the Pandora's hangar (walkways, rails, Nathan's jacket) lost their textures to flat tan. A
+  lamp's glow there was taken for an explosion and lit the hangar so brightly the colours clipped. Lights from
+  effects now never wash a surface out flat, and a large glow that stays in one place for more than a few seconds
+  is no longer treated as one.
+
+Smoother play
+- Fewer stutters when new effects, planes or places first appear: shaders and pipelines the game has not used yet
+  are made on worker threads, and the effect is drawn from the next frame instead of the game waiting for it
+  (async_shaders in settings.toml, on by default).
+- The texture pack loads onto the GPU at most 48 MB a frame, so a new area's large images come in over a few
+  frames, with the game's own textures shown for that moment, instead of one long frame.
+- The log notes any long frame with what it was doing (shaders, pipelines, texture pack uploads), for reports.
+
+Fixed
+- The keyboard cursor on Register Pilot (and other menu screens) was in the wrong place when the HUD size was not
+  100%. HUD size now applies only while flying.
+
+Project
+- README.md, readme.txt and the release README.txt link Zeneric's optional texture pack (844 MB, Google Drive)
+  and say how to install it.
+- The release includes the licenses of Recomp Achievements, rcheevos and cJSON.
+
+1.19.0 (changes since 1.18.1)
+-----------------------------
 
 Water and coasts
 - New: breaking waves along the coasts. A map of each coast is made from the level itself (how far every point is
