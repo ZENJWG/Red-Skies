@@ -5,6 +5,9 @@ Red Skies is an unofficial native Windows port of Crimson Skies: High Road to Re
 recompilation with Xbox XBE Recomp. No emulator. This download contains none of the game's data or code: you need
 your own copy of the game, and the game's code is translated on your own PC from your own copy.
 
+Support
+  If you enjoy Red Skies, you can support Zeneric's work on it on Patreon: https://www.patreon.com/cw/zeneric09
+
 What you need
   - Your own Crimson Skies: High Road to Revenge disc for the original Xbox (the USA retail release), dumped to a
     disc image (.iso, a whole dump or an xiso) or extracted to its files. Other releases and betas won't work: the
