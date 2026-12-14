@@ -70,6 +70,12 @@ foreach ($item in "xbe_recomp.exe", "clang.exe", "lld-link.exe", "LLVM-LICENSE.t
     Copy-Item (Join-Path $compiler $item) (Join-Path $stage "compiler") -Recurse
 }
 Copy-Item (Join-Path $root "release\README.txt") $stage
+# the subtitles, read from subtitles\ beside CrimsonSkies.exe (the .txt files; the .json are the editable source)
+$subs = Join-Path $root "subtitles"
+if (Test-Path $subs) {
+    New-Item -ItemType Directory -Force (Join-Path $stage "subtitles") | Out-Null
+    Copy-Item (Join-Path $subs "*.txt") (Join-Path $stage "subtitles")
+}
 # RecompLauncher's setup and settings: read from the release, next to CrimsonSkies.exe
 Copy-Item (Join-Path $root "recomplauncher.json") $stage
 Set-Content -Path (Join-Path $stage "assets\PUT YOUR GAME HERE.txt") -Encoding ascii -Value @(

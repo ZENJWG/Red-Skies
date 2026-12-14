@@ -44,3 +44,8 @@ add_xbe_image(CrimsonSkies default.xbe game.toml ${GAME_PARTITIONS} game)
 target_sources(CrimsonSkies PRIVATE ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp)
 target_link_libraries(CrimsonSkies PRIVATE d3d11 comdlg32 winhttp bcrypt)
 target_compile_definitions(CrimsonSkies PRIVATE CS_VERSION="${PROJECT_VERSION}")
+# the subtitles (subtitles/subtitles_<language>.txt, read by sdk/runtime/gpu/subtitles.cpp), beside the exe
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/subtitles)
+    add_custom_command(TARGET CrimsonSkies POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/subtitles" "$<TARGET_FILE_DIR:CrimsonSkies>/subtitles")
+endif()
