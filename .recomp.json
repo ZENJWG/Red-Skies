@@ -1,6 +1,7 @@
 {
   "$schema": "https://recomp.fyi/schema/v1.json",
   "game": "Crimson Skies: High Road to Revenge",
+  "project": "Red Skies",
   "wikidata": "Q629055",
   "system": "Xbox",
   "type": "recomp",
@@ -23,6 +24,12 @@
     {
       "name": "Zeneric",
       "link": "https://github.com/ZENJWG"
+    }
+  ],
+  "links": [
+    {
+      "label": "Original recomp by nacholuver1",
+      "url": "https://github.com/nacholuver1/Crimson-Skies-High-Road-To-Revenge-Repo"
     }
   ]
 }
