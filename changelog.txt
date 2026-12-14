@@ -1,0 +1,49 @@
+Red Skies changelog
+==================
+
+Next release (changes since 1.18.1)
+-----------------------------------
+
+Water and coasts
+- New: breaking waves along the coasts. A map of each coast is made from the level itself (how far every point is
+  from land, and the seabed), and the waves swell up, curl over and roll in to the beach as foam, the way Horizon
+  Forbidden West's coasts work (its technique only, nothing of its assets).
+- Each wave is different: its own height, strength and foam, changing along its length. Strong waves leave thick
+  foam with a long trail, weak ones thin, patchy, see-through foam.
+- Waves are taller (about 3 to 7 units) and break 140 to 220 units from the beach.
+- The wash running up and down the beaches is in step along the coast instead of jumping about.
+- Foam lines fade in and out together between waves instead of cutting off.
+- Fixed: octagon-shaped foam rings around small rocks and posts out at sea.
+- Fixed: the far sea ended in a hard line at the horizon. It now fades into the sky's own colour there.
+- Fixed: the terrain mist and the coast map were never built (they ran after the camera had been cleared).
+
+Sky and lighting
+- The sun is no longer a flat white ball: it has a soft edge, a darker rim and a glow that fades into the sky.
+- Faster sky, fog and god rays. The light that is the same for the whole screen is now worked out once a frame
+  instead of in every pixel, the fog's colour comes from the half resolution sky, and the god rays take half the
+  samples for the same look.
+- Fixed: propeller discs were cut off at the horizon (a dark half circle against the sky). They are now drawn over
+  the fogged world, the same over sea and sky.
+- Fixed: ray traced shadows popping in and out as the camera turned. Hills and buildings off screen are kept for 30
+  seconds, whatever the frame rate.
+- Fixed: noise and sparkle in the cockpit canopy's reflections.
+
+Effects
+- The boost's speed blur follows how fast your plane really goes: faint on the first, slower planes and stronger
+  the faster the plane, as each plane's own speed sets it.
+
+Launcher and in-game menu
+- New: Add to Steam (launcher, Game tab). Adds Red Skies to your Steam library as a non-Steam game, with its icon,
+  so you can start it from Steam (and the Steam Deck's game mode). Close Steam first; the row says when it is done.
+- New: a Minimize button in the in-game menu's top right corner, on every tab. The old Minimize row on the Game tab
+  is gone.
+- New: the mouse wheel changes the free camera's speed (1 to 2000 m/s), shown on screen and in the help line.
+- Fixed: the free camera did not move (it could pick an unused view at the world's origin).
+- New: Advanced graphics, Ray tracing: a Status row with the GPU's DXR level, the ray traced effects running and
+  their GPU time each frame.
+- RedSkies.exe has the Red Skies badge as its icon.
+
+Project
+- README.md, readme.txt and the release README.txt list the new features and a Patreon link to support Zeneric.
+- The RecompLauncher badge in README.md links to the game's own page (recomplauncher.com/game/red-skies).
+- This changelog, also in the release download.
