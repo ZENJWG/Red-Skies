@@ -1021,6 +1021,7 @@ private:
     void ResetFrame();
     void CountFps();
     void PublishStats();
+    void PublishRtStatus();  // the menu's ray tracing status (app::SetRtStatus)
     void PreloadPack();          // preload_textures: decoded pack images onto the GPU, a few each frame
     uint64_t stats_pack_bytes_ = 0, stats_game_bytes_ = 0;
     uint32_t stats_pack_count_ = 0, stats_game_count_ = 0;
@@ -1650,6 +1651,7 @@ bool D3D12Backend::Init(uint32_t width, uint32_t height) {
     LOGR("d3d12: ray traced ambient occlusion %s, global illumination %s",
          rtgi_ ? (app::Get().rt_ao ? "on" : "off") : "unavailable", rtgi_ ? (app::Get().rt_gi ? "on" : "off") : "unavailable");
     LOGR("d3d12: ray traced shadows %s", rts_on_ ? "on" : rts_ ? "off (F4 turns them on)" : "unavailable");
+    PublishRtStatus();
     if (dxc::Available()) {
         sky_ = std::make_unique<ModernSky>();
         if (!sky_->Init(dev_.Get(), queue_.Get(), caps_, [this](ComPtr<ID3D12Resource> r) { Release(std::move(r)); })) sky_.reset();
@@ -7752,6 +7754,44 @@ void D3D12Backend::PreloadPack() {
     }
 }
 
+void D3D12Backend::PublishRtStatus() {
+    const int tier = caps_.raytracing >= D3D12_RAYTRACING_TIER_1_0 ? int(caps_.raytracing) - 10 : -1;
+    char dxr[32];
+    std::snprintf(dxr, sizeof dxr, tier < 0 ? "no DXR" : "DXR 1.%d", tier);
+    char b[256];
+    if (!rts_) {
+        if (!caps_.RayQuery())
+            std::snprintf(b, sizeof b, "Unavailable: %s, shader model %d.%d (needs DXR 1.1 and 6.5)", dxr,
+                          caps_.shader_model >> 4, caps_.shader_model & 0xF);
+        else
+            std::snprintf(b, sizeof b, "Unavailable: %s", dxc::Available() ? "start failed (see the log)"
+                                                                            : "no shader compiler (dxcompiler.dll)");
+        app::SetRtStatus(b);
+        return;
+    }
+    const app::Settings& set = app::Get();
+    std::string on;
+    auto add = [&](bool v, const char* n) {
+        if (v) on += (on.empty() ? "" : ", ") + std::string(n);
+    };
+    add(rts_on_, "shadows");
+    add(rtgi_ && set.rt_ao, "AO");
+    add(rtgi_ && set.rt_gi, "GI");
+    add(EnvReflections() || Reflections(), "reflections");
+    float ms = 0;
+    bool timed = false;
+    if (rts_on_ && rt_timer_.Measured()) ms += rt_timer_.Ms(), timed = true;
+    if (RtGiOn() && rtgi_->Timer().Measured()) ms += rtgi_->Timer().Ms(), timed = true;
+    if (Reflections() && water_->ReflectTimer().Measured()) ms += water_->ReflectTimer().Ms(), timed = true;
+    if (on.empty())
+        std::snprintf(b, sizeof b, "Ready, %s: every effect off", dxr);
+    else if (timed)
+        std::snprintf(b, sizeof b, "On, %s: %s - %.1f ms", dxr, on.c_str(), ms);
+    else
+        std::snprintf(b, sizeof b, "On, %s: %s", dxr, on.c_str());
+    app::SetRtStatus(b);
+}
+
 void D3D12Backend::PublishStats() {
     uint64_t draws = g_perf.draws;
     uint32_t frame_draws = uint32_t(draws >= stats_draws_ ? draws - stats_draws_ : draws);  // LogPerf may zero it
@@ -7943,6 +7983,7 @@ void D3D12Backend::Present(const Surface& front) {
     ResetFrame();
     CountFps();
     PublishStats();
+    if (presents_ % 120 == 0) PublishRtStatus();
     if (diag::Perf()) LogPerf();
     if (census_) LogCensus();
     if (rts_ && rts_frame_.have && presents_ % 600 == 0)

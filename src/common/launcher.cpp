@@ -965,7 +965,15 @@ std::vector<PageOpt> ModernOptions() {
     o.push_back(Pick(nullptr, "Frame generator", "Auto: DLSS on NVIDIA RTX 40 and later, XeSS on Intel, otherwise FSR.", s.frame_generator,
                      {{"auto", "Auto"}, {"dlss", "NVIDIA DLSS-G"}, {"fsr", "AMD FSR"}, {"xess", "Intel XeSS-FG"}}));
     o.back().restart = true;
-    o.push_back(Toggle("RAY TRACING", "Sun shadows", "Ray traced sun shadows from the world, trees included, and from the clouds. F4 in game.", s.rt_shadows));
+    o.push_back({"RAY TRACING", "Status",
+                 "Hardware ray tracing on this GPU (RTX and other DXR cards): its DXR level, the effects running and "
+                 "their GPU time a frame, measured in game.",
+                 [] {
+                     std::string r = app::RtStatus();
+                     return r.empty() ? std::string("Shown in game") : r;
+                 },
+                 [](int) {}, false, true});  // drawn as plain text, no arrows; acting does nothing
+    o.push_back(Toggle(nullptr, "Sun shadows", "Ray traced sun shadows from the world, trees included, and from the clouds. F4 in game.", s.rt_shadows));
     o.push_back(Steps(nullptr, "Sun shadow strength", "How dark a ray traced shadow is.", s.rt_shadow_strength, Range(0, 100, 5), "%u%%"));
     o.push_back(Toggle(nullptr, "Soft sun shadows", "Shadows soften with distance as the sun's disc makes them in real life: sharp where an object touches the ground, blurrier the higher it is. Off: one sharp edge everywhere.", s.rt_soft_shadows));
     o.push_back(Steps(nullptr, "Sun size for shadows", "100% is the real sun (0.53 degrees across). Larger gives softer shadows, like hazy light.", s.rt_shadow_sun_size, Range(25, 400, 25), "%u%%"));

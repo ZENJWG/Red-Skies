@@ -14,6 +14,7 @@
 #include <chrono>
 #include <csignal>
 #include <cwchar>
+#include <mutex>
 #include <thread>
 
 #include <imgui.h>
@@ -231,6 +232,19 @@ std::atomic<uint32_t> g_generated{0};
 }  // namespace
 
 void SetGeneratedFrames(uint32_t n) { g_generated.store(n, std::memory_order_relaxed); }
+
+namespace {
+std::mutex g_rt_status_lock;
+std::string g_rt_status;
+}  // namespace
+void SetRtStatus(const std::string& s) {
+    std::lock_guard<std::mutex> l(g_rt_status_lock);
+    g_rt_status = s;
+}
+std::string RtStatus() {
+    std::lock_guard<std::mutex> l(g_rt_status_lock);
+    return g_rt_status;
+}
 
 uint32_t DisplayRefresh() { return RefreshRate(); }
 

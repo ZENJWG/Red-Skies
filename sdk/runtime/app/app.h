@@ -227,5 +227,9 @@ void SetGeneratedFrames(uint32_t n);
 // fps cap, or with frame generation 95% of the refresh over the frames shown for each rendered one
 uint32_t DisplayRefresh();
 uint32_t PacedFps();
+// hardware ray tracing as the renderer runs it, for the menu: "On, DXR 1.2: shadows, ... - 2.1 ms" or why it is
+// unavailable; empty before the renderer starts
+void SetRtStatus(const std::string& s);
+std::string RtStatus();
 
 }  // namespace app
