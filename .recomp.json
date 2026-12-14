@@ -13,6 +13,7 @@
   "toolchain": "XboxXBERecomp",
   "original": {
     "region": "USA",
+    "serial": "MS-033",
     "sha1": "bc4a99ad535a1346aad49de0cb67ecdc8b398ef0"
   },
   "launchers": [
