@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <cmath>
 #include <functional>
+#include <vector>
 #include <unordered_map>
 
 #include "gpu/gpu_timer.h"
@@ -44,7 +45,7 @@ public:
     void SetWind(float mps) { wind_ = mps > 0 ? std::round(mps * 2.0f) / 2.0f : 0.0f; }
 
     // descriptors in the shader visible heap: kViews of them a frame
-    static constexpr uint32_t kViews = 24;
+    static constexpr uint32_t kViews = 25;
     struct Views {
         D3D12_CPU_DESCRIPTOR_HANDLE cpu;
         D3D12_GPU_DESCRIPTOR_HANDLE gpu;
@@ -72,6 +73,10 @@ public:
               DXGI_FORMAT fmt, D3D12_CPU_DESCRIPTOR_HANDLE dsv, uint32_t w, uint32_t h, ID3D12Resource* env,
               const Params& p);
     const GpuTimer& Timer() const { return timer_; }
+    // the shore map (terrain_mist.h's ShoreField: kShoreN x kShoreN x 2 floats, ground height and distance to land,
+    // its corner and cell size), uploaded at the next Draw. Until one is given the surf reads the depth buffer alone
+    static constexpr uint32_t kShoreN = 1024;
+    void SetShore(std::vector<float> rg, float x0, float z0, float cell);
 
     // ray traced reflections (DXR 1.1), after the world: Reflects() whether the GPU can. CopyColor first, with the
     // colour target in COPY_SOURCE; then Reflect over rtv (that target, back in RENDER_TARGET), with depth in
@@ -116,6 +121,13 @@ private:
     Tex disp_[2];       // RGBA16F x kCascades: displacement xyz, foam; this frame's and last frame's by frame & 1
     Tex deriv_;         // RGBA16F x kCascades: height slopes x z, Jacobian, 0
     Tex depth_copy_;    // the game's depth before the sea, for the shore
+    Tex shore_;         // RG32F kShoreN x kShoreN: the shore map
+    Microsoft::WRL::ComPtr<ID3D12Resource> shore_up_;  // its upload buffer
+    std::vector<float> shore_new_;
+    bool shore_dirty_ = false, shore_have_ = false;
+    float shore_x0_ = 0, shore_z0_ = 0, shore_cell_ = 5;
+    float shore_next_[3] = {};  // the map waiting to be uploaded: corner, cell
+    void UploadShore(ID3D12GraphicsCommandList* cl);
     bool have_depth_copy_ = false;
     float wind_ = 0;
     Tex info_;          // RGBA32F, the target's size: normal x z, reflection weight, depth where the water drew

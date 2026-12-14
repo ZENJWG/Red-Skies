@@ -632,16 +632,26 @@ float4 pscomposite(O i) : SV_Target {
     float3 col = c.rgb;
     float3 rd = RayDir(i.p.xy);
     float mu = dot(rd, sun.xyz);
-    if (mu > sun_col.w && rd.y > 0) {
+    // the sun: a disk with a soft, antialiased edge and darkened limb, inside a glow (the aureole the air's haze and
+    // the eye scatter around it) that fades into the sky: a bare hard disk read as a white ball pasted on the sky
+    float ang = length(rd - sun.xyz);       // the angle from the sun's centre (the chord: equal this close)
+    float rs = sqrt(2.0 * (1.0 - sun_col.w));  // the disk's radius, the same way
+    if (ang < 0.9 && rd.y > 0) {
         float3 tr;
         Atmosphere(Altitude(eye.xyz), rd, sun.xyz, tr);
-        float r = saturate((1 - mu) / (1 - sun_col.w));
+        float px = length(RayDir(i.p.xy + float2(1, 0)) - rd);
+        float edge = 1.0 - smoothstep(rs - px, rs + px * 1.5, ang);
+        float r = saturate(ang / rs);
+        float limb = 1.0 - 0.55 * (1.0 - sqrt(1.0 - r * r));
+        float out_of = max(ang - rs, 0.0);
+        float glow = 1.2 * exp(-out_of / (rs * 0.5)) + 0.05 * exp(-ang / 0.04) + 0.008 * exp(-ang / 0.2);
         // behind the level's painted sky: its painted clouds dim it as they cross it (the dome's alpha), never
         // below a quarter, so the sun stays in sight through them; clear through its clear sky
         float through = 1.0;
         if (cloud6.x > 0 && cloud6.z > 0)
             through = lerp(1.0, max(dome_tex.SampleLevel(clamp_linear, DomeUV(rd), 1.0).a, 0.25), saturate(cloud6.x));
-        col += sun_col.rgb * sun.w * tr * 12.0 * (1.0 - 0.6 * r * r) * c.a * through;  // limb darkened, behind the clouds
+        col += sun_col.rgb * sun.w * tr * (10.0 * limb * edge + glow * (1.0 - edge)) * c.a * through *
+               saturate(rd.y * 60.0);  // behind the clouds, and soft at the horizon
     }
     // the stars, from about 8 degrees of sun down to dark, behind the clouds and through the air
     float night = max(smoothstep(0.14, -0.1, sun.y), cloud5.w);  // a low sun, or a level painted dark
@@ -1235,7 +1245,7 @@ void ModernSky::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, D3D12_CPU_DE
     }
     c.eye[3] = 1.1f;                          // exposure
     c.sun[3] = 22.0f * (1.0f - 0.85f * cloud.level_horizon[3]);  // sun intensity, dimmed in a level painted dark
-    c.sun_col[3] = std::cos(0.0093f * 1.6f);  // the sun disk, a little larger than the real one
+    c.sun_col[3] = std::cos(0.0093f * 1.25f);  // the sun disk, a little larger than the real one
     c.fog[3] = 0.08f;                         // how far above the horizon the fog colour reaches
     // last frame's View x Projection, when last frame drew the sky at this size
     bool prev_ok = have_prev_ && frame == last_frame_ + 1;

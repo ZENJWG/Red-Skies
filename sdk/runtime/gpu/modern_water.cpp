@@ -164,6 +164,7 @@ cbuffer W : register(b0) {
     float4 deep;     // deep colour, foam amount
     float4 sss;      // subsurface colour, 1 / the peak mask's height
     float4 size;     // w h 1/w 1/h
+    float4 shore;    // the shore map: corner x z, 1 / its width, 1 when there is one
     float4 wakec;    // count
     float4 wake[48]; // per wake: x0 z0 x1 z1, age0 age1 strength width
 };
@@ -171,6 +172,7 @@ Texture2DArray<float4> disp : register(t0);
 Texture2DArray<float4> deriv : register(t1);
 Texture2D<float> scene_depth : register(t2);
 Texture2D<float4> env : register(t3);
+Texture2D<float2> shore_map : register(t4);  // ground height, distance to land
 SamplerState wrap : register(s0);
 SamplerState clamp_linear : register(s1);
 static const float PI = 3.14159265;
@@ -189,27 +191,6 @@ float Fade(uint c, float d) {
          : c == 1 ? 1.0 - smoothstep(3000.0, 7000.0, d)
                   : 1.0 - smoothstep(600.0, 1800.0, d);
 }
-VO vs(uint id : SV_VertexID) {
-    uint gx = id % (G + 1), gz = id / (G + 1);
-    float2 a = float2(gx, gz) / G * 2.0 - 1.0;
-    float2 xz = grid.xy + float2(Grow(a.x), Grow(a.y));
-    float d = length(xz - eye.xz);
-    float3 o = 0;
-    [unroll] for (uint c = 0; c < 3; c++) o += disp.SampleLevel(wrap, float3(xz * patch[c], c), 0).xyz * Fade(c, d);
-    VO v;
-    v.w = float3(xz.x + o.x, eye.w + o.y, xz.y + o.z);
-    v.flat = xz;
-    v.peak = max(o.y, 0.0) + 0.5 * length(o.xz);  // Rare: the wave peak mask from the choppiness offsets
-    float4 clip = mul(vp, float4(v.w, 1));
-    clip.z = clip.w - clip.z;  // the game's depth is reversed
-    v.p = clip;
-    return v;
-}
-float GGX(float nh, float a) {
-    float a2 = a * a;
-    float d = nh * nh * (a2 - 1.0) + 1.0;
-    return a2 / (PI * d * d);
-}
 // value noise for the surf, 0 to 1
 float ShoreHash(float2 p) { p = frac(p * float2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return frac((p.x + p.y) * p.x); }
 float ShoreNoise(float2 p) {
@@ -221,15 +202,125 @@ float ShoreNoise(float2 p) {
     float m = lerp(lerp(ShoreHash(j), ShoreHash(j + float2(1, 0)), g.x), lerp(ShoreHash(j + float2(0, 1)), ShoreHash(j + float2(1, 1)), g.x), g.y);
     return n * 0.65 + m * 0.35;
 }
+// Breaking waves, after Guerrilla's (Hugh Malan, "Rendering Water in Horizon Forbidden West", SIGGRAPH 2022): an
+// animated cross-section of a breaking wave moved along its wavefronts and laid over the ocean as a displacement. Their
+// wavefronts come from artists' curves; here they are the shore map's lines of equal distance to land, so the waves
+// bend round islands and fan out in bays, coming in toward the nearest land. Their final profile was hand made and
+// went back to flat; so is this one, as a function rather than a texture: the swell builds over the shallows, its
+// front steepens, the lip is thrown forward and curls over (the surface folds, as theirs did), falls, and the wave
+// goes on as a low bore of foam up to the swash. Along a wave: sets of higher and lower waves, stretches that only
+// spill (their gaps in breaking), and the break peeling along it as the depth varies
+float Sq(float x) { return x * x; }
+// the grid's cell size around xz (the slope of Grow there)
+float CellAt(float2 xz) {
+    float2 r = abs(xz - grid.xy);
+    return grid.w * (max(r.x, r.y) + grid.z / (exp(grid.w) - 1.0)) * 2.0 / float(G);
+}
+static const float kWaveLen = 75.0, kWavePeriod = 8.0;  // 8 s divides the clock's hour: the wrap keeps the phase
+// when a stretch of coast's waves arrive: slow along the shore, so the wavefronts come in at only a small angle
+float WaveOff(float2 xz) { return ShoreNoise(xz * 0.004 + 41.0); }
+struct Breaker {
+    float u;     // from the crest, seaward positive
+    float a;     // how far into breaking: 0 swell, 0.3-0.7 the curl, 1 a spent bore
+    float H;     // its height
+    float br;    // 1 plunging, 0 only spilling
+    float on;    // how much: none in deep water or on the sand
+    float v;     // this wave's own strength along its length: its foam thick or thin, long or short
+    float2 dir;  // toward land
+};
+bool BreakerAt(float2 xz, float t, out Breaker b) {
+    b = (Breaker)0;
+    if (shore.w <= 0) return false;
+    float2 su = (xz - shore.xy) * shore.z;
+    if (any(su < 0.004) || any(su > 0.996)) return false;
+    float2 m = shore_map.SampleLevel(clamp_linear, su, 0);
+    float depth = eye.w - m.x;
+    if (depth <= 0.0 || m.y > 1200.0) return false;
+    uint tw, th;
+    shore_map.GetDimensions(tw, th);
+    float du = 2.0 / float(tw);
+    float2 g = float2(shore_map.SampleLevel(clamp_linear, su + float2(du, 0), 0).y -
+                          shore_map.SampleLevel(clamp_linear, su - float2(du, 0), 0).y,
+                      shore_map.SampleLevel(clamp_linear, su + float2(0, du), 0).y -
+                          shore_map.SampleLevel(clamp_linear, su - float2(0, du), 0).y);
+    if (dot(g, g) < 1e-6) return false;
+    b.dir = -normalize(g);
+    float phi = t / kWavePeriod + WaveOff(xz) + m.y / kWaveLen;
+    float k = floor(phi + 0.5);  // this wave's number, the same all the way in
+    b.u = (phi - k) * kWaveLen;
+    b.H = 5.0 * (0.55 + 0.9 * ShoreNoise(xz * 0.012 + float2(k * 1.37, 0)));
+    b.br = smoothstep(0.2, 0.45, ShoreNoise(xz * 0.02 + float2(k * 2.1, 5.0)));
+    // where it breaks: by the distance from the shore, not the depth (this game's seabed drops off steeply, and by
+    // depth the waves only broke at the sand's edge), 140 to 220 units out, peeling along the wave as that varies.
+    // The curl is quick, over the first 40 units; the broken wave then rolls in as a bore of foam the rest of the way
+    float start = 140.0 + 80.0 * ShoreNoise(xz * 0.004 + float2(3.0, k * 0.7));
+    float x = start - m.y;
+    b.a = x < 40.0 ? max(x, 0.0) / 40.0 * 0.7 : 0.7 + 0.3 * saturate((x - 40.0) / max(start - 46.0, 1.0));
+    // the swell from 120 units further out, gone in the last of the shallows (the swash takes over)
+    b.on = (1.0 - smoothstep(start + 50.0, start + 120.0, m.y)) * smoothstep(0.0, 0.6, depth);
+    // each wave its own: some heavy with foam, some thin and see-through, changing along the wave too
+    b.v = saturate(ShoreNoise(xz * 0.006 + float2(k * 0.83, 17.0)) * 0.7 + ShoreNoise(xz * 0.03 + float2(k * 1.9, 4.0)) * 0.45 - 0.1);
+    return b.on > 0;
+}
+// the cross-section: (forward toward land, up) of the surface point u from the crest
+float2 Profile(float u, float a, float H, float br) {
+    float A = H * (0.35 + 0.65 * smoothstep(0.0, 0.45, a)) * (1.0 - 0.8 * smoothstep(0.55, 1.0, a));
+    float wf = H * lerp(1.8, 0.55, smoothstep(0.0, 0.5, a));  // the front steepens as it shoals
+    float y = A * exp(-Sq(u / (u < 0 ? wf : H * 2.6)));
+    float c = br * smoothstep(0.3, 0.55, a) * (1.0 - smoothstep(0.7, 0.95, a));  // the curl
+    float q = exp(-Sq((u - 0.25 * H) / (0.55 * H))) * Sq(saturate(y / max(A, 1e-3)));  // the lip, at the top
+    float fwd = c * 1.6 * H * q;
+    float drop = c * smoothstep(0.5, 0.8, a) * 0.8 * A * q;
+    float bore = smoothstep(0.65, 0.9, a) * H * 0.25 * (u < 0 ? exp(-Sq(u / (0.4 * H))) : exp(-u / (6.0 * H))) *
+                 (1.0 - smoothstep(0.3, 0.5, u / kWaveLen));
+    return float2(fwd, y - drop + bore);
+}
+// how much of the curl and of the swell the grid can draw here: a fold finer than its cells would only tear it
+float CurlLod(float2 xz, float H) { return saturate(2.0 - CellAt(xz) / (0.45 * H)); }
+float SwellLod(float2 xz, float H) { return saturate(2.0 - CellAt(xz) / H); }
+VO vs(uint id : SV_VertexID) {
+    uint gx = id % (G + 1), gz = id / (G + 1);
+    float2 a = float2(gx, gz) / G * 2.0 - 1.0;
+    float2 xz = grid.xy + float2(Grow(a.x), Grow(a.y));
+    float d = length(xz - eye.xz);
+    float3 o = 0;
+    [unroll] for (uint c = 0; c < 3; c++) o += disp.SampleLevel(wrap, float3(xz * patch[c], c), 0).xyz * Fade(c, d);
+    // the breaking waves over it, as far as the grid can draw them
+    Breaker b;
+    float lift = 0;
+    if (BreakerAt(xz, fogp.z, b)) {
+        float2 pr = Profile(b.u, b.a, b.H, b.br * CurlLod(xz, b.H)) * b.on;
+        pr.y *= SwellLod(xz, b.H);
+        o += float3(b.dir.x * pr.x, pr.y, b.dir.y * pr.x);
+        lift = pr.y;
+    }
+    VO v;
+    v.w = float3(xz.x + o.x, eye.w + o.y, xz.y + o.z);
+    v.flat = xz;
+    v.peak = max(o.y, 0.0) + 0.5 * length(o.xz) + max(lift, 0.0);  // Rare: the wave peak mask from the choppiness offsets
+    float4 clip = mul(vp, float4(v.w, 1));
+    clip.z = clip.w - clip.z;  // the game's depth is reversed
+    v.p = clip;
+    return v;
+}
+float GGX(float nh, float a) {
+    float a2 = a * a;
+    float d = nh * nh * (a2 - 1.0) + 1.0;
+    return a2 / (PI * d * d);
+}
 // the swash: the waterline moving up and down the beach, each wave's sheet of water running up past the sea's level and
 // sliding back below it, baring wet sand. Along the shore the waves arrive at different times and run up different
 // heights. x: the waterline now, a height over the sea level (below it: negative), y: the highest reach of this wave,
 // z: 1 while running up, falling to 0 as it slides back
 float3 Swash(float2 xz, float t) {
     float2 q = xz * 0.045;
-    float period = 6.5 + 3.0 * ShoreNoise(q * 0.7 + 17.0);
-    float ph = frac(t / period + ShoreNoise(q) * 1.7);
-    float top = fogp.w * (0.3 + 0.25 * ShoreNoise(q * 1.3 + float2(floor(t / period) * 3.1, 7.0)));
+    // one wave every 8 seconds everywhere, each stretch of beach offset from the next: a period of its own per place
+    // would drift its neighbours further apart every second, into a mess of waves out of step. 8 divides the clock's
+    // hour (3600 s), so the hourly wrap keeps the phase. The wave's number comes from the same count as its phase, so
+    // its height is chosen as it starts, not partway up the beach
+    float cyc = t / kWavePeriod + WaveOff(xz) + (ShoreNoise(q) - 0.5) * 0.12;  // as the breaking waves arrive
+    float ph = frac(cyc);
+    float top = fogp.w * (0.3 + 0.25 * ShoreNoise(q * 1.3 + float2(floor(cyc) * 3.1, 7.0)));
     float up = 0.3;                                     // a quick run up, a slower slide back
     float u = ph < up ? sin(ph / up * 1.5708) : 1.0 - smoothstep(up, 0.95, ph);
     // the front scalloped, not one line along the whole beach
@@ -304,6 +395,26 @@ PO ps(VO i) {
         slope += (r > 1e-3 ? off / r : 0) * ring;
     }
     float3 N = normalize(float3(-slope.x, 1.0, -slope.y));
+    // a breaking wave: its surface's normal from the cross-section, per pixel (beyond what the grid draws, the
+    // shading still shows it), the ocean's detail over it
+    Breaker brk;
+    bool have_brk = BreakerAt(i.flat, fogp.z, brk);
+    float lip_glow = 0;
+    if (have_brk) {
+        float e = 0.05 * brk.H, cl = CurlLod(i.flat, brk.H);
+        float2 p0 = Profile(brk.u - e, brk.a, brk.H, brk.br * cl) * brk.on;
+        float2 p1 = Profile(brk.u + e, brk.a, brk.H, brk.br * cl) * brk.on;
+        float2 T = float2(-2.0 * e + (p1.x - p0.x), p1.y - p0.y);  // along dir and up, as u grows
+        float2 n2 = normalize(float2(T.y, -T.x));
+        // gone where a pixel is wider than the wave's shape, or it would only sparkle
+        float foot = length(fwidth(i.flat));
+        n2 = normalize(lerp(float2(0, 1), n2, saturate(2.0 - foot / (0.3 * brk.H))));
+        float3 Nb = float3(brk.dir.x * n2.x, n2.y, brk.dir.y * n2.x);
+        N = normalize(Nb + (N - float3(0, 1, 0)) * max(n2.y, 0.3));
+        // the thin lip lets the light through
+        float curl = brk.br * smoothstep(0.3, 0.55, brk.a) * (1.0 - smoothstep(0.75, 0.95, brk.a));
+        lip_glow = curl * brk.on * exp(-Sq((brk.u - 0.2 * brk.H) / (0.6 * brk.H)));
+    }
     N = normalize(lerp(N, float3(0, 1, 0), saturate(dist / 40000.0)));
     float nv = saturate(dot(N, V));
     float F = 0.02 + 0.98 * pow(1.0 - nv, 5.0);
@@ -332,7 +443,7 @@ PO ps(VO i) {
     float spec = GGX(saturate(dot(N, H)), rough) * sphere_norm * Fs / (4.0 * max(nv, 0.15)) * step(0.0, dot(N, l));
 
     // the water itself (Rare): deep and subsurface colours, blended by view angle, sun direction and wave peaks
-    float peak = saturate(i.peak * sss.w);
+    float peak = saturate(i.peak * sss.w + lip_glow);
     float back = pow(saturate(dot(sun.xyz, -V)), 4.0) * pow(saturate(0.5 - 0.5 * dot(sun.xyz, N)), 3.0);
     float k1 = 3.0 * peak * back;           // light through the back of a wave
     float k2 = 0.4 * pow(nv, 2.0);          // looking down into the water
@@ -343,6 +454,7 @@ PO ps(VO i) {
 
     // foam: where the waves fold, and along the shore by the depth of the water over what is under it
     float shore_t = 1e9, depth = 1e9, ground_y = -1e9;
+    float2 ground_xz = p.xz;
     float d = scene_depth.Load(int3(int2(i.p.xy), 0));
     if (d > 0 && d < 1) {
         float2 ndc = float2(i.p.x * size.z * 2.0 - 1.0, 1.0 - i.p.y * size.w * 2.0);
@@ -351,6 +463,7 @@ PO ps(VO i) {
         shore_t = length(g - eye.xyz) - dist;
         depth = max(p.y - g.y, 0.0);  // straight down, so it does not change with the view's angle
         ground_y = g.y;
+        ground_xz = g.xz;
     }
     float t = fogp.z;
     // the surf, as the shore's own: lines of breaking waves rolling in over the shallows parallel to the beach (the
@@ -361,17 +474,33 @@ PO ps(VO i) {
     float surf = 0;
     // the waterline as the swash has it now: de, the water's depth over the ground counting that, at or under 0 the
     // water has drawn back off this sand
-    float3 sw3 = Swash(p.xz, t);
+    // at the sand this pixel shows, as the swash pass has it, so the sea's edge and the sheet on the sand meet
+    float3 sw3 = Swash(ground_xz, t);
     // from the sea's level, not the wave over it: the waves would cut the sand along their own jagged lines
     float de = depth < 1e8 ? eye.w - ground_y + sw3.x : 1e9;
     // drawn back, or a crest over the sand above the waterline: no water here, and no depth written, so the swash
     // pass draws the wet sand
     if (de <= 0) discard;
-    // the surf zone, where the waves break into foam on their way in: out to 4.5 times the shallows' depth, the lines
-    // forming faint far out and growing as they come in
-    float zone = 1.0 - smoothstep(sw * 0.5, sw * 4.5, depth);
+    // the surf zone, where the waves break into foam on their way in: out to 9 times the shallows' depth (at 4.5 they
+    // only began breaking right at the beach), the lines forming faint far out and growing as they come in
+    // the depth there and the land near it from the shore map, straight down and fixed to the world: read from the
+    // screen, the surf came and went as the camera turned (land off the screen was not seen, and the depth was read
+    // along the view, not down)
+    float zone_depth = depth, land = -1;
+    if (shore.w > 0) {
+        float2 su = (p.xz - shore.xy) * shore.z;
+        if (all(su > 0.002) && all(su < 0.998)) {
+            float2 m = shore_map.SampleLevel(clamp_linear, su, 0);
+            zone_depth = max(eye.w - m.x, 0.0);
+            float reach = max(25.0, zone_depth * 12.5);
+            land = 1.0 - smoothstep(reach * 0.4, reach, m.y);
+        }
+    }
+    float zone = 1.0 - smoothstep(sw * 0.5, sw * 9.0, zone_depth);
     // no shore near: no surf (a sandbar or reef out in the open sea)
-    if (zone > 0) zone *= LandNear(p, depth);
+    if (zone > 0) zone *= land >= 0 ? land : LandNear(p, depth);
+    // the breakers' own foam wherever they are, however deep the water under them
+    if (have_brk) zone = max(zone, brk.on);
     if (zone > 0) {
         float2 q = p.xz * 0.35;
         float lace = ShoreNoise(q * 3.1 + float2(0, t * 0.08));
@@ -379,8 +508,8 @@ PO ps(VO i) {
         // with a broad wash of foam behind it, rolling in to the beach
         float tear = saturate(ShoreNoise(p.xz * 0.048 + float2(t * 0.02, 0)) * 1.8 - 0.3);
         tear *= 0.6 + 0.4 * ShoreNoise(p.xz * 0.16 - float2(0, t * 0.03));
-        // six lines across the zone
-        float roll = frac(depth / (sw * 4.5) * 6.0 + t * 0.12 + ShoreNoise(p.xz * 0.024) * 0.8);  // runs toward the beach
+        // twelve lines across the zone, as far apart as before
+        float roll = frac(zone_depth / (sw * 9.0) * 12.0 + t * 0.12 + ShoreNoise(p.xz * 0.024) * 0.8);  // runs toward the beach
         // foam as foam: see-through, full of holes at two scales, a thin denser crest and a thinning wash behind
         float mid = ShoreNoise(q * 0.8 + float2(t * 0.05, -t * 0.03));
         float holes = smoothstep(0.3, 0.75, lace * 0.55 + mid * 0.45);
@@ -394,7 +523,27 @@ PO ps(VO i) {
         // the lace a wave leaves behind it, carried with the swash
         float2 qs = q * 1.1 + float2(0, t * 0.08) + float2(sw3.x * 0.8, 0);
         float trail = smoothstep(0.5, 0.8, ShoreNoise(qs)) * (1.0 - smoothstep(0.0, 2.0, de)) * 0.55;
-        surf = saturate(crest * tear * smoothstep(0.0, 0.5, zone) + (edge + trail * 0.7) * step(0.001, shallow));
+        float lines = crest * tear * smoothstep(0.0, 0.5, zone);
+        if (have_brk) {
+            // the breakers' whitewater: at the lip as it plunges or spills, then the broken wave's bore, thinning
+            // behind it, carried in with the wave
+            float broken = smoothstep(0.45, 0.65, brk.a);
+            // this wave's own foam: a weak wave's thinner, more holed and shorter, a strong one's dense and long
+            float v = brk.v;
+            holes = smoothstep(lerp(0.5, 0.2, v), lerp(0.85, 0.6, v), lace * 0.55 + mid * 0.45);
+            // faded out before the next wave's half (where u wraps), not cut off there
+            float behind = smoothstep(-0.6 * brk.H, 0.0, brk.u) * exp(-max(brk.u, 0.0) / (kWaveLen * lerp(0.12, 0.35, v))) *
+                           (1.0 - smoothstep(0.25, 0.48, brk.u / kWaveLen));
+            // and the foam the broken waves leave between them, thinning toward the shore as it is spent
+            float left = broken * (0.25 - 0.15 * smoothstep(0.7, 1.0, brk.a)) * smoothstep(0.35, 0.75, lace);
+            float top = smoothstep(0.35, 0.6, brk.a) * exp(-Sq((brk.u + 0.2 * brk.H) / (0.5 * brk.H)));
+            float spill = (1.0 - brk.br) * smoothstep(0.3, 0.6, brk.a) * exp(-Sq(brk.u / (0.9 * brk.H)));
+            lines = saturate(broken * behind * (0.45 + 0.55 * holes) + 0.7 * top * (0.5 + 0.5 * holes) +
+                             0.6 * spill * holes + left) * brk.on * lerp(0.3, 1.0, v);
+        } else if (land >= 0) {
+            lines = 0;  // the shore map's breakers are the only waves: none further out than they start
+        }
+        surf = saturate(lines + (edge + trail * 0.7) * step(0.001, shallow));
     }
     float fm = saturate(smoothstep(0.25, 0.9, foam * deep.w) + saturate(wake_foam) * 0.85 + surf * saturate(deep.w));
     float3 foam_col = 0.95 * (sunI * saturate(dot(N, sun.xyz) * 0.6 + 0.4) * 0.15 + amb.rgb * sun.w * 0.7);
@@ -403,7 +552,18 @@ PO ps(VO i) {
     col = lerp(col, foam_col, fm);
 
     // the game's fog, as its terrain gets it
-    if (fogp.x > fogc.w) col = lerp(fogc.rgb, col, saturate((fogp.x - dist) / (fogp.x - fogc.w)));
+    // far out, into the sky's own colour just over the horizon this way, not the flat fog colour: that left a hard
+    // line where the fogged sea met the sky
+    if (fogp.x > fogc.w) {
+        float far = saturate((dist - fogc.w) / (fogp.x - fogc.w));
+        float3 haze = fogc.rgb;
+        if (fogp.y > 0) {
+            float3 h = normalize(float3(-V.x, 0.0, -V.z));
+            float2 uv = float2(atan2(h.z, h.x) / (2.0 * PI) + 0.5, acos(0.02) / PI);
+            haze = lerp(fogc.rgb, env.SampleLevel(clamp_linear, uv, 0).rgb, smoothstep(0.3, 1.0, far));
+        }
+        col = lerp(col, haze, far);
+    }
     // see-through over the shallows, the sand showing through, clear at the water's very edge
     float alpha = depth < 1e8 ? saturate(smoothstep(0.0, 0.3, de) * (0.4 + 0.6 * smoothstep(0.3, sw * 0.8, de)) + fm)
                               : 1.0;
@@ -650,9 +810,9 @@ bool ModernWater::Init(ID3D12Device* dev, ID3D12CommandQueue* queue, const Devic
             !make(fftv.Get(), cs_fft_v_) || !make(assemble.Get(), cs_assemble_))
             return false;
     }
-    // drawing: b0 (a root CBV), t0-t3, s0 linear wrap, s1 linear clamp
+    // drawing: b0 (a root CBV), t0-t4, s0 linear wrap, s1 linear clamp
     {
-        D3D12_DESCRIPTOR_RANGE srv{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4, 0, 0, 0};
+        D3D12_DESCRIPTOR_RANGE srv{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 5, 0, 0, 0};
         D3D12_ROOT_PARAMETER params[2] = {};
         params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
         params[0].Descriptor = {0, 0};
@@ -1028,6 +1188,66 @@ ID3D12PipelineState* ModernWater::Pipeline(DXGI_FORMAT fmt, bool swash) {
     return pso.Get();
 }
 
+void ModernWater::SetShore(std::vector<float> rg, float x0, float z0, float cell) {
+    if (rg.size() != size_t(kShoreN) * kShoreN * 2) return;
+    shore_new_ = std::move(rg);
+    shore_next_[0] = x0;
+    shore_next_[1] = z0;
+    shore_next_[2] = cell;
+    shore_dirty_ = true;
+}
+
+void ModernWater::UploadShore(ID3D12GraphicsCommandList* cl) {
+    if (!shore_dirty_) return;
+    shore_dirty_ = false;
+    if (!shore_.res) {
+        D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+        D3D12_RESOURCE_DESC d{};
+        d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        d.Width = d.Height = kShoreN;
+        d.DepthOrArraySize = d.MipLevels = 1;
+        d.Format = DXGI_FORMAT_R32G32_FLOAT;
+        d.SampleDesc.Count = 1;
+        shore_.state = D3D12_RESOURCE_STATE_COPY_DEST;
+        if (FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, shore_.state, nullptr,
+                                                 IID_PPV_ARGS(&shore_.res)))) {
+            shore_.res.Reset();
+            return;
+        }
+    }
+    const UINT pitch = kShoreN * 8;  // a multiple of 256, as a copy's rows must be
+    D3D12_HEAP_PROPERTIES up{D3D12_HEAP_TYPE_UPLOAD};
+    D3D12_RESOURCE_DESC bd{};
+    bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    bd.Width = UINT64(pitch) * kShoreN;
+    bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
+    bd.SampleDesc.Count = 1;
+    bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ComPtr<ID3D12Resource> buf;
+    if (FAILED(dev_->CreateCommittedResource(&up, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+                                             IID_PPV_ARGS(&buf))))
+        return;
+    void* m = nullptr;
+    if (FAILED(buf->Map(0, nullptr, &m))) return;
+    std::memcpy(m, shore_new_.data(), size_t(pitch) * kShoreN);
+    buf->Unmap(0, nullptr);
+    To(cl, shore_, D3D12_RESOURCE_STATE_COPY_DEST);
+    D3D12_TEXTURE_COPY_LOCATION dst{shore_.res.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+    dst.SubresourceIndex = 0;
+    D3D12_TEXTURE_COPY_LOCATION src{buf.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+    src.PlacedFootprint.Footprint = {DXGI_FORMAT_R32G32_FLOAT, kShoreN, kShoreN, 1, pitch};
+    cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    To(cl, shore_, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    // the last upload's buffer may still be read by a frame in flight
+    if (shore_up_ && release_) release_(std::move(shore_up_));
+    shore_up_ = std::move(buf);
+    shore_x0_ = shore_next_[0];
+    shore_z0_ = shore_next_[1];
+    shore_cell_ = shore_next_[2];
+    shore_have_ = true;
+    std::vector<float>().swap(shore_new_);
+}
+
 void ModernWater::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, const Views& views,
                        D3D12_CPU_DESCRIPTOR_HANDLE rtv, DXGI_FORMAT fmt, D3D12_CPU_DESCRIPTOR_HANDLE dsv, uint32_t w,
                        uint32_t h, ID3D12Resource* env, const Params& p) {
@@ -1035,6 +1255,7 @@ void ModernWater::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, const View
     ID3D12PipelineState* pso = Pipeline(fmt);
     if (!pso) return;
     timer_.Begin(cl, frame);
+    UploadShore(cl);
     uint32_t slot = 0;
     Simulate(cl, views, slot, p.seconds);
     uint32_t cur = sim_frame_ & 1;
@@ -1043,7 +1264,7 @@ void ModernWater::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, const View
     // constants
     struct {
         float vp[16], inv_vp[16], eye[4], grid[4], patch[4], sun[4], sun_col[4], amb[4], fogc[4], fogp[4], deep[4],
-            sss[4], size[4], wakec[4], wake[kWakes * 8];
+            sss[4], size[4], shore[4], wakec[4], wake[kWakes * 8];
     } c{};
     static_assert(sizeof(c) <= kCbSize);
     std::memcpy(c.vp, p.vp, sizeof(c.vp));
@@ -1090,6 +1311,12 @@ void ModernWater::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, const View
     c.size[1] = float(h);
     c.size[2] = 1.0f / float(w);
     c.size[3] = 1.0f / float(h);
+    if (shore_have_) {
+        c.shore[0] = shore_x0_;
+        c.shore[1] = shore_z0_;
+        c.shore[2] = 1.0f / (shore_cell_ * float(kShoreN));
+        c.shore[3] = 1.0f;
+    }
     uint32_t wn = p.wakes ? std::min(p.wake_count, kWakes) : 0;
     c.wakec[0] = float(wn);
     if (wn) std::memcpy(c.wake, p.wakes, wn * 8 * sizeof(float));
@@ -1120,6 +1347,12 @@ void ModernWater::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, const View
     ev.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     ev.Texture2D.MipLevels = 1;
     dev_->CreateShaderResourceView(env, &ev, cpu(slot + 3));
+    D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
+    sv.Format = DXGI_FORMAT_R32G32_FLOAT;
+    sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    sv.Texture2D.MipLevels = 1;
+    dev_->CreateShaderResourceView(shore_have_ ? shore_.res.Get() : nullptr, &sv, cpu(slot + 4));
 
     cl->SetGraphicsRootSignature(root_.Get());
     cl->SetPipelineState(pso);

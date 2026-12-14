@@ -1,6 +1,7 @@
 #include "gpu/rt_shadows.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -387,10 +388,15 @@ bool RtShadows::Init(ID3D12Device* dev, const DeviceCaps& caps, ReleaseFn releas
 
 void RtShadows::Clear() {
     frame_++;
+    // the frame rate, smoothed, so the kept last kRetainSeconds at any of them
+    double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (frame_clock_ > 0) frame_dt_ += (std::clamp(now - frame_clock_, 1e-4, 0.25) - frame_dt_) * 0.02;
+    frame_clock_ = now;
+    retain_frames_ = uint32_t(std::clamp(kRetainSeconds / frame_dt_, 1800.0, 30000.0));
     // frames with no Apply (menus, a toggle) still age the kept
     if ((frame_ & 255) == 0)
         for (auto it = cache_.begin(); it != cache_.end();)
-            it = frame_ - it->second.last > kRetainFrames ? cache_.erase(it) : std::next(it);
+            it = frame_ - it->second.last > retain_frames_ ? cache_.erase(it) : std::next(it);
     frame_tris_ = 0;
     draws_ = skipped_ = repeats_ = cutout_draws_ = 0;
     skip_no_uv_ = skip_uv_ = skip_pos_ = skip_mask_ = 0;
@@ -523,7 +529,7 @@ bool RtShadows::AddDraw(const Assembled& a, const float world[12], std::shared_p
 void RtShadows::StaticTriangles(float x, float z, float radius, std::vector<float>& out) const {
     out.clear();
     for (const auto& [key, e] : cache_) {
-        if (e.frames < kStaticFrames || frame_ - e.last > kRetainFrames) continue;
+        if (e.frames < kStaticFrames || frame_ - e.last > retain_frames_) continue;
         if (e.hi[0] < x - radius || e.lo[0] > x + radius || e.hi[2] < z - radius || e.lo[2] > z + radius) continue;
         for (size_t i = 0; i + 2 < e.idx.size(); i += 3)
             for (int k = 0; k < 3; k++) {
@@ -535,9 +541,18 @@ void RtShadows::StaticTriangles(float x, float z, float radius, std::vector<floa
 
 bool RtShadows::Keep(const Entry& e, const float vp[16]) const {
     if (e.last == frame_) return true;
-    if (e.frames < kStaticFrames || frame_ - e.last > kRetainFrames) return false;
-    // on screen and not drawn: gone, or swapped for another level of detail. Off screen when all 8 corners are
-    // outside one clip plane: x or y beyond +-w, z below 0 or past w
+    if (e.frames < kStaticFrames || frame_ - e.last > retain_frames_) return false;
+    // on screen and not drawn: gone, or swapped for another level of detail. On screen here means its middle well
+    // inside the view: the game culls by its own, tighter tests, and a draw only touching the screen's edge (its box
+    // reaching in) was dropped though the game had culled it as off screen, its shadow going and coming back as the
+    // camera turned
+    {
+        float m[3] = {(e.lo[0] + e.hi[0]) * 0.5f, (e.lo[1] + e.hi[1]) * 0.5f, (e.lo[2] + e.hi[2]) * 0.5f}, q[4];
+        for (int r = 0; r < 4; r++) q[r] = vp[r * 4] * m[0] + vp[r * 4 + 1] * m[1] + vp[r * 4 + 2] * m[2] + vp[r * 4 + 3];
+        if (!(q[3] > 0 && std::fabs(q[0]) < 0.9f * q[3] && std::fabs(q[1]) < 0.9f * q[3] && q[2] > 0 && q[2] < q[3]))
+            return true;
+    }
+    // and not wholly off screen: all 8 corners outside one clip plane, x or y beyond +-w, z below 0 or past w
     float c[8][4];
     for (int k = 0; k < 8; k++) {
         float p[3] = {(k & 1) ? e.hi[0] : e.lo[0], (k & 2) ? e.hi[1] : e.lo[1], (k & 4) ? e.hi[2] : e.lo[2]};

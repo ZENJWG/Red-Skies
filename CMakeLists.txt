@@ -44,6 +44,7 @@ add_xbe_image(RedSkies default.xbe game.toml ${GAME_PARTITIONS} game)
 target_sources(RedSkies PRIVATE ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp)
 target_link_libraries(RedSkies PRIVATE d3d11 comdlg32 winhttp bcrypt)
 target_compile_definitions(RedSkies PRIVATE CS_VERSION="${PROJECT_VERSION}")
+target_sources(RedSkies PRIVATE res/RedSkies.rc)  # the icon
 # the subtitles (subtitles/subtitles_<language>.txt, read by sdk/runtime/gpu/subtitles.cpp), beside the exe
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/subtitles)
     add_custom_command(TARGET RedSkies POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory

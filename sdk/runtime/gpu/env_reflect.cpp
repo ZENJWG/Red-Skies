@@ -70,6 +70,31 @@ float3 OctDir(uint u) {
     if (n.y < 0) n.xz = (1 - abs(n.zx)) * float2(n.x >= 0 ? 1 : -1, n.z >= 0 ? 1 : -1);
     return normalize(n);
 }
+// how far apart, as an angle, the reflection directions of this pixel and its neighbours are: on a curved mirror (a
+// canopy) a pixel sees a wide patch of sky
+float Spread(int2 px, float3 R) {
+    float c = 1.0;
+    [unroll] for (uint k = 0; k < 4; k++) {
+        int2 o = k == 0 ? int2(1, 0) : k == 1 ? int2(-1, 0) : k == 2 ? int2(0, 1) : int2(0, -1);
+        uint4 n = info.Load(int3(px + o, 0));
+        if (n.y != 0) c = min(c, dot(R, OctDir(n.x)));
+    }
+    return acos(clamp(c, -1.0, 1.0));
+}
+// the sky over that whole patch, not one point of it: the sky map has no mips, and one point a pixel caught single
+// specks of cloud, white and blue sparkles crawling over the glass as it moved
+float3 SkyOver(float3 R, float spread) {
+    if (spread < 0.01) return SkyColour(R);
+    float rad = min(spread, 0.6) * 0.6;
+    float3 T = normalize(abs(R.y) < 0.9 ? cross(R, float3(0, 1, 0)) : cross(R, float3(1, 0, 0)));
+    float3 B = cross(R, T);
+    float3 sum = SkyColour(R);
+    [unroll] for (uint k = 0; k < 12; k++) {
+        float a = float(k) * 2.39996, s = sqrt((float(k) + 0.5) / 12.0) * rad;  // a sunflower disc
+        sum += SkyColour(normalize(R + (T * cos(a) + B * sin(a)) * s));
+    }
+    return sum / 13.0;
+}
 float4 ps(O i) : SV_Target {
     int2 px = int2(i.p.xy);
     uint4 e = info.Load(int3(px, 0));
@@ -79,7 +104,8 @@ float4 ps(O i) : SV_Target {
     if (d <= 0 || d > at + 2e-6 + at * 1e-3) discard;
     float3 w = Unpack10(e.y) * 2;
     float3 R = OctDir(e.x);
-    float3 col = SkyColour(R);  // a miss: the sky, never the game's cube map
+    float spread = Spread(px, R);
+    float3 col = SkyOver(R, spread);  // a miss: the sky, never the game's cube map
     float3 p = WorldAt(i.p.xy, d);
     float dist = length(eye.xyz - p);
     RayDesc r;
@@ -107,6 +133,18 @@ float4 ps(O i) : SV_Target {
                     // filtered, not one pixel: a curved mirror squeezes the screen, and single pixels of it
                     // (foam, a lit edge) sparkled from pixel to pixel and frame to frame
                     col = colour.SampleLevel(clamp_linear, clamp(uv, size.zw * 0.5, 1 - size.zw * 0.5), 0).rgb;
+                    // and over the patch of screen the pixel's spread of rays lands on, as the sky is
+                    float3 side = normalize(abs(R.y) < 0.9 ? cross(R, float3(0, 1, 0)) : cross(R, float3(1, 0, 0)));
+                    float4 c2 = mul(vp, float4(h + side * (min(spread, 0.6) * 0.6 * t), 1));
+                    float ur = c2.w > 0 ? min(length(float2(c2.x / c2.w - c.x / c.w, c2.y / c2.w - c.y / c.w)) * 0.5, 0.04) : 0;
+                    if (ur > size.z * 1.5) {
+                        [unroll] for (uint k = 0; k < 8; k++) {
+                            float a = float(k) * 2.39996, s = sqrt((float(k) + 0.5) / 8.0) * ur;
+                            float2 u2 = uv + float2(cos(a), sin(a) * size.x * size.w) * s;
+                            col += colour.SampleLevel(clamp_linear, clamp(u2, size.zw * 0.5, 1 - size.zw * 0.5), 0).rgb;
+                        }
+                        col /= 9.0;
+                    }
                     found = true;
                 }
             }

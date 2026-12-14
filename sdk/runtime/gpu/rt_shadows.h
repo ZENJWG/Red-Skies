@@ -4,7 +4,7 @@
 // The renderer hands over each opaque world draw as it is drawn: its object space positions (v0) and the World rows
 // the title keeps in c14-c16. They are moved to world space on the CPU and kept by a key of the World rows and a
 // sample of the draw's indices and positions. A draw met in kStaticFrames frames is static: once off screen it is
-// kept for kRetainFrames, so hills and buildings behind or beside the camera still cast shadows into view. A kept draw
+// kept for kRetainSeconds, so hills and buildings behind or beside the camera still cast shadows into view. A kept draw
 // inside the view frustum that the game did not draw this frame (a LOD swap, a moved object) is dropped. Each frame
 // the drawn and the kept are built into one bottom level acceleration structure (fast build) under a single identity
 // instance. Before the frame's 2D (or at its
@@ -79,7 +79,9 @@ public:
     void Clear();  // the next frame's draws
 
     static constexpr uint32_t kStaticFrames = 3;     // frames a draw is met in, unchanged, before it is kept off screen
-    static constexpr uint32_t kRetainFrames = 1800;  // about 30 s at 60 fps
+    // how long an off screen draw is kept: in seconds, not frames, which at 240 fps lasted only 7.5 s, and hills
+    // behind the camera stopped casting shadows into view after a short turn
+    static constexpr double kRetainSeconds = 30.0;
     static constexpr size_t kRetainTriangles = 3u << 20;
 
     struct Params {
@@ -159,6 +161,8 @@ private:
 
     std::unordered_map<uint64_t, Entry> cache_;
     uint32_t frame_ = 1;
+    uint32_t retain_frames_ = 1800;  // kRetainSeconds at the measured frame rate
+    double frame_clock_ = 0, frame_dt_ = 1.0 / 60.0;
     size_t frame_tris_ = 0;
     bool built_ = false;
     Scene scene_{};

@@ -46,5 +46,7 @@ void Save(void* table);
 void Pad(int port, const input::Pad& pad);
 // raw mouse motion (the window's thread)
 void MouseMotion(int dx, int dy);
+// the mouse wheel, in WHEEL_DELTA steps (120 a notch; the window's thread): the flying camera's speed up or down
+void MouseWheel(int delta);
 
 }  // namespace free_cam

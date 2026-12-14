@@ -285,6 +285,8 @@ bool Message(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* resu
                 g_dx += ri.data.mouse.lLastX;
                 g_dy += ri.data.mouse.lLastY;
                 free_cam::MouseMotion(ri.data.mouse.lLastX, ri.data.mouse.lLastY);
+                if (ri.data.mouse.usButtonFlags & RI_MOUSE_WHEEL)
+                    free_cam::MouseWheel(static_cast<SHORT>(ri.data.mouse.usButtonData));
             }
             return false;  // DefWindowProc cleans up
         }

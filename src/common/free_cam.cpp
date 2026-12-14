@@ -358,6 +358,22 @@ void Pad(int port, const input::Pad& pad) {
     g_pad_ms[port] = NowMs();
 }
 
+void MouseWheel(int delta) {
+    if (!g_flying.load() || g_menu.load() != Menu::Minimized || !Front() || delta == 0) return;
+    // a quarter faster or slower a notch, at least 1 m/s a step so the slowest speeds still move
+    static int rest = 0;
+    rest += delta;
+    int notches = rest / WHEEL_DELTA;
+    rest -= notches * WHEEL_DELTA;
+    if (!notches) return;
+    uint32_t old = std::clamp(g_speed, 1u, 2000u);
+    double v = double(old) * std::pow(1.25, notches);
+    uint32_t now = uint32_t(std::clamp(std::lround(v), 1l, 2000l));
+    if (now == old) now = std::clamp(notches > 0 ? old + 1 : old - 1, 1u, 2000u);
+    g_speed = now;
+    app::PostNote("Free camera speed: " + std::to_string(now) + " m/s");
+}
+
 void MouseMotion(int dx, int dy) {
     if (g_menu.load(std::memory_order_relaxed) == Menu::Closed) return;
     g_mdx += dx;
@@ -375,9 +391,12 @@ float Dist(V3 a, V3 b) { return std::sqrt(Dot(a - b, a - b)); }
 // the flight begins: the main view is the largest drawn in the last frame (the last of equals: passes drawn to
 // textures come before the screen), and every other view drawn from the same place goes with it
 void StartFlight() {
+    // not a view whose eye is still at the origin: a pass set up but never placed (one such, drawn last of six full
+    // screen views, was flown, and the camera moved nothing on screen)
+    auto placed = [](const Seen& s) { return Dot(s.eye, s.eye) > 1e-4f || Dot(s.at, s.at) > 1.5f; };
     int best = -1;
     for (int i = 0; i < g_nseen_last; i++)
-        if (best < 0 || g_seen_last[i].area >= g_seen_last[best].area) best = i;
+        if (placed(g_seen_last[i]) && (best < 0 || g_seen_last[i].area >= g_seen_last[best].area)) best = i;
     if (best < 0 || g_seen_last[best].area < 20000) {
         static int64_t logged = -2;
         int64_t why = best < 0 ? -1 : g_seen_last[best].area;
@@ -388,6 +407,10 @@ void StartFlight() {
         }
         return;
     }
+    for (int i = 0; i < g_nseen_last; i++)
+        LOGR("free camera: view %d of %d: camera %08X, %lld pixels, eye %.1f %.1f %.1f%s", i + 1, g_nseen_last,
+             g_seen_last[i].cam, static_cast<long long>(g_seen_last[i].area), g_seen_last[i].eye.x,
+             g_seen_last[i].eye.y, g_seen_last[i].eye.z, i == best ? " (flown)" : "");
     const Seen& m = g_seen_last[best];
     g_nflown = 0;
     g_flown[g_nflown++] = {m.cam, m.vp, m.eye, m.at, m.up};

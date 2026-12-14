@@ -1,0 +1,2 @@
+// the exe's icon: Explorer, the taskbar and every window of the game (LoadIconW(inst, MAKEINTRESOURCEW(1)))
+1 ICON "RedSkies.ico"

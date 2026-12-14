@@ -4,17 +4,17 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 namespace gpu {
 
-MistField BuildMistField(const std::vector<float>& tris, float cx, float cz, float cell) {
-    constexpr int N = MistField::kN;
-    MistField f;
-    f.cell = cell;
-    // whole cells, so a field made a little further on lines up with the last
-    f.x0 = std::floor(cx / cell) * cell - cell * N / 2;
-    f.z0 = std::floor(cz / cell) * cell - cell * N / 2;
-    std::vector<float> raw(size_t(N) * N, -1e9f);
+namespace {
+
+// the triangles drawn from above into an N x N grid at (x0, z0): each cell its highest point, -1e9 where none is
+template <class F>
+void Raster(const std::vector<float>& tris, int N, F& f, std::vector<float>& raw) {
+    const float cell = f.cell;
+    raw.assign(size_t(N) * N, -1e9f);
     const float inv = 1.0f / cell;
     for (size_t t = 0; t + 8 < tris.size(); t += 9) {
         const float* a = &tris[t];
@@ -56,6 +56,19 @@ MistField BuildMistField(const std::vector<float>& tris, float cx, float cz, flo
             }
         f.triangles++;
     }
+}
+
+}  // namespace
+
+MistField BuildMistField(const std::vector<float>& tris, float cx, float cz, float cell) {
+    constexpr int N = MistField::kN;
+    MistField f;
+    f.cell = cell;
+    // whole cells, so a field made a little further on lines up with the last
+    f.x0 = std::floor(cx / cell) * cell - cell * N / 2;
+    f.z0 = std::floor(cz / cell) * cell - cell * N / 2;
+    std::vector<float> raw;
+    Raster(tris, N, f, raw);
     // nothing drawn over a cell: the sea (0)
     for (float& r : raw)
         if (r < -1e8f) r = 0;
@@ -103,6 +116,100 @@ MistField BuildMistField(const std::vector<float>& tris, float cx, float cz, flo
             f.rg[(size_t(z) * N + x) * 2] = hv;
             f.rg[(size_t(z) * N + x) * 2 + 1] = std::max(prom, elev * elev * 0.8f);
         }
+    return f;
+}
+
+ShoreField BuildShoreField(const std::vector<float>& tris, float cx, float cz, float sea_level, float cell) {
+    constexpr int N = ShoreField::kN;
+    ShoreField f;
+    f.cell = cell;
+    f.x0 = std::floor(cx / cell) * cell - cell * N / 2;
+    f.z0 = std::floor(cz / cell) * cell - cell * N / 2;
+    std::vector<float> raw;
+    Raster(tris, N, f, raw);
+    // land: over the sea level, and in a piece of at least kMinLand cells (4-connected). Small things standing out of
+    // the water (a post, a buoy, a wreck's mast) are not a shore: they had rings of breakers round them in open sea
+    constexpr size_t kMinLand = 30;
+    std::vector<uint8_t> land(size_t(N) * N, 0);
+    for (size_t i = 0; i < land.size(); i++) land[i] = raw[i] > sea_level + 0.3f ? 1 : 0;
+    {
+        std::vector<uint32_t> stack, piece;
+        for (size_t i = 0; i < land.size(); i++) {
+            if (land[i] != 1) continue;
+            piece.clear();
+            stack.assign(1, uint32_t(i));
+            land[i] = 2;
+            while (!stack.empty()) {
+                uint32_t c = stack.back();
+                stack.pop_back();
+                piece.push_back(c);
+                int x = int(c % N), z = int(c / N);
+                const int nx[4] = {x - 1, x + 1, x, x}, nz[4] = {z, z, z - 1, z + 1};
+                for (int k = 0; k < 4; k++) {
+                    if (nx[k] < 0 || nx[k] >= N || nz[k] < 0 || nz[k] >= N) continue;
+                    size_t n = size_t(nz[k]) * N + nx[k];
+                    if (land[n] == 1) {
+                        land[n] = 2;
+                        stack.push_back(uint32_t(n));
+                    }
+                }
+            }
+            uint8_t keep = piece.size() >= kMinLand ? 3 : 4;
+            for (uint32_t c : piece) land[c] = keep;
+        }
+    }
+    // the distance to that land, exact (Euclidean: Felzenszwalb and Huttenlocher's squared distance transform, rows
+    // then columns), in cells squared: a chamfer distance drew octagons round every island
+    constexpr double kFar = 1e12, kInf = 1e20;
+    std::vector<double> d(size_t(N) * N);
+    for (size_t i = 0; i < d.size(); i++) d[i] = land[i] == 3 ? 0.0 : kFar;
+    {
+        std::vector<double> fv(N), out(N), zv(size_t(N) + 1);
+        std::vector<int> v(N);
+        auto pass = [&]() {  // the lower envelope of the parabolas (q - p)^2 + fv[p], read back at each q
+            int k = 0;
+            v[0] = 0;
+            zv[0] = -kInf;
+            zv[1] = kInf;
+            for (int q = 1; q < N; q++) {
+                double s = ((fv[q] + double(q) * q) - (fv[v[k]] + double(v[k]) * v[k])) / (2.0 * (q - v[k]));
+                while (s <= zv[k]) {
+                    k--;
+                    s = ((fv[q] + double(q) * q) - (fv[v[k]] + double(v[k]) * v[k])) / (2.0 * (q - v[k]));
+                }
+                k++;
+                v[k] = q;
+                zv[k] = s;
+                zv[size_t(k) + 1] = kInf;
+            }
+            k = 0;
+            for (int q = 0; q < N; q++) {
+                while (zv[size_t(k) + 1] < double(q)) k++;
+                double dq = double(q - v[k]);
+                out[q] = dq * dq + fv[v[k]];
+            }
+        };
+        for (int z = 0; z < N; z++) {
+            for (int x = 0; x < N; x++) fv[x] = d[size_t(z) * N + x];
+            pass();
+            for (int x = 0; x < N; x++) d[size_t(z) * N + x] = out[x];
+        }
+        for (int x = 0; x < N; x++) {
+            for (int z = 0; z < N; z++) fv[z] = d[size_t(z) * N + x];
+            pass();
+            for (int z = 0; z < N; z++) d[size_t(z) * N + x] = out[z];
+        }
+    }
+    f.rg.resize(size_t(N) * N * 2);
+    for (size_t i = 0; i < d.size(); i++) {
+        if (raw[i] < -1e8f) f.empty++;
+        else if (d[i] == 0) f.land++;
+        else f.seabed++;
+        float dist = std::min(float(std::sqrt(d[i])) * cell, 1e5f);
+        // nothing drawn (a seabed the game leaves out): a gentle slope down from the nearest land, to 60 deep
+        f.rg[i * 2] = raw[i] < -1e8f ? sea_level - std::min(60.0f, 0.5f + dist * 0.06f) : raw[i];
+        f.rg[i * 2 + 1] = dist;
+    }
     return f;
 }
 

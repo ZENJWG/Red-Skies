@@ -1118,16 +1118,6 @@ const std::vector<Tab>& Tabs() {
 }
 std::vector<PageOpt> GameOptions() {
     std::vector<PageOpt> o;
-    o.push_back({"Game", "Minimize menu",
-                 "Folds this menu into a button in the bottom left corner and detaches the camera from your plane: "
-                 "fly it freely around the paused game (Descent style: move, slide and roll in any direction; keys "
-                 "in Free camera). Click the button (or Enter, or Start) to bring the menu back, the camera back on "
-                 "your plane; Insert resumes the game. Only while a mission is played.",
-                 [] { return std::string("Minimize"); },
-                 [](int d) {
-                     if (d > 0) g_minimized = true, g_wait_release = true;
-                 },
-                 false, true});
     o.push_back(Toggle(nullptr, "Pause while the menu is up",
                        "The game stands still while this menu is open or minimized, and carries on when it closes. "
                        "Settings changed here show at once on the paused picture.",
@@ -1987,6 +1977,30 @@ void OverlayPad(input::Pad& p) {
 
 // the minimized menu: a button in the bottom left corner, RED SKIES on a crimson ribbon in the launcher's style, and
 // what the keys do beside it. True when it was clicked (or Enter / Start pressed): the menu comes back
+// the Minimize button in the menu panel's top right corner, on every page and tab: true when clicked
+bool DrawMinimizeButton(float scale) {
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    const float fs = ImGui::GetFontSize(), t = std::max(1.0f, scale);
+    const char* label = "MINIMIZE";
+    ImVec2 ts = ImGui::CalcTextSize(label);
+    const float h = fs * 1.9f, w = ts.x + fs * 2.8f, m = fs * 0.9f;
+    ImVec2 b(g_panel1.x - m, g_panel0.y + m + h), a(b.x - w, b.y - h);
+    bool hover = !g_wait_release && !free_cam::LookHeld() && ImGui::IsMouseHoveringRect(a, b, false);
+    ImU32 top = hover ? IM_COL32(170, 40, 28, 245) : IM_COL32(110, 24, 18, 230);
+    ImU32 bot = hover ? IM_COL32(96, 18, 12, 245) : IM_COL32(50, 12, 8, 230);
+    dl->AddRectFilled(ImVec2(a.x + fs * 0.12f, a.y + fs * 0.15f), ImVec2(b.x + fs * 0.12f, b.y + fs * 0.15f), kShadow, fs * 0.2f);
+    dl->AddRectFilledMultiColor(a, b, top, top, bot, bot);
+    dl->AddRect(a, b, hover ? kGold : kGoldDim, 0, 0, t * 1.5f);
+    // a bar: the panel folding down
+    float bx = a.x + fs * 0.95f, by = (a.y + b.y) / 2 + fs * 0.25f;
+    dl->AddLine(ImVec2(bx - fs * 0.4f, by), ImVec2(bx + fs * 0.4f, by), hover ? kWhite : kGold, t * 2.5f);
+    ImVec2 tp(a.x + fs * 1.8f, (a.y + b.y - ts.y) / 2);
+    dl->AddText(ImVec2(tp.x + 1, tp.y + 1), kShadow, label);
+    dl->AddText(tp, hover ? kWhite : kGold, label);
+    if (hover) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    return hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+}
+
 bool DrawMinimized(float scale) {
     ImGuiIO& io = ImGui::GetIO();
     ImDrawList* dl = ImGui::GetForegroundDrawList();
@@ -2023,7 +2037,7 @@ bool DrawMinimized(float scale) {
         std::string look = free_cam::g_mouse_always ? "Mouse looks" : "Hold " + keys(14) + " to look";
         line2 = look + "  -  " + keys(0) + "/" + keys(1) + "/" + keys(2) + "/" + keys(3) + ", " + keys(4) + "/" +
                 keys(5) + " move  -  " + keys(6) + "/" + keys(7) + " roll  -  " + keys(15) + " back to the plane  -  " +
-                line2;
+                "Wheel speed (" + std::to_string(free_cam::g_speed) + " m/s)  -  " + line2;
     }
     float x = b.x + fs * 0.8f, y = (a.y + b.y) / 2 - fs * 1.15f;
     dl->AddText(ImVec2(x + 1, y + 1), kShadow, line1.c_str());
@@ -2094,6 +2108,7 @@ void DrawOverlay() {
             g_panel0 = ImVec2(0, 0), g_panel1 = io.DisplaySize;  // capturing keys: the mouse doesn't look
         } else {
             DrawTabbedPage(g_game_scale);
+            if (!g_minimized && DrawMinimizeButton(g_game_scale)) g_minimized = true, g_wait_release = true;
         }
         ImVec2 mp = io.MousePos;
         bool off = mp.x < g_panel0.x || mp.y < g_panel0.y || mp.x > g_panel1.x || mp.y > g_panel1.y;

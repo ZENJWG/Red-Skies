@@ -1084,7 +1084,11 @@ private:
     double mist_next_ = 0;
     float mist_hmax_ = 0;
     uint32_t mist_fields_ = 0;
+    std::future<ShoreField> shore_job_;  // the water's shore map, from the kept static draws
+    double shore_next_ = 0;
+    uint32_t shore_fields_ = 0;
     void MistUpdate();
+    void ShoreUpdate();
     // the level's weather (gpu/weather.h), from the sky panorama the game draws: the target from the texture, eased
     // into over a few seconds when a level brings another one
     Weather weather_, weather_target_;
@@ -4582,6 +4586,34 @@ void D3D12Backend::MistUpdate() {
     mist_job_ = std::async(std::launch::async, [tris, x, z] { return BuildMistField(*tris, x, z); });
 }
 
+// the modern water's shore map, every second around the camera: the surf's depth and the land near it, fixed to
+// the world rather than read from the screen
+void D3D12Backend::ShoreUpdate() {
+    if (!water_ || !water_on_ || !rts_ || !RtScene()) return;
+    if (shore_job_.valid()) {
+        if (shore_job_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+        ShoreField f = shore_job_.get();
+        if (f.triangles == 0) return;
+        if (shore_fields_++ < 3)
+            LOGR("modern water: a %dx%d shore map of %.0f units over %u triangles: %u cells of land, %u of seabed, %u "
+                 "with nothing drawn", ShoreField::kN, ShoreField::kN, f.cell * ShoreField::kN, f.triangles, f.land,
+                 f.seabed, f.empty);
+        water_->SetShore(std::move(f.rg), f.x0, f.z0, f.cell);
+        return;
+    }
+    if (anim_seconds_ < shore_next_) return;
+    shore_next_ = anim_seconds_ + 1.0;
+    float vp[16], inv[16], eye[3];
+    if (!WorldCamera(vp, inv, eye)) return;
+    static_assert(ShoreField::kN == int(ModernWater::kShoreN), "the shore map and its texture differ in size");
+    constexpr float kCell = 6.0f;
+    auto tris = std::make_shared<std::vector<float>>();
+    rts_->StaticTriangles(eye[0], eye[2], ShoreField::kN * kCell * 0.72f, *tris);
+    if (tris->empty()) return;
+    float x = eye[0], z = eye[2];
+    shore_job_ = std::async(std::launch::async, [tris, x, z] { return BuildShoreField(*tris, x, z, 0.0f, kCell); });
+}
+
 // the sky dome's first draw of the frame: the modern sky over the whole target, from the dome's camera
 // the sky draw's texture (stage 0, the level's panorama) read once for its colours
 void D3D12Backend::SkyWeather(const State& s) {
@@ -7952,6 +7984,10 @@ void D3D12Backend::Present(const Surface& front) {
         LOGR("gpu time: rt ambient occlusion and global illumination %.2f ms", rtgi_->Timer().Ms());
     if (up_ && presents_ % 600 == 0 && up_timer_.Measured())
         LOGR("gpu time: upscaler %s %.2f ms (jitter %.2f %.2f)", up_->Name(), up_timer_.Ms(), jitter_[0], jitter_[1]);
+    // the height fields from this frame's camera, before it is cleared below: called after, they never had one, and
+    // the terrain mist and the shore map were never made
+    MistUpdate();
+    ShoreUpdate();
     rts_frame_ = {};
     sky_frame_ = {};
     water_frame_ = {};
@@ -8011,7 +8047,6 @@ void D3D12Backend::Present(const Surface& front) {
         LOGR("modern sky: %s", sky_on_ ? "on" : "off");
     }
     if (diag::Census() && presents_ % 600 == 0) census_ = std::make_unique<Census>();
-    MistUpdate();
     ApplySettings();
     PreloadPack();
     // Reflex: the CPU waits here so the GPU's queue stays short, then the next frame's simulation starts
