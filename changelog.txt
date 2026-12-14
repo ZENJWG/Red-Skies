@@ -31,6 +31,8 @@ Sky and lighting
 Effects
 - The boost's speed blur follows how fast your plane really goes: faint on the first, slower planes and stronger
   the faster the plane, as each plane's own speed sets it.
+- The boost's blur and heat haze stop as soon as you let go of boost, instead of lingering for about a second while
+  the game faded its own shimmer out.
 
 Launcher and in-game menu
 - New: Add to Steam (launcher, Game tab). Adds Red Skies to your Steam library as a non-Steam game, with its icon,

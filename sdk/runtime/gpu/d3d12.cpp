@@ -1353,6 +1353,11 @@ private:
     bool cam_have_ = false;
     uint64_t cam_frame_ = ~0ull;
     double boost_log_at_ = 0;  // the next boost speed line in the log
+    // the player's boost, in step with the button: the game fades its shimmer out over about a second after the
+    // boost ends, which kept the blur and haze going that long. Once the fade starts (the shimmer below its peak)
+    // they go in about a tenth of a second; boost_env_ is that envelope, 0 to 1
+    float boost_env_ = 0, boost_peak_ = 0;
+    uint64_t boost_env_frame_ = ~0ull;
     void LensDroplets(const Assembled& a);
     bool WorldCamera(float vp[16], float inv[16], float eye[3]) const;
     bool UploadRow(ComPtr<ID3D12Resource>& tex, D3D12_RESOURCE_STATES& state, const float* data, uint32_t texels);
@@ -6439,6 +6444,18 @@ void D3D12Backend::BoostApply(const State& s, const Assembled& a) {
              rect[3], alpha, player ? ", the player's" : "");
     }
     if (player) boost_blur_frame_ = frame_;
+    float env = 1.0f;
+    if (player) {
+        if (boost_env_frame_ + 1 != frame_) boost_env_ = 0, boost_peak_ = 0;  // a new boost
+        boost_env_frame_ = frame_;
+        boost_peak_ = std::max(boost_peak_, alpha);
+        bool ending = alpha < boost_peak_ * 0.95f;  // the game's fade out: the boost was let go
+        float dt = float(anim_dt_);
+        float tau = ending ? 0.04f : 0.08f;
+        boost_env_ += ((ending ? 0.0f : 1.0f) - boost_env_) * (1.0f - std::exp(-dt / tau));
+        env = boost_env_;
+        if (ending && boost_env_ < 0.01f) return;  // nothing left to draw
+    }
     Resolve(*rt);
     ID3D12Resource* colour = Feedback(*rt);
     if (!colour) return;
@@ -6447,10 +6464,10 @@ void D3D12Backend::BoostApply(const State& s, const Assembled& a) {
     p[0] = 1.0f / float(rt->w), p[1] = 1.0f / float(rt->h), p[2] = float(std::fmod(anim_seconds_, 1000.0));
     p[3] = app::PresentAspect();
     std::memcpy(p + 4, rect, sizeof(rect));
-    p[8] = std::clamp(alpha, 0.0f, 1.0f);
+    p[8] = std::clamp(alpha, 0.0f, 1.0f) * env;
     // the speed blur: the shimmer's fade, times how fast this plane goes
     float by_speed = BoostBlurForSpeed(cam_speed_);
-    p[9] = player ? std::clamp(alpha, 0.0f, 1.0f) * by_speed : 0.0f;
+    p[9] = player ? std::clamp(alpha, 0.0f, 1.0f) * by_speed * env : 0.0f;
     if (player && anim_seconds_ >= boost_log_at_) {
         boost_log_at_ = anim_seconds_ + 5.0;
         LOGR("boost: speed %.0f units a second, speed blur %.2f", cam_speed_, by_speed);
