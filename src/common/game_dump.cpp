@@ -588,8 +588,20 @@ int Run() {
         SayProgress(1, "Nothing to prepare");
         return 0;
     }
-    HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);  // WIC, for the PNG files
     std::error_code ec;
+    if (std::wcsstr(GetCommandLineW(), L"--prepare")) {
+        // RecompLauncher runs its setup step again after every new release: a finished dump stays as it is
+        if (Done()) {
+            SayProgress(1, "Already built");
+            return 0;
+        }
+        // and it ends the whole step when stopped: a work folder an earlier run left is cleared first
+        for (const auto& e : fs::directory_iterator(app::ExeDir() / "movies", ec))
+            if (e.is_directory() && e.path().filename().string().rfind("dump-work-", 0) == 0 && e.path() != Work())
+                fs::remove_all(e.path(), ec);
+        ec.clear();
+    }
+    HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);  // WIC, for the PNG files
     fs::remove(DoneFile(), ec);
     // the textures take a minute or two, the videos most of the time: the bar is split by that
     g_base = 0, g_span = 0.15;
