@@ -16,9 +16,14 @@ What this fork adds
 Graphics
 - New D3D12 renderer on Shader Model 6, with native HDR10 output.
 - Ray tracing: soft sun shadows (including trees and fences), ambient occlusion and global illumination, and
-  reflections on the water and in place of the game's old environment maps.
-- Modern sky with volumetric clouds, stars, fog, terrain mist and level weather.
-- New ocean (an FFT simulation) with shallows, surf, spray and foam.
+  reflections on the water and in place of the game's old environment maps. Shadows stay put as the camera turns.
+  A Status row in the menu shows the GPU's DXR level, the effects running and their GPU time.
+- Modern sky with volumetric clouds, stars, fog, terrain mist and level weather. The sun has a soft edge and a glow,
+  and the far sea fades into the sky at the horizon.
+- New ocean (an FFT simulation) with shallows, spray and foam, and breaking waves along the coasts: they swell, curl
+  and roll in to the beach as foam, each wave with its own height and foam, from a map of the coast made from the
+  level itself.
+- Faster sky, fog and god rays: the light that is the same for the whole screen is worked out once a frame.
 - Effect lights, soft particles, a boost effect, contrails and camera effects.
 - Longer draw distance, with trees, smoke, clouds and lights reaching as far.
 - Upscaling and anti-aliasing: DLSS/DLAA, FSR and XeSS, plus RCAS sharpening.
@@ -42,8 +47,10 @@ Textures and videos
   as lossless MP4. The launcher shows the dump's estimated size and the free disk space first.
 
 Launcher and in-game menu
-- Free camera: minimise the in-game menu to fly the camera; restore or close the menu to stop.
+- Free camera: minimise the in-game menu to fly the camera (the Minimize button in the menu's top right corner, on
+  every tab); the mouse wheel changes its speed. Restore or close the menu to stop.
 - HUD size (50-200%): each part keeps its shape; corner gauges grow from their corner.
+- RedSkies.exe has the Red Skies badge as its icon.
 - FPS counter (F2: full, compact, off), sized for the screen's DPI and in the menu's font. It shows average, worst
   and 1% low fps with a graph, frame pacing, VSync, HDR, frame generation, resolution and upscaler, draw calls,
   texture memory, GPU and VRAM, and CPU and RAM use.
