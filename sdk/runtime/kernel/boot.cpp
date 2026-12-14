@@ -172,6 +172,7 @@ std::wstring HandoverEvent(unsigned long process) {
 }
 
 void Relaunch(const char* exe) {
+    g_relaunching = true;  // from here: a game thread faulting on what the handover tears down is parked (WriteCrashDump)
     logx::Flush();
     wchar_t self[MAX_PATH];
     GetModuleFileNameW(nullptr, self, MAX_PATH);
@@ -204,6 +205,11 @@ void Relaunch(const char* exe) {
     } else {
         LOGE("relaunch: cannot start %s.exe (%lu)", exe, GetLastError());
     }
+    // ended outright, not through the C runtime's exit: that still runs the DLLs' detach, which waits on any lock a
+    // game thread held when it faulted in the handover and was parked (WriteCrashDump), and such a process lived on
+    // hidden, holding gigabytes and the exe, after the next one had taken over
+    logx::Flush();
+    TerminateProcess(GetCurrentProcess(), 0);
     std::_Exit(0);
 }
 

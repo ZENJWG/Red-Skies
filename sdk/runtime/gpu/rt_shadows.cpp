@@ -1,4 +1,5 @@
 #include "gpu/rt_shadows.h"
+#include "gpu/pso_cache.h"
 
 #include <algorithm>
 #include <chrono>
@@ -661,7 +662,7 @@ ID3D12PipelineState* RtShadows::Pipeline(DXGI_FORMAT fmt, int kind) {
     d.NumRenderTargets = 1;
     d.RTVFormats[0] = fmt;
     d.SampleDesc.Count = 1;
-    if (FAILED(dev_->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso)))) {
+    if (FAILED(CreatePipelineCached(dev_.Get(), d, &pso))) {
         LOGE("rt shadows: pipeline for format %u failed", uint32_t(fmt));
         return nullptr;
     }

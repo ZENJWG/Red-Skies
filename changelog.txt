@@ -1,6 +1,92 @@
 Red Skies changelog
 ==================
 
+1.21.0 (changes since 1.20.0)
+-----------------------------
+
+Alive camera
+- New: the flight camera reacts to your plane, like a camera mounted on a real one. It leans into turns, swings
+  out of them and looks a little ahead; it dips as you pull up and lags behind rolls; it pulls back when you speed
+  up or boost and pushes in when you brake; and it drifts gently like a handheld camera, with a fine buffet at
+  high speed.
+- Your main guns kick it with a fast buzz, rockets and other secondary weapons thump it, the afterburner shakes it,
+  and being hit or crashing jolts and shakes it. It feels the game's own rumble, so this works with the keyboard
+  and mouse too.
+- Only while flying a mission: not in menus, split screen or the free camera. It holds still while paused.
+- Settings (Graphics tab, launcher and in-game menu): Alive camera (On), Alive camera motion and Alive camera shake
+  (Off to 200%).
+
+Explosions and fire
+- New: explosion debris. Each explosion throws out streaking white-hot sparks that fall and cool to orange, embers
+  that drift up and flicker as they cool, and a ring of smoke that glows from the fire at first, then rises, grows,
+  turns grey and lingers in the wind for 7 to 13 seconds. Burning wrecks give off a rising column of smoke and the
+  odd ember. The smoke is lit by the sun and the sky and fades softly into the ground and buildings.
+- New: explosion shockwaves, a ring of bent air running out from each blast.
+- New: light halos. Lamps, searchlights and fires glow through fog and haze, strongest at night and in grey
+  weather.
+- Soft particles improved and extended: the fade depth follows how dense the particle is, so thin smoke melts into
+  surfaces while a dense core keeps its shape, and the game's screen-blended and multiplied effects fade too. New
+  setting: Soft particle depth (25 to 400%).
+- The debris is drawn after the upscale, at full resolution, so DLSS/DLAA, FSR and XeSS don't smear it behind the
+  moving camera. Smoke from fires that burn on is kept to a light, steady column (at most 72 puffs in all), and a
+  puff right by the camera thins out instead of filling the screen, so the frame rate holds with many fires.
+- A flash's light (an explosion, or the spark of the lamp in the Mission Review hangar) now peaks for a moment, then
+  dies away fast with a flicker as its reach draws in. It used to light the whole area flat and steady for a few
+  seconds, then cut out. Paused or in a menu, a new flash gives no light, debris or shockwave.
+- Steadier effect lights: a fire or flash missing for a frame or two no longer counts as a new one (its light flashed
+  again and its shockwave restarted, a visible stutter), and with many effects at once the lights near the limit of
+  48 no longer swap places each frame and blink.
+- Gunfire's light keeps up with the guns: a tracer's light follows its bullet instead of trailing behind and lighting
+  the sea where it had been, a muzzle flash's light pulses with each shot instead of glowing steadily, and a tracer
+  in flight gives much less light and glow in the air (no more orange orb ahead of the plane).
+- Settings (modern graphics page): Explosion debris (On), Debris amount (25 to 200%), Explosion shockwaves (On),
+  Light halos (Off to 200%). They need Effect lights on.
+
+Sky, fog and light
+- Horizon haze: the fog now also covers the sky just above the horizon, fading out naturally upward, instead of
+  stopping at the sea's edge. New setting: Horizon haze (0 to 100%, default 50%).
+- New: light shafts. The haze is lit only where sunlight gets through the clouds, so the sun falls in shafts.
+  Setting: Light shafts (Off to 200%).
+- New: a colour grade for each region: Sea Haven warm with teal shadows, Arixo dusty amber, Chicago cool and
+  smoggy, the Lost City humid green, and a more dramatic finale. Grey weather mutes it. Settings: Region colour
+  grade (On) and its strength.
+- New: lens softness, an old lens's slightly soft edges, alongside the film looks, grain and vignette (Off by
+  default).
+
+Planes, water and trees
+- Glossy planes: reflections are stronger at glancing angles and weaker face on, like real paint and metal, and
+  shiny surfaces catch a sharp glint of the sun.
+- Water: a moving net of light (caustics) on the sand in the shallows, and sharp sun glitter on the waves.
+  Setting: Caustics (On).
+- Coasts look more natural: the surf's foam comes in streaks and patches with water between them instead of a
+  speckled white band, its finest detail fades out with distance instead of turning to noise from the air, the
+  surf zone is narrower, and the shallows are a softer, less saturated colour.
+- Fixed: a flat diamond of bright cyan, with no waves or foam, over the sea around some docks and rocks. It was the
+  game's own shallow-water sheet drawn over the modern sea; flat sheets at sea level are now left to the modern sea.
+- Foliage sway: trees and bushes sway gently, more in windy levels. Setting: Foliage sway (Off to 200%).
+- Wingtip vapour: hard, fast turns pull vapour trails off the wingtips in any sky, more in damp weather.
+  Setting: Wingtip vapour (On, with Contrails).
+
+Widescreen
+- Fixed: in the real time cutscenes, planes and props popped in near the edges of the old 4:3 picture. The game
+  decided what was in view with its original 4:3 shape; that is now as wide as your screen.
+- Fixed: a thin line of the picture showed along the bottom (and top) edge of the screen under the cutscenes'
+  black bars. The bars now reach past the screen's edges.
+
+Smoother play
+- Much shorter hitches at the start of each level: the renderer's own effects (sky, water, shadows, reflections,
+  camera effects) are now kept in the pipeline library on disk too, so they are no longer built again for every
+  level. Pipelines from earlier runs load almost instantly, and new ones are added as they are made.
+- The texture pack loads onto the GPU at most 16 MB and 3 ms a frame (it was 48 MB), so a level's first second has
+  no 40 to 80 ms frames; its high resolution images are all in place within a second or two.
+- Terrain mist and the coast map are rebuilt only after the camera has moved a good way (or the level's ground
+  changed), not every few seconds: no more small regular hitches while flying.
+- Faster clouds (On by default): the clouds are traced for half the screen's pixels each frame and the rest filled
+  in from the frame before, for a noticeably higher frame rate with the modern sky.
+- Fewer terrain mist samples where little mist is in view.
+- No more 133 MB crash dump at every level change: a game thread that faults while the game hands over to the next
+  level is now left to end quietly (the log notes it).
+
 1.20.0 (changes since 1.19.0)
 -----------------------------
 

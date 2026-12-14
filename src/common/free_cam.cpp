@@ -19,6 +19,7 @@
 // 640x480 screen); the viewport's eye is the camera position the rest of the game reads too (detail objects, effects,
 // sounds), so the world around the free camera is the one drawn. When it stops, the plane's view is put back.
 #include "free_cam.h"
+#include "alive_cam.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -495,12 +496,14 @@ void FreeCam_Frame(X86Context& ctx, uint8_t* base) {
     // the HUD size (hud_scale) is for the flight's HUD only: the menus (the game's own over a mission too, and the
     // front end over its 3D backdrop) keep their size, since their pieces were sized apart (Register Pilot's cursor
     // left its keys: the keyboard, one wide picture, grew about the middle and the cursor about its own centre)
-    const bool need_mission = !g_show_hud || g_wanted.load() || app::Get().hud_scale != 100;
-    const bool mission = need_mission && InMission(ctx, base, game);
+    // always asked: the explosions' effects (debris, shockwaves, a flash's light) are shown in flight only
+    const bool mission = InMission(ctx, base, game);
     const uint32_t others = R32(base, game + kGamePauseCount) - (g_paused ? 1u : 0u);
     const bool flight = mission && others == 0;
+    alive_cam::Frame(base, flight && !g_wanted.load() && g_nflown == 0);
     gpu::g_hide_hud.store(!g_show_hud && flight, std::memory_order_relaxed);
     gpu::g_hud_scaling.store(flight, std::memory_order_relaxed);
+    gpu::g_flight.store(flight, std::memory_order_relaxed);
     if (g_wanted.load()) UpdateDiagnostic(base, game, mission);
 
     // the log: each change of the menu, and once a second while the camera is wanted
@@ -530,13 +533,15 @@ void FreeCam_Camera(X86Context& ctx, uint8_t* base) {
     const uint32_t vp = R32(base, cam + 0xE3C);
     g_cam_calls++;
     if (!vp) return;
+    int32_t r[4];
+    std::memcpy(r, base + vp + 0x34, 16);  // left, top, right, bottom
+    const int64_t area = int64_t(r[2] - r[0]) * int64_t(r[3] - r[1]);
+    if (g_nflown == 0) alive_cam::View(base, cam, vp, area);  // the alive camera's move, when not flying free
     if (g_nseen < kMaxSeen) {
-        int32_t r[4];
-        std::memcpy(r, base + vp + 0x34, 16);  // left, top, right, bottom
         Seen& s = g_seen[g_nseen++];
         s.cam = cam;
         s.vp = vp;
-        s.area = int64_t(r[2] - r[0]) * int64_t(r[3] - r[1]);
+        s.area = area;
         s.eye = Read(base, vp + 0x04);
         s.at = Read(base, vp + 0x10);
         s.up = Read(base, vp + 0x1C);

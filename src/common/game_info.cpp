@@ -1,5 +1,6 @@
 #include "app/app.h"
 #include "achievements.h"
+#include "alive_cam.h"
 #include "gpu/backend.h"
 #include "game_dump.h"
 #include "cheats.h"
@@ -80,6 +81,7 @@ void Pad(int port, input::Pad& pad) {
     kbm::Pad(port, pad);
     launcher::OverlayPad(pad);  // nothing reaches the game while the in-game settings are up
     feedback::Pad(port, pad);
+    alive_cam::Pad(port, pad);  // the buttons held, to tell guns, secondary and boost from hits in the rumble
 }
 
 // each frame's ImGui: the cursor rule, then the FPS overlay
@@ -103,6 +105,7 @@ void SaveMore(void* table) {
 
 // each rumble the game sets: none while the keyboard and mouse are in use, else the stronger crashes and triggers
 void Rumble(int port, uint16_t& left, uint16_t& right) {
+    alive_cam::Rumble(port, left, right);  // the alive camera feels it even with the keyboard and mouse
     if (kbm::MuteRumble(port)) {
         left = right = 0;
         return;
@@ -124,6 +127,9 @@ const app::GameInfo app::kGame = {
     .options = {{"show_fps", &fps_overlay::g_show, nullptr},  // F2 toggles it in game
                 {"game_fps", nullptr, &frame_rate::g_fps},    // 30 (original) to 240
                 {"camera_sway", nullptr, &frame_rate::g_sway},  // turbulence sway of the camera, percent
+                {"alive_camera", &alive_cam::g_on, nullptr},             // the camera answers turns, guns, hits, boost
+                {"alive_camera_motion", nullptr, &alive_cam::g_motion},  // its turns, speed and drift, percent
+                {"alive_camera_shake", nullptr, &alive_cam::g_shake},    // its guns, hits and crashes, percent
                 {"launcher", &launcher::g_show, nullptr},     // the pre-game launcher
                 {"impulse_triggers", &feedback::g_triggers, nullptr},  // trigger motors follow the game's rumble
                 {"crash_rumble", &feedback::g_crash, nullptr},         // collisions held and faded

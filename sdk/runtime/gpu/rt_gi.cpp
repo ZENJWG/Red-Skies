@@ -1,4 +1,5 @@
 #include "gpu/rt_gi.h"
+#include "gpu/pso_cache.h"
 
 #include <cmath>
 #include <cstring>
@@ -444,7 +445,7 @@ ID3D12PipelineState* RtGi::Pipeline(int pass, DXGI_FORMAT fmt) {
         d.NumRenderTargets = 1;
         d.RTVFormats[0] = fmt;
     }
-    if (FAILED(dev_->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso)))) {
+    if (FAILED(CreatePipelineCached(dev_.Get(), d, &pso))) {
         LOGE("rt gi: pipeline %d for format %u failed", pass, uint32_t(fmt));
         pso.Reset();
         return nullptr;

@@ -71,10 +71,23 @@ struct Settings {
     std::string film_look = "off";      // colour grading: "off", "technicolor", "newsreel", "noir", "vivid"
     uint32_t film_grain = 0;            // 0 to 100%
     uint32_t vignette = 0;              // darker corners, 0 to 100%
+    bool region_grade = true;           // a colour grade for each region (Sea Haven, Arixo, Chicago, the Lost City)
+    uint32_t region_grade_strength = 70;  // 0 to 100%
+    uint32_t lens_softness = 0;         // the picture's edges soft, as an old lens, 0 to 100%
+    bool shockwaves = true;             // explosions send a ring of bent light out (with the effect lights)
+    bool explosion_debris = true;       // sparks, embers and lingering smoke from explosions and fires (gpu/debris.h)
+    uint32_t debris_amount = 100;       // how many of them, 25 to 200%
+    uint32_t light_halos = 100;         // lamps and fires glow through fog and haze, strongest at night, 0 to 200%
+    bool glossy_planes = true;          // shiny surfaces reflect more at grazing angles (with ray traced reflections)
+    bool water_caustics = true;         // modern water: rippling light on the seabed in the shallows, a sharper sun glitter
+    uint32_t foliage_sway = 100;        // trees and bushes sway in the wind, 0 to 200%
+    bool vapour_trails = true;          // wingtip vapour in hard turns, in any sky (contrails)
+    uint32_t light_shafts = 100;        // sunlight in shafts through the haze below the clouds, 0 to 200%
     bool depth_of_field = false;         // close-ups (the hangar, cutscenes): the background softly out of focus
     std::string rain = "auto";          // "auto" (stormy, overcast skies), "on", "off": wet surfaces and falling rain
     bool exhaust_haze = true;           // heat shimmer behind the planes' engines
     bool soft_particles = true;         // blended effects fade where they meet a surface instead of cutting a hard line
+    uint32_t soft_particle_depth = 100; // how deep each soft particle is taken to be, 25 to 400%
     bool effect_lights = true;          // the game's fire, explosions, tracers and flashes light the world around them
     uint32_t effect_light_strength = 100;  // their light, 0 to 300%
     bool subtitles = true;              // subtitles from subtitles\subtitles_<lang>.txt (gpu/subtitles.h)
@@ -98,9 +111,12 @@ struct Settings {
     uint32_t hdr_paper_white = 300;     // HDR: brightness of the game's white, in nits
     uint32_t hdr_peak = 0;              // HDR: brightest highlight in nits; 0: the display's own peak
     uint32_t hdr_highlights = 60;       // HDR: how far the brightest parts reach past paper white, 0 to 100%
+    bool fast_clouds = true;            // modern sky: half the sky's pixels traced each frame, the rest from the last
     bool modern_fog = true;             // with the modern sky: aerial perspective height fog in place of the game's fog
     uint32_t fog_distance = 20000;          // modern fog: how far (game units) until the world is nearly gone; 0: the game's
                                         // (times draw_distance)
+    uint32_t horizon_haze = 50;         // modern fog: how far up the sky the haze reaches over the horizon, 0 (none) to
+                                        // 100%; the sky at the horizon is the fog's, so the far sea's edge never shows
     uint32_t draw_distance = 500;       // the game's draw distance (its camera's far value), 100 (original) to 500%;
                                         // its fog reaches as far (src/common/draw_distance.cpp)
     bool rt_reflections = true;         // ray traced reflections on the modern water and in place of the game's env maps (DXR 1.1)

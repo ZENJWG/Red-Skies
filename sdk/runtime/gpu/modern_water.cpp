@@ -1,4 +1,5 @@
 #include "gpu/modern_water.h"
+#include "gpu/pso_cache.h"
 
 #include <algorithm>
 #include <cmath>
@@ -165,7 +166,7 @@ cbuffer W : register(b0) {
     float4 sss;      // subsurface colour, 1 / the peak mask's height
     float4 size;     // w h 1/w 1/h
     float4 shore;    // the shore map: corner x z, 1 / its width, 1 when there is one
-    float4 wakec;    // count
+    float4 wakec;    // count, caustics and glitter (1) or not (0)
     float4 wake[48]; // per wake: x0 z0 x1 z1, age0 age1 strength width
 };
 Texture2DArray<float4> disp : register(t0);
@@ -302,6 +303,19 @@ VO vs(uint id : SV_VertexID) {
     clip.z = clip.w - clip.z;  // the game's depth is reversed
     v.p = clip;
     return v;
+}
+// caustics: the waves' surface focusing sunlight into a moving net of bright lines on the seabed. Two layers of
+// warped ridges (where sin x + sin y crosses 0), drifting apart; 0 to about 2
+float CausticNet(float2 x, float t) {
+    float c = 0;
+    float2 p = x * 0.45;
+    [unroll] for (int k = 0; k < 2; k++) {
+        float2 q = p * (k ? 1.7 : 1.0) + t * (k ? float2(-0.31, 0.23) : float2(0.27, 0.19));
+        q += 0.6 * sin(q.yx * 1.3 + t * 0.8);
+        float r = abs(sin(q.x) + sin(q.y));
+        c += pow(saturate(1.0 - r * 0.6), 8.0);
+    }
+    return c;
 }
 float GGX(float nh, float a) {
     float a2 = a * a;
@@ -451,6 +465,11 @@ PO ps(VO i) {
     float3 light = sunI * (0.3 + 0.7 * saturate(sun.y)) + amb.rgb * sun.w * 0.5;
     float3 body = lerp(deep.rgb, sss.rgb, s) * light;
     float3 col = body * (1.0 - F) + refl * F + spec * sunI;
+    // glitter: the sun caught by the small facets of the waves, sharp points of light within the broad highlight
+    if (wakec.y > 0) {
+        float g = pow(saturate(dot(R, sun.xyz)), 2500.0) * 30.0 * Fs * saturate(sun.y * 5.0);
+        col += sunI * g * (1.0 - saturate(dist / 6000.0));
+    }
 
     // foam: where the waves fold, and along the shore by the depth of the water over what is under it
     float shore_t = 1e9, depth = 1e9, ground_y = -1e9;
@@ -496,14 +515,18 @@ PO ps(VO i) {
             land = 1.0 - smoothstep(reach * 0.4, reach, m.y);
         }
     }
-    float zone = 1.0 - smoothstep(sw * 0.5, sw * 9.0, zone_depth);
+    float zone = 1.0 - smoothstep(sw * 0.5, sw * 6.0, zone_depth);
     // no shore near: no surf (a sandbar or reef out in the open sea)
     if (zone > 0) zone *= land >= 0 ? land : LandNear(p, depth);
     // the breakers' own foam wherever they are, however deep the water under them
     if (have_brk) zone = max(zone, brk.on);
+    // the finest foam (holes about a unit across) only where a pixel is small enough to show it: seen from the air it
+    // had become white speckle over the whole shallows, a cartoon's foam rather than the sea's (outside the branch:
+    // derivatives)
+    float fine = 1.0 - smoothstep(0.12, 0.5, length(fwidth(p.xz)));
     if (zone > 0) {
         float2 q = p.xz * 0.35;
-        float lace = ShoreNoise(q * 3.1 + float2(0, t * 0.08));
+        float lace = lerp(0.5, ShoreNoise(q * 3.1 + float2(0, t * 0.08)), fine);
         // breaking waves: long foam lines along the depth's contours, torn only here and there, each a bright crest
         // with a broad wash of foam behind it, rolling in to the beach
         float tear = saturate(ShoreNoise(p.xz * 0.048 + float2(t * 0.02, 0)) * 1.8 - 0.3);
@@ -543,12 +566,14 @@ PO ps(VO i) {
         } else if (land >= 0) {
             lines = 0;  // the shore map's breakers are the only waves: none further out than they start
         }
-        surf = saturate(lines + (edge + trail * 0.7) * step(0.001, shallow));
+        // foam in streaks and patches with water showing between, not a solid band
+        surf = saturate(lines * 0.7 + (edge * 0.8 + trail * 0.45) * step(0.001, shallow));
     }
     float fm = saturate(smoothstep(0.25, 0.9, foam * deep.w) + saturate(wake_foam) * 0.85 + surf * saturate(deep.w));
     float3 foam_col = 0.95 * (sunI * saturate(dot(N, sun.xyz) * 0.6 + 0.4) * 0.15 + amb.rgb * sun.w * 0.7);
     // the shallows: brighter, greener water over the sand
-    col = lerp(col, col * 0.6 + sss.rgb * light * 1.6, shallow * 0.6);
+    // (a hint of it: stronger, the whole coast glowed a flat, poster-like cyan)
+    col = lerp(col, col * 0.75 + sss.rgb * light * 1.2, shallow * 0.4);
     col = lerp(col, foam_col, fm);
 
     // the game's fog, as its terrain gets it
@@ -569,6 +594,15 @@ PO ps(VO i) {
                               : 1.0;
     // soft where the water meets the sand along the view, not a hard cut
     if (depth < 1e8) alpha *= smoothstep(0.0, 0.6, shore_t);
+    // the caustics on the sand under the see-through shallows: light added to the water's colour so that, blended at
+    // its alpha, it shows on the seabed behind it; strongest a little under the surface, none where foam covers it
+    if (wakec.y > 0 && depth < 1e8) {
+        float cw = shallow * smoothstep(0.05, 0.5, depth) * (1.0 - fm) * saturate(sun.y * 4.0);
+        if (cw > 0.001) {
+            float c = CausticNet(ground_xz, t) * cw;
+            col += sunI * c * 0.05 * min((1.0 - alpha) / max(alpha, 0.1), 4.0);
+        }
+    }
     col = 1.0 - exp(-col * amb.w);
     PO o;
     o.c = float4(pow(col, 1.0 / 2.2), alpha);
@@ -804,7 +838,7 @@ bool ModernWater::Init(ID3D12Device* dev, ID3D12CommandQueue* queue, const Devic
             D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
             pd.pRootSignature = cs_root_.Get();
             pd.CS = {b->GetBufferPointer(), b->GetBufferSize()};
-            return SUCCEEDED(dev_->CreateComputePipelineState(&pd, IID_PPV_ARGS(&out)));
+            return SUCCEEDED(CreateComputeCached(dev_.Get(), pd, &out));
         };
         if (!make(init.Get(), cs_init_) || !make(time.Get(), cs_time_) || !make(ffth.Get(), cs_fft_h_) ||
             !make(fftv.Get(), cs_fft_v_) || !make(assemble.Get(), cs_assemble_))
@@ -1073,7 +1107,7 @@ ID3D12PipelineState* ModernWater::ReflectPipeline(DXGI_FORMAT fmt) {
     d.NumRenderTargets = 1;
     d.RTVFormats[0] = fmt;
     d.SampleDesc.Count = 1;
-    if (FAILED(dev_->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso)))) {
+    if (FAILED(CreatePipelineCached(dev_.Get(), d, &pso))) {
         LOGE("modern water: reflection pipeline for format %u failed", uint32_t(fmt));
         return nullptr;
     }
@@ -1181,7 +1215,7 @@ ID3D12PipelineState* ModernWater::Pipeline(DXGI_FORMAT fmt, bool swash) {
     d.RTVFormats[0] = fmt;
     d.RTVFormats[1] = kInfoFormat;
     d.SampleDesc.Count = 1;
-    if (FAILED(dev_->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso)))) {
+    if (FAILED(CreatePipelineCached(dev_.Get(), d, &pso))) {
         LOGE("modern water: pipeline for format %u failed", uint32_t(fmt));
         return nullptr;
     }
@@ -1300,7 +1334,8 @@ void ModernWater::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, const View
     c.fogp[1] = env ? 1.0f : 0.0f;
     c.fogp[2] = float(std::fmod(p.seconds, 3600.0));
     c.fogp[3] = 3.5f;  // how deep the surf and the shallows reach (units of water over the ground)
-    const float deep[3] = {0.0015f, 0.0075f, 0.014f}, sss[3] = {0.015f, 0.075f, 0.068f};
+    // the scattering a little less green and bright: the sea had looked painted turquoise
+    const float deep[3] = {0.0015f, 0.0075f, 0.014f}, sss[3] = {0.013f, 0.058f, 0.058f};
     for (int k = 0; k < 3; k++) {
         c.deep[k] = deep[k];
         c.sss[k] = sss[k];
@@ -1319,6 +1354,7 @@ void ModernWater::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, const View
     }
     uint32_t wn = p.wakes ? std::min(p.wake_count, kWakes) : 0;
     c.wakec[0] = float(wn);
+    c.wakec[1] = app::Get().water_caustics ? 1.0f : 0.0f;
     if (wn) std::memcpy(c.wake, p.wakes, wn * 8 * sizeof(float));
     uint32_t cs = frame % kCbSlots;
     std::memcpy(cb_map_ + cs * kCbSize, &c, sizeof(c));

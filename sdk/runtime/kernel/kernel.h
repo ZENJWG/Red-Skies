@@ -211,6 +211,10 @@ const std::string& KeptPicture();
 // event and the old instance, waiting in Relaunch with its window still up, exits.
 std::wstring HandoverEvent(unsigned long process);
 inline std::atomic<bool> g_relaunching{false};
+// the region of the level this process loaded, from its file's name (files.cpp): 0 none yet or the hub and menus,
+// 1 Sea Haven (SH_), 2 Arixo (AX_), 3 Chicago (CH_), 4 the Lost City (LC_), 5 the final battle; for the colour grade
+inline std::atomic<int> g_level_region{0};
+void NoteOpenedFile(const std::string& name);
 
 using KernelFn = void (*)(X86Context& ctx, uint8_t* base);
 void RegisterExport(uint32_t ordinal, const char* name, KernelFn fn);

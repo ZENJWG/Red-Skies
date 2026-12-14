@@ -106,6 +106,7 @@ void Load() {
     s.lens_water = t["lens_water"].value_or(s.lens_water);
     s.modern_boost = t["modern_boost"].value_or(s.modern_boost);
     s.soft_particles = t["soft_particles"].value_or(s.soft_particles);
+    s.soft_particle_depth = std::clamp(t["soft_particle_depth"].value_or(s.soft_particle_depth), 25u, 400u);
     s.motion_blur = t["motion_blur"].value_or(s.motion_blur);
     s.motion_blur_strength = std::min(t["motion_blur_strength"].value_or(s.motion_blur_strength), 200u);
     s.bloom = t["bloom"].value_or(s.bloom);
@@ -121,6 +122,18 @@ void Load() {
     s.surface_detail = t["surface_detail"].value_or(s.surface_detail);
     s.surface_detail_strength = std::min(t["surface_detail_strength"].value_or(s.surface_detail_strength), 200u);
     s.film_look = t["film_look"].value_or(s.film_look);
+    s.region_grade = t["region_grade"].value_or(s.region_grade);
+    s.region_grade_strength = std::min(t["region_grade_strength"].value_or(s.region_grade_strength), 100u);
+    s.lens_softness = std::min(t["lens_softness"].value_or(s.lens_softness), 100u);
+    s.shockwaves = t["shockwaves"].value_or(s.shockwaves);
+    s.explosion_debris = t["explosion_debris"].value_or(s.explosion_debris);
+    s.debris_amount = std::clamp(t["debris_amount"].value_or(s.debris_amount), 25u, 200u);
+    s.light_halos = std::min(t["light_halos"].value_or(s.light_halos), 200u);
+    s.glossy_planes = t["glossy_planes"].value_or(s.glossy_planes);
+    s.water_caustics = t["water_caustics"].value_or(s.water_caustics);
+    s.foliage_sway = std::min(t["foliage_sway"].value_or(s.foliage_sway), 200u);
+    s.vapour_trails = t["vapour_trails"].value_or(s.vapour_trails);
+    s.light_shafts = std::min(t["light_shafts"].value_or(s.light_shafts), 200u);
     if (s.film_look != "technicolor" && s.film_look != "newsreel" && s.film_look != "noir" && s.film_look != "vivid")
         s.film_look = "off";
     s.film_grain = std::min(t["film_grain"].value_or(s.film_grain), 100u);
@@ -143,7 +156,9 @@ void Load() {
     s.hdr_peak = std::min(t["hdr_peak"].value_or(s.hdr_peak), 10000u);
     s.hdr_highlights = std::min(t["hdr_highlights"].value_or(s.hdr_highlights), 100u);
     s.modern_fog = t["modern_fog"].value_or(s.modern_fog);
+    s.fast_clouds = t["fast_clouds"].value_or(s.fast_clouds);
     s.fog_distance = std::min(t["fog_distance"].value_or(s.fog_distance), 200000u);
+    s.horizon_haze = std::min(t["horizon_haze"].value_or(s.horizon_haze), 100u);
     s.draw_distance = std::clamp(t["draw_distance"].value_or(s.draw_distance), 100u, 500u);
     s.rt_reflections = t["rt_reflections"].value_or(s.rt_reflections);
     s.modern_water = t["modern_water"].value_or(s.modern_water);
@@ -250,6 +265,7 @@ toml::table Table() {
                   {"lens_water", s.lens_water},
                   {"modern_boost", s.modern_boost},
                   {"soft_particles", s.soft_particles},
+                  {"soft_particle_depth", int64_t(s.soft_particle_depth)},
                   {"motion_blur", s.motion_blur},
                   {"motion_blur_strength", s.motion_blur_strength},
                   {"bloom", s.bloom},
@@ -267,6 +283,18 @@ toml::table Table() {
                   {"film_look", s.film_look},
                   {"film_grain", s.film_grain},
                   {"vignette", s.vignette},
+                  {"region_grade", s.region_grade},
+                  {"region_grade_strength", int64_t(s.region_grade_strength)},
+                  {"lens_softness", int64_t(s.lens_softness)},
+                  {"shockwaves", s.shockwaves},
+                  {"explosion_debris", s.explosion_debris},
+                  {"debris_amount", int64_t(s.debris_amount)},
+                  {"light_halos", int64_t(s.light_halos)},
+                  {"glossy_planes", s.glossy_planes},
+                  {"water_caustics", s.water_caustics},
+                  {"foliage_sway", int64_t(s.foliage_sway)},
+                  {"vapour_trails", s.vapour_trails},
+                  {"light_shafts", int64_t(s.light_shafts)},
                   {"depth_of_field", s.depth_of_field},
                   {"rain", s.rain},
                   {"exhaust_haze", s.exhaust_haze},
@@ -278,7 +306,9 @@ toml::table Table() {
                   {"hdr_peak", int64_t(s.hdr_peak)},
                   {"hdr_highlights", int64_t(s.hdr_highlights)},
                   {"modern_fog", s.modern_fog},
+                  {"fast_clouds", s.fast_clouds},
                   {"fog_distance", int64_t(s.fog_distance)},
+                  {"horizon_haze", int64_t(s.horizon_haze)},
                   {"draw_distance", int64_t(s.draw_distance)},
                   {"rt_reflections", s.rt_reflections},
                   {"modern_water", s.modern_water},

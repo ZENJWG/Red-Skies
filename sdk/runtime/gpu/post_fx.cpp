@@ -116,6 +116,10 @@ void Contrails::Update(const Craft* c, size_t n, double now, float dt, const flo
         if (in > 0.5f) in_cloud_++;
         tr.wet = in > tr.wet ? in : tr.wet + (in - tr.wet) * (1 - std::exp(-dt * 1.2f));
         float want = tr.speed < 40.0f ? 0.0f : tr.wet * (0.5f + 0.5f * Smooth(2.0f, 6.0f, tr.g));
+        // out of the clouds: a hard, fast turn pulls vapour off the tips (the air's pressure drops over the wing and
+        // its damp condenses), from about 4.5 g, full at 8, more in damp air
+        if (turn_vapour_ >= 0 && tr.speed > 60.0f)
+            want = std::max(want, Smooth(4.5f, 8.0f, tr.g) * (0.35f + 0.45f * turn_vapour_));
         tr.intensity += (want - tr.intensity) * (1 - std::exp(-dt * (want > tr.intensity ? 12.0f : 5.0f)));
 
         // the wings: the plane's own axes when the game's turn of it was found (src/common/aircraft.cpp), else from
@@ -569,7 +573,9 @@ float4 psexpose(float4 pos : SV_Position) : SV_Target {
 }
 // everything onto the frame: t0 the frame, t1 the bloom (alpha the exposure), t2 the god rays (alpha the sun's
 // visibility). k0 1 / size, bloom strength, rays strength; k1 sun uv, on screen, aspect; k2 sun colour, flare on;
-// k3 exposure on, flare strength
+// k3 exposure on, flare strength; k4 film look, grain, vignette, time; k5 to k8 explosions' shockwaves (centre uv,
+// radius, strength); k9 the region grade's shadow tint and strength, k10 its highlight tint and saturation, k11 lens
+// softness, the grade's contrast and lift
 float3 shoulder(float3 x) {
     float s = 0.8;
     return x <= s ? x : s + (1 - s) * (1 - exp(-(x - s) / (1 - s)));
@@ -577,7 +583,32 @@ float3 shoulder(float3 x) {
 float ring(float r, float at, float w) { return exp(-pow((r - at) / w, 2)); }
 float4 pscomposite(float4 pos : SV_Position) : SV_Target {
     float2 uv = pos.xy * k[0].xy;
+    float2 asp1 = float2(k[1].w, 1);
+    // shockwaves: a thin ring of bent air running out from each explosion, the frame behind it pushed outward
+    float2 duv = 0;
+    [unroll] for (int s = 0; s < 4; s++) {
+        float4 sw = k[5 + s];
+        if (sw.w <= 0 || sw.z <= 0) continue;
+        float2 d = (uv - sw.xy) * asp1;
+        float r = length(d);
+        float x = (r - sw.z) / max(sw.z * 0.16, 1e-4);
+        float band = exp(-x * x) * x;  // pushed out just behind the front, pulled in just before it
+        duv += (r > 1e-5 ? d / r : 0) * band * sw.w * 0.01 / asp1;
+    }
+    // lens softness: the edges a little soft, as an old lens; the middle untouched
+    float2 cv = (uv - 0.5) * asp1;
+    float soft = k[11].x * saturate(dot(cv, cv) * 2.2 - 0.08);
     float4 c0 = t0.Load(int3(pos.xy, 0));
+    if (any(duv != 0) || soft > 0.002) {
+        float2 u2 = clamp(uv - duv, k[0].xy * 0.5, 1 - k[0].xy * 0.5);
+        c0 = t0.SampleLevel(ls, u2, 0);
+        if (soft > 0.002) {
+            float2 o = k[0].xy * (1.0 + 3.0 * soft);
+            float3 b = t0.SampleLevel(ls, u2 + o, 0).rgb + t0.SampleLevel(ls, u2 - o, 0).rgb +
+                       t0.SampleLevel(ls, u2 + float2(o.x, -o.y), 0).rgb + t0.SampleLevel(ls, u2 + float2(-o.x, o.y), 0).rgb;
+            c0.rgb = lerp(c0.rgb, b * 0.25, saturate(soft) * 0.85);
+        }
+    }
     float3 c = lin(c0.rgb);
     float4 bl = t1.SampleLevel(ls, uv, 0);
     float4 gr = t2.SampleLevel(ls, uv, 0);
@@ -629,6 +660,18 @@ float4 pscomposite(float4 pos : SV_Position) : SV_Target {
         c = saturate((c - 0.5) * 1.08 + 0.5);
     }
     c = saturate(c);
+    // the region's grade, after the film look: shadows and highlights tinted apart, saturation, contrast about the
+    // middle grey and a lift of the darks, by its strength (k9.w)
+    if (k[9].w > 0) {
+        float lg = luma(c);
+        float3 g = c * lerp(k[9].rgb, k[10].rgb, smoothstep(0.05, 0.75, lg));
+        g = max(lerp(luma(g), g, k[10].w), 0);
+        float3 pg = pow(g, 1.0 / 2.2);
+        pg = (pg - 0.45) * k[11].y + 0.45;
+        pg = pg + k[11].z * (1 - pg);
+        g = pow(saturate(pg), 2.2);
+        c = lerp(c, saturate(g), k[9].w);
+    }
     if (k[4].z > 0) {
         float2 v = (uv - 0.5) * float2(k[1].w, 1);
         c *= 1 - k[4].z * 0.55 * pow(saturate(length(v) / 0.95), 2.2);

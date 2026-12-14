@@ -101,6 +101,10 @@ Settings (saved to settings.toml next to the program; the launcher writes it)
                               stays right at any of them.
   Camera sway                 the camera's turbulence sway: lower it, or turn it off, if the motion makes you
                               feel sick (100% is the original)
+  Alive camera                On (default): the camera reacts to your plane: it leans into turns, kicks with
+                              your guns, thumps with rockets, shakes when you are hit or crash and pulls back
+                              when you boost. Alive camera motion (turns, speed, drift) and Alive camera
+                              shake (guns, hits, boost) each go from Off to 200%.
   Field of view               80% to 130% of the original view; wider can help with motion sickness.
                               On a widescreen or ultrawide monitor (up to 32:9) the 3D view fills the
                               screen at its true shape.

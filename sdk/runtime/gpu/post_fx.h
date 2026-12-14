@@ -60,7 +60,10 @@ public:
     // cloud: the clouds' density at each unit (ModernSky::DensityAt), below 0 when not known; null: none known.
     // Vapour trails only in clouds, and for a moment after leaving one
     void Update(const Craft* c, size_t n, double now, float dt, const float* cloud);
+    // wingtip vapour in hard turns out of the clouds too: humid 0 (dry, clear) to 1 (grey, damp air); below 0 off
+    void SetTurnVapour(float humid) { turn_vapour_ = humid; }
     int InCloud() const { return in_cloud_; }
+    float turn_vapour_ = -1.0f;
     // the pass's tubes, nearest and densest first: p0 r0 | p1 r1 | alpha0 alpha1 age0 age1
     uint32_t Segments(float* out, const float eye[3]) const;
     size_t Tracked() const { return tracks_.size(); }

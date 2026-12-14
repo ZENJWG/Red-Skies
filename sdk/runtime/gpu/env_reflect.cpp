@@ -1,4 +1,5 @@
 #include "gpu/env_reflect.h"
+#include "gpu/pso_cache.h"
 
 #include <cstring>
 #include <string>
@@ -30,7 +31,7 @@ cbuffer P : register(b0) {
     row_major float4x4 vp;
     row_major float4x4 inv_vp;
     float4 eye, sun, sun_col, amb, size;
-    float4 misc;  // x: the sky map is there, y: the sky's exposure
+    float4 misc;  // x: the sky map is there, y: the sky's exposure, z: glossy (Fresnel and the sun's glint)
 };
 static const float PI = 3.14159265;
 // the sky a ray that hits nothing sees, as display colour: the modern sky's own, or the level's light without it.
@@ -108,6 +109,18 @@ float4 ps(O i) : SV_Target {
     float3 col = SkyOver(R, spread);  // a miss: the sky, never the game's cube map
     float3 p = WorldAt(i.p.xy, d);
     float dist = length(eye.xyz - p);
+    // glossy: as real paint, lacquer and metal, more of the reflection at grazing angles and less face on (Schlick's
+    // Fresnel, about the game's own weight: from 0.7 of it face on to nearly twice it at a glancing angle). The
+    // normal is half way between the reflection and the eye
+    float glint = 0;
+    if (misc.z > 0) {
+        float3 V = normalize(eye.xyz - p);
+        float3 N = normalize(R + V);
+        float f = pow(1.0 - saturate(dot(N, V)), 5.0);
+        w *= lerp(0.7, 1.9, f);
+        // the sun's own glint where the reflection looks into it (checked below: only when the ray met nothing)
+        glint = pow(saturate(dot(R, sun.xyz)), 900.0) * 6.0 * saturate(sun.y * 6.0);
+    }
     RayDesc r;
     r.Origin = p + R * (0.05 + dist * 0.002);
     r.Direction = R;
@@ -120,6 +133,7 @@ float4 ps(O i) : SV_Target {
     q.TraceRayInline(scene, 0, 0x01, r);
     q.Proceed();
     if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+        glint = 0;
         float t = q.CommittedRayT();
         float3 h = r.Origin + R * t;
         bool found = false;
@@ -179,6 +193,7 @@ float4 ps(O i) : SV_Target {
     const float3 Y = float3(0.2126, 0.7152, 0.0722);
     float lg = dot(game, Y), lc = dot(col, Y);
     col *= min(lg * 1.25 / max(lc, 1e-3), 1.0);
+    col += sun_col.rgb * glint;  // past the matching: the game's dim cube never had the sun's disc
     float3 base = colour.Load(int3(px, 0)).rgb;
     if (e.y & 0x40000000u) {
         // modulating: the target was times (neutral + weight x (cube - neutral)); the cube's place taken by col
@@ -305,7 +320,7 @@ ID3D12PipelineState* EnvReflect::Pipeline(DXGI_FORMAT fmt) {
     d.NumRenderTargets = 1;
     d.RTVFormats[0] = fmt;
     d.SampleDesc.Count = 1;
-    if (FAILED(dev_->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso)))) {
+    if (FAILED(CreatePipelineCached(dev_.Get(), d, &pso))) {
         LOGE("env reflections: pipeline for format %u failed", uint32_t(fmt));
         return nullptr;
     }

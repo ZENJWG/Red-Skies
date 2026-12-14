@@ -326,11 +326,23 @@ bool ReadGameFile(const std::string& xbox_path, std::vector<uint8_t>& out) {
 
 // exports
 
+// a level's file names its region (the menus and the Pandora hub name none)
+void NoteOpenedFile(const std::string& name) {
+    size_t slash = name.find_last_of("\\/");
+    std::string base = name.substr(slash == std::string::npos ? 0 : slash + 1);
+    for (char& c : base) c = char(std::tolower(uint8_t(c)));
+    if (base.size() < 5 || base.compare(base.size() - 4, 4, ".bin") != 0) return;
+    int region = base.rfind("sh_", 0) == 0 ? 1 : base.rfind("ax_", 0) == 0 ? 2 : base.rfind("ch_", 0) == 0 ? 3
+               : base.rfind("lc_", 0) == 0 ? 4 : base.rfind("final_", 0) == 0 ? 5 : 0;
+    if (region && g_level_region.exchange(region) != region) LOGR("level: %s (region %d)", base.c_str(), region);
+}
+
 KERNEL_EXPORT(190, NtCreateFile, 9) {
     uint32_t handle_out = a[0], access = a[1], attrs = a[2], iosb = a[3], disposition = a[7], options = a[8];
     (void)access;
     uint32_t root;
     std::string name = ObjectName(attrs, &root);
+    NoteOpenedFile(name);
     Target t = Resolve(name, root);
     if (t.disc) return OpenOnDisc(t.entry, name, handle_out, iosb, disposition, options);
     const std::string& host = t.host;
@@ -435,6 +447,7 @@ KERNEL_EXPORT(202, NtOpenFile, 6) {
     uint32_t handle_out = a[0], attrs = a[2], iosb = a[3], options = a[5];
     uint32_t root;
     std::string name = ObjectName(attrs, &root);
+    NoteOpenedFile(name);
     Target t = Resolve(name, root);
     if (t.disc) return OpenOnDisc(t.entry, name, handle_out, iosb, 1, options);
     const std::string& host = t.host;

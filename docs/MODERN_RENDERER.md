@@ -536,6 +536,39 @@ behind it instead of cutting a hard line into the ground, the sea or a hull (`so
   d = zparams.x (zparams.y / w - 1), so w = x y / (d + x). The fade runs over 2% of the distance (2 to 40 units). The
   sky (d 0) does not fade anything.
 
+## Explosion debris (`gpu/debris.{h,cpp}`, `explosion_debris`, `debris_amount`)
+
+Sparks, embers and smoke of the renderer's own around the game's explosions and fires; the game's particles are left
+as they are. It needs the effect lights, which find the sources.
+
+- **Sources:** `FxSmooth` already tracks the effect lights from frame to frame. A large additive flash (`brief`) that
+  has just appeared is an explosion: one burst, its size the light's reach / 5, its id kept. If that flash is still
+  there after 2.5 s it was a lamp, not an explosion, and its particles are removed (`Linger`). An alpha blended fire
+  light (`fire`) that burns on emits smoke puffs (about 3 a second) and embers (about 1 a second), within 4000 units.
+- **Burst:** about 42 sparks (fast, falling, drag, 0.45 to 1.35 s), 20 embers (slower, rising a little, fluttering,
+  2 to 4.8 s) and 14 smoke puffs (in a ring around the centre, rising and growing, 7 to 13 s), times
+  `debris_amount`. Their speeds and sizes follow the explosion's size.
+- **Time:** the game's clock (`g_game_clock`), so they stop while it is paused; a clock that goes back (a new level)
+  clears them. The smoke and embers drift with the level's wind.
+- **Drawing:** `DebrisApply` in `PostWorld`, after the sky's overlay (fog), one instanced draw of camera-facing quads
+  (6 vertices each) into the world's target, at most `Debris::kMax` (480) particles. They are sorted back to front and
+  read from the constant buffer (16 header float4s, then 4 per particle). Sparks are drawn as streaks along their
+  motion. The blend is premultiplied: sparks and embers add light (alpha 0), smoke covers.
+- **Look:** smoke is lit in linear light by the sun (a sphere's normal across the puff), the sky's light, and the sun
+  through its thin edge, and glows from the fire inside while it is young. Every particle fades softly against the
+  depth (a wider fade for smoke), near the camera, and toward the fog's distance.
+
+## Pipelines kept between runs (`gpu/pso_cache.h`)
+
+Every level is a new process, so every pipeline was made again at each level's start. `PsoLibrary` (an
+`ID3D12PipelineLibrary` saved as `shadercache/pipelines.bin`) already kept the game's own draws' pipelines.
+`CreatePipelineCached` and `CreateComputeCached` put the renderer's own passes through it too: sky, water, shadows,
+GI, reflections, camera effects, blits and debris. Each is keyed by its shaders' bytes and its description's states,
+and `LoadGraphicsPipeline` checks the rest. The library is written on a worker a few seconds after the last new one.
+
+The texture pack goes onto the GPU at most 16 MB and 3 ms a frame (`LatchPackImage`). Until then the game's own copy
+is drawn.
+
 ## Boost effect
 
 The game's boost draws `shimmer.psh` over a boosting plane: a pretransformed quad, stage 0 a bump map, stage 1

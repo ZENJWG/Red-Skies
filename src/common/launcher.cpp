@@ -49,6 +49,7 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM,
 #include "fps_overlay.h"
 #include "frame_rate.h"
 #include "free_cam.h"
+#include "alive_cam.h"
 #include "steam_shortcut.h"
 
 namespace launcher {
@@ -187,6 +188,7 @@ const Choice kAniso[] = {{0, "Game default"}, {2, "2x"}, {4, "4x"}, {8, "8x"}, {
 const Choice kFps[] = {{30, "30 (original)"}, {60, "60"}, {120, "120"}, {144, "144"}, {165, "165"}, {240, "240"}};
 const Choice kFovs[] = {{80, "80%"}, {90, "90%"}, {100, "100% (original)"}, {110, "110%"}, {120, "120%"}, {130, "130%"}};
 const Choice kSways[] = {{0, "Off"}, {25, "25%"}, {50, "50%"}, {75, "75%"}, {100, "100% (original)"}};
+const Choice kAlives[] = {{0, "Off"}, {25, "25%"}, {50, "50%"}, {75, "75%"}, {100, "100%"}, {150, "150%"}, {200, "200%"}};
 const Choice kDevices[] = {{0, "Auto"}, {1, "Controller"}, {2, "Keyboard and mouse"}};
 const Choice kKeyPlayers[] = {{1, "Player 1"}, {2, "Player 2"}, {3, "Player 3"}, {4, "Player 4"}};
 const Choice kMouseModes[] = {{0, "Off"}, {1, "Left stick (steer)"}, {2, "Right stick (roll, maneuvers)"}};
@@ -225,7 +227,7 @@ enum Row {
     kAspect, kDisplayMode, kFpsCounter, kFpsScale, kFrameRate, kHud, kHudScale, kShowHud, kRenderRes, kResolution,
     kVsync,
     // GRAPHICS
-    kDumpGame, kDumpCodec, kAntiAlias, kSway, kDrawDistance, kFov, kModernPage, kSharpen, kFiltering, kTextures,
+    kDumpGame, kDumpCodec, kAntiAlias, kSway, kAliveCam, kAliveMotion, kAliveShake, kDrawDistance, kFov, kModernPage, kSharpen, kFiltering, kTextures,
     kPreload, kVideoUpscale,
     // LAUNCHER
     kLauncherAtStart, kAddToSteam, kReset,
@@ -350,6 +352,9 @@ const char* Label(int row) {
         case kFpsScale: return "FPS counter size";
         case kShowHud: return "HUD";
         case kSway: return "Camera sway";
+        case kAliveCam: return "Alive camera";
+        case kAliveMotion: return "Alive camera motion";
+        case kAliveShake: return "Alive camera shake";
         case kFpsCounter: return "FPS counter";
         case kDevice: return "Input device";
         case kKeyPlayer: return "Keyboard player";
@@ -548,6 +553,9 @@ const char* Note(int row) {
         case kVsync: return "Wait for the monitor's refresh. Off can tear.";
         case kFrameRate: return "The game was made for 30. Higher is smoother; set it to your monitor's refresh.";
         case kSway: return "The camera's turbulence sway. Lower it if the motion makes you feel sick.";
+        case kAliveCam: return "The camera reacts to your plane: it leans into turns, kicks with your guns, shakes when you are hit or crash, and pulls back when you boost.";
+        case kAliveMotion: return "How much the camera leans, swings and drifts with your turns, pitch and speed.";
+        case kAliveShake: return "How hard your guns, rockets, hits, crashes and the afterburner shake the camera.";
         case kFov: return "How much of the world you see. Wider can help with motion sickness.";
         case kHud: return "On wide screens: Fit keeps the HUD and menus in shape, centered. Stretch fills the width.";
         case kShowHud: return "The game's HUD in missions: the radar, gauges, markers and messages. Off hides them for a clean view; the game's menus still show.";
@@ -633,6 +641,9 @@ std::string Value(int row) {
         case kVsync: return s.vsync ? "On" : "Off";
         case kFrameRate: return kFps[IndexOf(kFps, frame_rate::Fps())].label;
         case kSway: return kSways[IndexOf(kSways, std::min(frame_rate::g_sway, 100u))].label;
+        case kAliveCam: return alive_cam::g_on ? "On" : "Off";
+        case kAliveMotion: return kAlives[IndexOf(kAlives, alive_cam::g_motion)].label;
+        case kAliveShake: return kAlives[IndexOf(kAlives, alive_cam::g_shake)].label;
         case kFov: return kFovs[IndexOf(kFovs, widescreen::Fov())].label;
         case kHud: return s.fit_hud ? "Fit" : "Stretch";
         case kHudScale:
@@ -710,6 +721,9 @@ void Change(int row, int d) {
         case kVsync: s.vsync = !s.vsync; break;
         case kFrameRate: frame_rate::g_fps = Step(kFps, frame_rate::Fps(), d); break;
         case kSway: frame_rate::g_sway = Step(kSways, std::min(frame_rate::g_sway, 100u), d); break;
+        case kAliveCam: alive_cam::g_on = !alive_cam::g_on; break;
+        case kAliveMotion: alive_cam::g_motion = Step(kAlives, alive_cam::g_motion, d); break;
+        case kAliveShake: alive_cam::g_shake = Step(kAlives, alive_cam::g_shake, d); break;
         case kFov: widescreen::g_fov = Step(kFovs, widescreen::Fov(), d); break;
         case kHud: s.fit_hud = !s.fit_hud; break;
         case kHudScale: s.hud_scale = std::clamp(s.hud_scale + uint32_t(d * 10), 50u, 200u); break;
@@ -1012,6 +1026,7 @@ std::vector<PageOpt> ModernOptions() {
     o.push_back(Steps(nullptr, "Global illumination strength", "", s.rt_gi_strength, Range(0, 300, 25), "%u%%"));
     o.push_back(Toggle(nullptr, "Reflections", "Ray traced: the world reflected in the modern water and in shiny planes and metal, in place of the game's fake environment-map shine.", s.rt_reflections));
     o.push_back(Toggle(nullptr, "Cloud shadows", "The modern sky's clouds shadow the world.", s.cloud_shadows));
+    o.push_back(Toggle(nullptr, "Glossy planes", "With reflections: planes, metal and paint reflect more at grazing angles and less face on, as real gloss does.", s.glossy_planes));
     o.push_back(Toggle("SKY AND FOG", "Modern sky", "A physically based sky with volumetric clouds over the game's sky. F6 in game.", s.modern_sky));
     o.push_back(Pick(nullptr, "Weather", "Auto: each level's own sky sets the clouds, colours and wind. Fixed: the settings below.", s.weather,
                      {{"auto", "Each level's own"}, {"fixed", "Fixed"}}));
@@ -1020,24 +1035,33 @@ std::vector<PageOpt> ModernOptions() {
     o.push_back(Toggle(nullptr, "Sky dome", "With the modern sky: each level's own painted sky from the game (your texture pack's copy when there is one), laid on the sky as the game lays it, with the modern clouds tinted to match its painted clouds.", s.sky_dome));
     o.push_back(Steps(nullptr, "Sky dome strength", "How much of the level's painted sky shows over the modern atmosphere, and how far the modern clouds take on its colours.", s.sky_dome_strength, Range(0, 100, 10), "%u%%"));
     o.push_back(Steps(nullptr, "Cloud base", "The height of the cloud layer's base, about metres.", s.cloud_bottom, Range(500, 4000, 250), "%u"));
+    o.push_back(Toggle(nullptr, "Faster clouds", "Traces half of the sky's pixels each frame in a checkerboard and carries the rest over from the last frame: the sky and clouds cost about half the GPU time, for a little softness on fast moving cloud edges.", s.fast_clouds));
     o.push_back(Steps(nullptr, "Cloud top", "The height of the tallest clouds' tops.", s.cloud_top, Range(2000, 9000, 500), "%u"));
     o.push_back(Toggle(nullptr, "Modern fog", "With the modern sky: haze lit like the sky in place of the game's fog.", s.modern_fog));
     o.push_back(Toggle(nullptr, "Mountain mist", "With the modern sky and ray tracing: banks of mist on mountains, rock stacks and ridges, found from the level's own shape, and fog in the valleys at night and in grey weather. How much follows each level's weather.", s.terrain_mist));
     o.push_back(Steps(nullptr, "Mountain mist strength", "", s.terrain_mist_strength, Range(0, 300, 25), "%u%%"));
     o.push_back(Steps(nullptr, "Fog distance", "How far until the world fades out. Game: the level's own, times the draw distance.", s.fog_distance,
                       {0, 5000, 10000, 15000, 20000, 30000, 40000, 60000, 80000, 120000, 200000}, "%u", {{0, "Game"}}));
+    o.push_back(Steps(nullptr, "Light shafts", "With the modern fog: sunlight falls in shafts through the haze where the clouds open.", s.light_shafts, Range(0, 200, 25), "%u%%", {{0, "Off"}}));
+    o.push_back(Steps(nullptr, "Horizon haze", "With the modern fog: haze over the sky above the horizon, as thick as the fog at the horizon itself and thinning out higher up, so the far sea and land fade into the sky with no line. Higher reaches further up the sky; 0% leaves the sky clear.", s.horizon_haze, Range(0, 100, 10), "%u%%"));
     o.push_back(Toggle("WATER AND EFFECTS", "Modern water", "A simulated ocean with waves, foam and reflections in place of the game's sea. F11 in game.", s.modern_water));
     o.push_back(Steps(nullptr, "Wind", "The wind over the modern water, in m/s: sets the size of the waves.", s.water_wind, Range(1, 30, 1), "%u m/s"));
     o.push_back(Steps(nullptr, "Choppiness", "How sharp the wave crests are.", s.water_choppiness, Range(0, 200, 10), "%u%%"));
     o.push_back(Steps(nullptr, "Foam", "Whitecaps and foam along the shore.", s.water_foam, Range(0, 100, 10), "%u%%"));
+    o.push_back(Toggle(nullptr, "Caustics", "Rippling sunlight on the seabed in the shallows, and a sharper glitter of the sun on the waves.", s.water_caustics));
     o.push_back(Toggle(nullptr, "Spray and wakes", "Spray and wakes from planes and boats low over the sea.", s.water_spray));
     o.push_back(Steps(nullptr, "Sea spray strength", "How much and how high the sea sprays up when you fly low and fast over it, and how wet it gets the lens.", s.spray_strength, Range(0, 400, 25), "%u%%"));
     o.push_back(Toggle(nullptr, "Water on the lens", "Water running off the camera after spray and rain, in place of the game's droplets.", s.lens_water));
     o.push_back(Steps(nullptr, "Lens droplet density", "How many drops gather and run on the lens when it gets wet. 0% leaves only the splash of a soaking.", s.lens_water_density, Range(0, 300, 25), "%u%%"));
     o.push_back(Toggle(nullptr, "Modern boost effect", "Boosting: heat haze behind the plane and a speed blur at full resolution, in place of the game's low resolution shimmer.", s.modern_boost));
-    o.push_back(Toggle(nullptr, "Soft particles", "Smoke, fire, explosions and spray fade where they meet the ground, the sea or a plane instead of cutting a hard edge.", s.soft_particles));
+    o.push_back(Toggle(nullptr, "Soft particles", "Smoke, fire, explosions, spray, dust and scorch marks are drawn as round puffs with depth instead of flat cards: they fade into the ground, the sea or a plane along their own shape instead of cutting a hard edge, and fade as the camera flies into them.", s.soft_particles));
+    o.push_back(Steps(nullptr, "Soft particle depth", "How deep each puff is: higher melts effects further into what they touch.", s.soft_particle_depth, Range(25, 400, 25), "%u%%"));
     o.push_back(Toggle(nullptr, "Effect lights", "Fire, explosions, tracers and muzzle flashes light the world around them.", s.effect_lights));
     o.push_back(Steps(nullptr, "Effect light strength", "", s.effect_light_strength, Range(0, 300, 25), "%u%%"));
+    o.push_back(Steps(nullptr, "Light halos", "With effect lights: lamps, searchlights and fires glow through fog and haze, most at night.", s.light_halos, Range(0, 200, 25), "%u%%", {{0, "Off"}}));
+    o.push_back(Toggle(nullptr, "Explosion shockwaves", "With effect lights: an explosion sends out a ring of bent air.", s.shockwaves));
+    o.push_back(Toggle(nullptr, "Explosion debris", "With effect lights: explosions throw sparks and embers and leave smoke that lingers in the wind; burning wrecks smoke.", s.explosion_debris));
+    o.push_back(Steps(nullptr, "Debris amount", "How many sparks, embers and smoke puffs each explosion and fire gives.", s.debris_amount, Range(25, 200, 25), "%u%%", {}));
     o.push_back(Toggle("CAMERA AND LIGHT", "Motion blur", "The world blurs with the camera's speed and turns. The plane you follow stays sharp.", s.motion_blur));
     o.push_back(Steps(nullptr, "Motion blur strength", "", s.motion_blur_strength, Range(0, 200, 25), "%u%%"));
     o.push_back(Toggle(nullptr, "Bloom", "Bright light glows: the sun, explosions, fire, tracers and the boost flame.", s.bloom));
@@ -1052,6 +1076,9 @@ std::vector<PageOpt> ModernOptions() {
                       {"noir", "Black and white"}, {"vivid", "Vivid"}}));
     o.push_back(Steps(nullptr, "Film grain", "", s.film_grain, Range(0, 100, 10), "%u%%", {{0, "Off"}}));
     o.push_back(Steps(nullptr, "Vignette", "Darker corners, like an old lens.", s.vignette, Range(0, 100, 10), "%u%%", {{0, "Off"}}));
+    o.push_back(Steps(nullptr, "Lens softness", "The picture's edges a little soft, like an old lens; the middle stays sharp.", s.lens_softness, Range(0, 100, 10), "%u%%", {{0, "Off"}}));
+    o.push_back(Toggle(nullptr, "Region colour grade", "Each region its own mood: warm tropical Sea Haven, dusty amber Arixo, cool smoggy Chicago, humid green Lost City. Grey weather mutes it.", s.region_grade));
+    o.push_back(Steps(nullptr, "Region grade strength", "", s.region_grade_strength, Range(0, 100, 10), "%u%%"));
     o.push_back(Toggle("SURFACES AND WEATHER", "Surface detail", "Relief from the textures themselves: rock, ground, buildings and panels catch the sun on one side and shade on the other.", s.surface_detail));
     o.push_back(Steps(nullptr, "Surface detail strength", "", s.surface_detail_strength, Range(0, 200, 25), "%u%%"));
     o.push_back(Toggle(nullptr, "Smoke lighting", "Smoke and dust lit by the sun: bright edges on its side, darker cores, glowing when you look toward the sun.", s.smoke_lighting));
@@ -1059,6 +1086,8 @@ std::vector<PageOpt> ModernOptions() {
                      {{"auto", "Auto (stormy skies)"}, {"on", "Always"}, {"off", "Off"}}));
     o.push_back(Toggle(nullptr, "Exhaust heat haze", "The air shimmers behind the planes' engines.", s.exhaust_haze));
     o.push_back(Toggle(nullptr, "Contrails", "Vapour trails from the wingtips of planes flying through clouds (needs the modern sky's clouds).", s.contrails));
+    o.push_back(Toggle(nullptr, "Wingtip vapour", "With contrails: hard, high-g turns pull vapour off the wingtips in any sky, more in humid, grey weather.", s.vapour_trails));
+    o.push_back(Steps(nullptr, "Foliage sway", "Trees and bushes sway gently in the wind.", s.foliage_sway, Range(0, 200, 25), "%u%%", {{0, "Off"}}));
     o.push_back(Pick("HDR", "HDR", "Auto: HDR10 while Windows HDR is on for the game's display.", s.hdr, {{"auto", "Auto"}, {"off", "Off"}}));
     o.push_back(Steps(nullptr, "Paper white", "How bright the game's white is, in nits.", s.hdr_paper_white, Range(80, 500, 10), "%u nits"));
     o.push_back(Steps(nullptr, "Peak brightness", "The brightest highlight. Display: your display's own peak.", s.hdr_peak,
@@ -1145,7 +1174,7 @@ const std::vector<Tab>& Tabs() {
         {"Game", {kGame, kAddToSteam, kLauncherAtStart, kReset, kQuit}},
         {"Display", {kDisplayMode, kResolution, kAspect, kShowHud, kHud, kHudScale, kRenderRes, kFrameRate, kVsync,
                      kFpsCounter, kFpsScale}},
-        {"Graphics", {kModernPage, kAntiAlias, kSharpen, kFiltering, kDrawDistance, kFov, kSway, kTextures,
+        {"Graphics", {kModernPage, kAntiAlias, kSharpen, kFiltering, kDrawDistance, kFov, kSway, kAliveCam, kAliveMotion, kAliveShake, kTextures,
                       kPreload, kVideoUpscale, kDumpGame, kDumpCodec}},
         {"Controls", {kDevice, kBindings, kKeyPlayer, kMouseMode, kMouse, kMousePitch, kTriggers, kCrash, kFreeCamPage}},
         {"Sound & language", {kAudioOut, kLanguage, kSubsPage}},

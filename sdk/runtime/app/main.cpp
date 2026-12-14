@@ -40,6 +40,19 @@ bool g_apply_posted = false;  // a display apply is waiting in the queue or runn
 
 // crash dump in CrashDumps beside the exe
 LONG WINAPI WriteCrashDump(EXCEPTION_POINTERS* e) {
+    // handing over to the next process (a level or the menus: the Xbox rebooted there): the game's other threads run
+    // on while this one is torn down, and one of them faults on what is already gone. That is no crash to report: a
+    // 133 MB dump each time slowed every loading screen and filled the disk, and this window closed before the next
+    // one showed. The thread is parked; the handover ends the process as it would have
+    if (kernel::g_relaunching.load() && kernel::Current()) {
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true)) {
+            LOGR("relaunch: a game thread faulted during the handover (exception %08lX); parked",
+                 e && e->ExceptionRecord ? e->ExceptionRecord->ExceptionCode : 0ul);
+            logx::Flush();
+        }
+        for (;;) Sleep(INFINITE);
+    }
     // the dump holds no guest memory: the guest registers and return addresses go to the log
     if (kernel::Thread* t = kernel::Current(); e && t && t->ctx) {
         auto* r = e->ExceptionRecord;

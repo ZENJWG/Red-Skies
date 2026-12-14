@@ -59,6 +59,7 @@ const char* kCommonTail = R"(    float4 spread[4];
     float4 jitter;
     float4 sunfx;
     float4 sunfx2;
+    float4 sway;
 };
 )";
 
@@ -242,6 +243,17 @@ const char* kVsEpilogue = R"(
     if (all(clip_zv == clip_wv)) {
         float scale = c[58].z * surf.z;
         wz = scale * dot(clip_wv, clip_wr - clip_zr) + q.w * (1 - scale - c[59].z * surf.z);
+    }
+    // foliage sway (sway.x the amplitude in world units, 0 for anything not a tree or bush; y the time; z clip x
+    // per world unit): each leaf card moved side to side by slow gusts and a quicker flutter, its phase from its own
+    // place so neighbours move apart
+    if (sway.x != 0) {
+        float3 sp0 = SWAY_POS.xyz;
+        float ph = dot(sp0, float3(0.11, 0.05, 0.09));
+        float t = sway.y;
+        float d = sin(t * 0.45 + ph * 0.3) * 0.5 + sin(t * 1.4 + ph) * 0.35 + sin(t * 3.3 + ph * 2.3) * 0.15;
+        q.x += sway.x * sway.z * d;
+        q.y += sway.x * sway.z * 0.2 * sin(t * 2.1 + ph * 3.1);
     }
     q.xy += jitter.xy * q.w;  // an upscaler's sub-pixel offset (DLSS, FSR, XeSS), 0 otherwise
     o.pos = q;
@@ -924,6 +936,7 @@ std::string VertexProgramHlsl(const std::vector<uint32_t>& prog, uint16_t regs, 
         }
         if (k.f(3, 0, 1)) break;  // last instruction
     }
+    s += (regs & 1) ? "#define SWAY_POS i.v0\n" : "#define SWAY_POS float4(0, 0, 0, 0)\n";
     s += kVsEpilogue;
     return s;
 }
@@ -1037,9 +1050,18 @@ std::string FixedVertexHlsl(uint16_t regs, bool pretransformed, uint64_t decode,
         s += "    }\n";
     }
     s += "    oFog = " + v(5, "float4(0,0,0,0)") + ";\n";
+    s += (regs & 1) ? "#define SWAY_POS i.v0\n" : "#define SWAY_POS float4(0, 0, 0, 0)\n";
     if (pretransformed) return s + kVsEpilogue;
     s += R"(
     VOut o;
+    if (sway.x != 0) {  // foliage sway, as kVsEpilogue's
+        float3 sp0 = SWAY_POS.xyz;
+        float ph = dot(sp0, float3(0.11, 0.05, 0.09));
+        float t = sway.y;
+        float d = sin(t * 0.45 + ph * 0.3) * 0.5 + sin(t * 1.4 + ph) * 0.35 + sin(t * 3.3 + ph * 2.3) * 0.15;
+        cp.x += sway.x * sway.z * d;
+        cp.y += sway.x * sway.z * 0.2 * sin(t * 2.1 + ph * 3.1);
+    }
     // like the pretransformed ones, target sized passes end half a console pixel short of the far edges
     float2 sp = (float2(cp.x, -cp.y) / cp.w + 1) * 0.5 * surf.xy;
     if (surf.w == 0 && abs(sp.x - (surf.x - 0.5)) < 1e-3) cp.x = cp.w;
@@ -1182,16 +1204,31 @@ std::string PixelHlsl(const PixelKey& k) {
     if (k.alphatest) body += "alphatest(outc.a);\n";
     if (k.soft) {
         // the scene's distance here from the depth copy. A z buffer reversed: d = 1 - z/w ~ near / w, so
-        // w_scene = w * d / d_scene. A w buffer: d = zparams.x * (zparams.y / w - 1), so w = x y / (d + x). Faded over
-        // 2% of the distance (2 to 40 units); in front of the sky (d 0) not at all
+        // w_scene = w * d / d_scene. A w buffer: d = zparams.x * (zparams.y / w - 1), so w = x y / (d + x).
+        // Each sprite taken as a round puff of smoke or fire, not a flat card: it has depth behind its plane, 2% of the
+        // distance (2 to 40 units) times the setting (zparams.w), deepest where it is densest and thin at its fringe.
+        // Where a surface cuts through it, it fades by how much of that depth is left in front of the surface, so the
+        // contact follows the puff's own shape instead of a straight band, and its wisps fade before its core. A puff
+        // the camera is inside of (it covers the screen) fades too. In front of the sky (d 0) whole
+        std::string dens = (k.soft & (kSoftAlpha)) ? "saturate(outc.a)"
+                           : (k.soft & (kSoftMul | kSoftMul2)) ? "saturate(abs(outc.r - %N) + abs(outc.g - %N) + abs(outc.b - %N))"
+                                                              : "saturate(max(outc.r, max(outc.g, outc.b)))";
+        const char* neutral = (k.soft & kSoftMul2) ? "0.5" : "1.0";
+        for (size_t at; (at = dens.find("%N")) != std::string::npos;) dens.replace(at, 2, neutral);
         body += "{\n"
                 "    float sd = soft_depth.Load(int3(i.pos.xy, 0));\n"
                 "    float wf = max(i.pos.w, 1e-4);\n"
                 "    float ws = zparams.x != 0 ? zparams.x * zparams.y / max(sd + zparams.x, 1e-12)\n"
                 "                              : wf * i.pos.z / max(sd, 1e-12);\n"
-                "    float fade = sd <= 0 ? 1 : saturate((ws - wf) / clamp(wf * 0.02, 2.0, 40.0));\n";
+                "    float depth = clamp(wf * 0.02, 2.0, 40.0) * (zparams.w > 0 ? zparams.w : 1.0);\n"
+                "    float dens = " + dens + ";\n"
+                "    float deep = depth * (0.35 + 0.65 * sqrt(dens));\n"
+                "    float fade = sd <= 0 ? 1 : saturate((ws - wf) / deep);\n"
+                "    fade = fade * fade * (3 - 2 * fade);\n"
+                "    fade *= saturate((wf - 1.0) / max(deep, 2.0));\n";
         if (k.soft & kSoftAlpha) body += "    outc.a *= fade;\n";
         if (k.soft & kSoftColour) body += "    outc.rgb *= fade;\n";
+        if (k.soft & (kSoftMul | kSoftMul2)) body += F("    outc.rgb = lerp(%s, outc.rgb, fade);\n", neutral);
         body += "}\n";
     }
     if (k.relief) {

@@ -1,4 +1,5 @@
 #include "gpu/modern_sky.h"
+#include "gpu/pso_cache.h"
 
 #include <wincodec.h>
 
@@ -236,7 +237,7 @@ cbuffer P : register(b0) {
     float4 amb;      // linear ambient
     float4 fog;      // linear fog colour, w how far up the horizon it reaches
     float4 size;     // this pass's target: w, h, 1 / w, 1 / h
-    float4 misc;     // frame number, last frame's result usable (1 or 0), how much of this frame it takes
+    float4 misc;     // frame number, last frame's result usable (1 or 0), how much of this frame it takes, horizon haze
 };
 // march: last frame's half resolution sky; composite and overlay: this frame's
 Texture2D<float4> half_sky : register(t4);
@@ -571,7 +572,19 @@ float4 SkyAndClouds(float3 rd, float jitter, out float first) {
             T = r.a;
         }
     }
-    return float4(sky * T + L, T);
+    float3 col = sky * T + L;
+    // the horizon haze (the modern fog's): at the horizon the fog's own light, which the far sea and land fade to,
+    // thinning out higher up, over the clouds and the painted sky too, so they and the fogged world meet with no line;
+    // what shows of the sun and stars behind it (the alpha) thins with it
+    if (misc.w > 0) {
+        float spread = 0.012 + 0.2 * misc.w;  // 50%: a third left about 7 degrees up
+        float y = max(rd.y, 0.0);
+        float h = exp(-y / spread);
+        h = h * h * (3.0 - 2.0 * h);  // eased: a soft band rather than a sharp glow at the line
+        col = lerp(col, g_fog_light, h);
+        T *= 1.0 - h;
+    }
+    return float4(col, T);
 }
 
 // the environment, for the water's reflections: the sky around the camera, longitude across, 0 (up) to pi down
@@ -591,6 +604,24 @@ struct MO {
 };
 MO psmarch(O i) {
     float3 rd = RayDir(i.p.xy);
+    // faster clouds (misc.z negative): half the pixels, a checkerboard that swaps each frame, march; the others take
+    // last frame's sky where it was on screen (from far away: the clouds' parallax over one frame is small), so the
+    // march costs half. The fog's light is worked out for every pixel (cheap beside the clouds)
+    if (misc.z < 0 && misc.y > 0 && ((uint(i.p.x) + uint(i.p.y) + uint(misc.x)) & 1u)) {
+        float4 q = float4(eye.xyz + rd * 200000.0, 1);
+        float w = dot(prev_w, q);
+        float2 uv = w > 0 ? float2(dot(prev_x, q), dot(prev_y, q)) / w * float2(0.5, -0.5) + 0.5 : float2(-1, -1);
+        if (all(uv > 0) && all(uv < 1)) {
+            float3 tr;
+            float3 rdu = normalize(float3(rd.x, max(rd.y, 0.0), rd.z));
+            float3 sky = LevelSky(Atmosphere(Altitude(eye.xyz), rdu, sun.xyz, tr) * sun_col.rgb * sun.w, rdu.y);
+            float3 fl = lerp(sky, fog.rgb, HorizonFog(rdu.y));
+            MO c;
+            c.sky = half_sky.SampleLevel(clamp_linear, uv, 0);
+            c.fog_light = float4(pow(1.0 - exp(-fl * eye.w), 1.0 / 2.2), 1);
+            return c;
+        }
+    }
     float first;
     float4 now = SkyAndClouds(rd, frac(IGN(i.p.xy) + misc.x * 0.618034), first);
     if (misc.y > 0) {
@@ -600,7 +631,7 @@ MO psmarch(O i) {
         float w = dot(prev_w, q);
         if (w > 0) {
             float2 uv = float2(dot(prev_x, q), dot(prev_y, q)) / w * float2(0.5, -0.5) + 0.5;
-            if (all(uv > 0) && all(uv < 1)) now = lerp(half_sky.SampleLevel(clamp_linear, uv, 0), now, misc.z);
+            if (all(uv > 0) && all(uv < 1)) now = lerp(half_sky.SampleLevel(clamp_linear, uv, 0), now, abs(misc.z));
         }
     }
     MO o;
@@ -753,7 +784,9 @@ float4 MarchMist(float3 ro, float3 rd, float tmax, float jitter) {
         return float4(0, 0, 0, 1);
     }
     if (t1 <= t0) return float4(0, 0, 0, 1);
-    const int N = 32;
+    // steps no farther apart than 32 over the whole 3500 units: a short stretch of mist (the ground near, a ray
+    // leaving the slab soon) takes as few as 4, where every pixel took 32
+    int N = clamp(int(ceil((t1 - t0) / 110.0)), 4, 32);
     float dt = (t1 - t0) / N;
     float cosang = dot(rd, sun.xyz);
     float3 sunI = sun_col.rgb * sun.w * str_low.rgb * 1.6 * max(sun.y + 0.1, 0.0);
@@ -803,6 +836,26 @@ float4 psoverlay(O i) : SV_Target {
             // the fog's light this way from the half resolution march (it is smooth across the screen); worked
             // out here per pixel it took a 96 step atmosphere for every pixel of the world
             fogd = fog_tex.SampleLevel(clamp_linear, i.p.xy * size.zw, 0).rgb * (1.0 - tf);
+            // light shafts (prev_w.x, the overlay's): the haze lit only where the sun reaches it through the clouds.
+            // Six points along the view ray, each looking up the sun's way to the middle of the cloud layer: the haze
+            // in a cloud's shadow dims and the sunlit haze between brightens, so the sun falls in shafts where the
+            // clouds open
+            if (prev_w.x > 0 && cloud2.w > 0 && sun.y > 0.05 && tf < 0.97) {
+                float mid = 0.5 * (cloud0.x + cloud0.y);
+                float L = min(dist, 6000.0);
+                float jit = IGN(i.p.xy + 31.0);
+                float lit = 0;
+                [unroll] for (int s = 0; s < 6; s++) {
+                    float3 q = eye.xyz + rd * (L * (s + jit) / 6.0);
+                    if (q.y >= mid) {
+                        lit += 1.0;
+                        continue;
+                    }
+                    lit += 1.0 - saturate(CloudDensity(q + sun.xyz * ((mid - q.y) / sun.y), false) * 2.5);
+                }
+                lit /= 6.0;
+                fogd *= max(lerp(1.0, 0.4 + 0.8 * lit, min(prev_w.x, 1.5)), 0.0);
+            }
         }
         float2 seg = cloud2.w > 0 ? CloudSegment(eye.xyz, rd, 60000.0) : float2(0, 0);
         seg.y = min(seg.y, dist);
@@ -999,7 +1052,7 @@ bool ModernSky::Init(ID3D12Device* dev, ID3D12CommandQueue* queue, const DeviceC
         D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
         pd.pRootSignature = noise_root_.Get();
         pd.CS = {cs->GetBufferPointer(), cs->GetBufferSize()};
-        if (FAILED(dev_->CreateComputePipelineState(&pd, IID_PPV_ARGS(&noise_pso_)))) return false;
+        if (FAILED(CreateComputeCached(dev_.Get(), pd, &noise_pso_))) return false;
     }
     // sky: b0 56 constants, b1 the clouds (a root CBV: the constants would pass 64 DWORDs), t2-t5, s0 wrap, s1 clamp
     {
@@ -1283,7 +1336,7 @@ ID3D12PipelineState* ModernSky::Pipeline(DXGI_FORMAT fmt, Pass pass) {
         d.BlendState.RenderTarget[1].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
     }
     d.SampleDesc.Count = 1;
-    if (FAILED(dev_->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso)))) {
+    if (FAILED(CreatePipelineCached(dev_.Get(), d, &pso))) {
         LOGE("modern sky: pipeline for format %u failed", uint32_t(fmt));
         return nullptr;
     }
@@ -1367,6 +1420,10 @@ void ModernSky::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, D3D12_CPU_DE
     c.misc[0] = float(frame % 1024);
     c.misc[1] = prev_ok ? 1.0f : 0.0f;
     c.misc[2] = 0.3f;  // this frame's share: less ghosting on clouds passing close by
+    // faster clouds: half the pixels marched each frame (psmarch), told by the share's sign; each marched pixel then
+    // takes more of this frame, as it is marched every other frame
+    if (app::Get().fast_clouds) c.misc[2] = -0.45f;
+    c.misc[3] = app::Get().modern_fog ? float(app::Get().horizon_haze) / 100.0f : 0.0f;
     std::memcpy(prev_vp_, p.vp, sizeof(prev_vp_));
     have_prev_ = true;
     last_frame_ = frame;
@@ -1734,6 +1791,9 @@ void ModernSky::Overlay(ID3D12GraphicsCommandList* cl, uint32_t frame, D3D12_CPU
     c.prev_y[1] = 1500.0f;
     c.prev_y[2] = fog_distance > 0 ? 0.5f / fog_distance : 0.0f;
     c.prev_y[3] = fog_distance > 0 ? 1.0f / fog_distance : 0.0f;  // over the fog's end: its far part
+    // prev_w here: the light shafts' strength (the march's reprojection row is not read by this pass)
+    c.prev_w[0] = float(app::Get().light_shafts) / 100.0f;
+    c.prev_w[1] = c.prev_w[2] = c.prev_w[3] = 0.0f;
     auto at = [&](uint32_t k) { return D3D12_CPU_DESCRIPTOR_HANDLE{views.cpu.ptr + k * SIZE_T(views.inc)}; };
     WriteNoiseViews(at(0), views.inc);
     D3D12_SHADER_RESOURCE_VIEW_DESC sv{};

@@ -305,7 +305,7 @@ Plume Shape(float age, float s, float size, float speed, float clear) {
 }
 float4 psmain(float4 pos : SV_Position) : SV_Target {
     float4 c = scene.Load(int3(pos.xy, 0));
-    float d = depth.Load(int3(pos.xy, 0));
+    float d = depth.Load(int3(pos.xy * z.zw, 0));  // upscaled: the depth at the render size (z.zw: its size over ours)
     float2 ndc = float2(pos.x * z.x * 2 - 1, 1 - pos.y * z.y * 2);
     float4 hf = float4(ndc, d > 0 ? 1 - d : 0.999999, 1);
     float4 q = float4(dot(m0, hf), dot(m1, hf), dot(m2, hf), dot(m3, hf));

@@ -34,9 +34,12 @@ Graphics
   and roll in to the beach as foam, each wave with its own height and foam, from a map of the coast made from the
   level itself.
 - Faster sky, fog and god rays: the light that is the same for the whole screen is worked out once a frame.
-- Effect lights, soft particles, a boost effect, contrails and camera effects.
-- Smoother play: new shaders are made on worker threads and the texture pack loads onto the GPU a little each
-  frame, so new effects and areas don't stall the game.
+- Effect lights with halos through fog, soft particles, explosion sparks, embers and lingering smoke, shockwaves,
+  a boost effect, contrails and wingtip vapour, light shafts, a colour grade for each region and camera effects.
+- Glossy planes, caustics and sun glitter on the water, and trees that sway in the wind.
+- Smoother play: new shaders are made on worker threads, every pipeline is kept on disk between runs and levels,
+  and the texture pack loads onto the GPU a little each frame, so new effects, areas and levels don't stall the
+  game.
 - Longer draw distance, with trees, smoke, clouds and lights reaching as far.
 - Upscaling and anti-aliasing: DLSS/DLAA, FSR and XeSS, plus RCAS sharpening.
 - Frame generation: DLSS-G (RTX 40 and later), FSR FG or XeSS-FG.
@@ -44,6 +47,12 @@ Graphics
 Screen and aspect
 - Native widescreen at any shape: ultrawide, narrow, portrait. Field of view is correct, with no stretching.
 - Full-screen pictures and videos keep their own shape, with bars at the sides.
+- Real time cutscenes show everything across the wide screen, with no pop-in at the old 4:3 edges.
+
+Alive camera
+- The flight camera reacts to your plane: it leans into turns, kicks with your guns, thumps with rockets, shakes
+  when you are hit or crash, pulls back when you boost and drifts gently like a real camera. Motion and shake each
+  have their own strength, or turn it off.
 
 Achievements
 - 24 achievements on RecompLauncher (680 points): each region and the campaign, the harder difficulties, every

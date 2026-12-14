@@ -135,10 +135,15 @@ void Widescreen_Projection(X86Context& ctx, uint8_t* base) {
 // alone, so it covered only the 4:3 view at the original fov: whatever lay in the wider view's side bands, or above
 // and below it at a fov over 100, was culled (the black bars). At 0x7AF2E: [esp+0x18] = the half height at the far
 // plane (far * tan(fov / 2)), xmm0 = the width over height that makes the half width; [esp+0x2C] = the caller.
+//
+// It has one other caller, 0x682E0 (in 0x67EE0): a frustum from a camera's viewport that a list of objects is then
+// tested against by their bounding spheres (+0x54), the game's own "in view" pass. Left at 4:3, an object in the
+// side bands counted as out of view until it crossed into the 4:3 area, so in the real time cutscenes planes and
+// props popped in near the old frame's edges. It is widened the same way.
 void Widescreen_Frustum(X86Context& ctx, uint8_t* base) {
     uint32_t ret;
     std::memcpy(&ret, base + ctx.esp + 0x2C, 4);
-    if (ret != 0x2D7C8) return;
+    if (ret != 0x2D7C8 && ret != 0x682E5) return;
     float half;
     std::memcpy(&half, base + ctx.esp + 0x18, 4);
     const float k = WideK();

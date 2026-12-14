@@ -30,6 +30,9 @@ constexpr uint32_t kEnvInvAlphaBlend = 0x20;  // times one minus its alpha
 constexpr uint32_t kEnvModulate = 0x40;
 constexpr uint32_t kEnvModulate2x = 0x80;
 constexpr uint32_t kSoftAlpha = 1, kSoftColour = 2;
+// soft multiplying effects (shadows, scorch and darkening sprites): the colour eased to the blend's neutral, 1 (or 0.5
+// for the 2x multiply), which leaves the target as it was
+constexpr uint32_t kSoftMul = 4, kSoftMul2 = 8;
 
 struct PixelKey {
     uint32_t programmable = 0;
@@ -51,7 +54,8 @@ struct PixelKey {
     // kEnvInvAlphaBlend: the draw blends by its alpha, which scales the weight
     uint32_t env = 0;
     // soft particle: faded where it meets the scene behind it, by the copy of the depth buffer at t4 (reversed depth).
-    // kSoftAlpha fades the alpha (the blend reads it), kSoftColour the colour (additive with a source of ONE)
+    // kSoftAlpha fades the alpha (the blend reads it), kSoftColour the colour (additive with a source of ONE),
+    // kSoftMul / kSoftMul2 the colour toward the multiply's neutral
     uint32_t soft = 0;
     // smoke lighting: an alpha blended effect shaded by the sun across its own alpha's slope (DrawConstants::sunfx)
     uint32_t smoke = 0;
@@ -150,6 +154,7 @@ struct DrawConstants {
     float jitter[4];     // an upscaler's sub-pixel camera offset, in clip units (x y), for the world's 3D draws; else 0
     float sunfx[4];      // the sun's direction on screen (x right, y down), surface detail strength, smoke strength
     float sunfx2[4];     // the sun's colour (linear), how much the camera looks toward it (-1 to 1)
+    float sway[4];       // foliage sway: amplitude (world units, 0 off), time, clip x per world unit
 };
 
 }  // namespace gpu

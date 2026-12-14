@@ -93,6 +93,10 @@ inline std::atomic<bool> g_hide_hud{false};
 // hud_scale applies (each HUD element sized about its edge or centre): a game that can tell sets it only while the
 // HUD is up (Red Skies: a mission flown, not its menus, whose pieces sized apart, a keyboard's cursor off its keys)
 inline std::atomic<bool> g_hud_scaling{true};
+// the game is played (not its menus, their 3D backdrops or a pause): the explosions' own effects (debris, shockwaves,
+// a flash's light) are for these only, since a lamp's glow over a menu's backdrop starts like a flash (a game that can
+// tell sets it each frame; Red Skies: a mission flown and not paused)
+inline std::atomic<bool> g_flight{true};
 
 
 // what the renderer last presented, for the FPS overlay: written at each present, read under g_stats_mutex
