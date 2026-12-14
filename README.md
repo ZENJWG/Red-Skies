@@ -12,6 +12,10 @@ Original project: https://github.com/nacholuver1/Crimson-Skies-High-Road-To-Reve
 You need your own copy of the game (the USA retail disc image or the extracted game folder). Neither the original
 project nor this fork contains any game data or code.
 
+Support
+-------
+If you enjoy Red Skies, you can support Zeneric's work on it on Patreon: [patreon.com/cw/zeneric09](https://www.patreon.com/cw/zeneric09)
+
 What this fork adds
 -------------------
 
