@@ -49,6 +49,7 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM,
 #include "fps_overlay.h"
 #include "frame_rate.h"
 #include "free_cam.h"
+#include "steam_shortcut.h"
 
 namespace launcher {
 
@@ -227,7 +228,7 @@ enum Row {
     kDumpGame, kDumpCodec, kAntiAlias, kSway, kDrawDistance, kFov, kModernPage, kSharpen, kFiltering, kTextures,
     kPreload, kVideoUpscale,
     // LAUNCHER
-    kLauncherAtStart, kReset,
+    kLauncherAtStart, kAddToSteam, kReset,
     // SOUND AND LANGUAGE
     kAudioOut, kLanguage, kSubsPage,
     kQuit, kRows };
@@ -369,6 +370,7 @@ const char* Label(int row) {
         case kAudioOut: return "Audio output";
         case kLanguage: return "Language";
         case kLauncherAtStart: return "Launcher at startup";
+        case kAddToSteam: return "Add to Steam";
         case kReset: return "Reset settings";
         case kQuit: return "Quit";
     }
@@ -473,6 +475,23 @@ std::string DumpSizes() {
     return s;
 }
 
+// the Add to Steam row: Steam's state, looked at again every 2 seconds (the registry and the shortcuts files)
+steam_shortcut::State g_steam = steam_shortcut::State::Unknown;
+double g_steam_at = 0;
+steam_shortcut::State SteamState() {
+    double now = ImGui::GetTime();
+    if (g_steam == steam_shortcut::State::Unknown || now >= g_steam_at) {
+        g_steam = steam_shortcut::Check();
+        g_steam_at = now + 2.0;
+    }
+    return g_steam;
+}
+// Enter or a click on Add to Steam
+void SteamAction() {
+    g_steam = steam_shortcut::Add();
+    g_steam_at = ImGui::GetTime() + 2.0;
+}
+
 const char* Note(int row) {
     switch (row) {
         case kStart:
@@ -557,6 +576,7 @@ const char* Note(int row) {
         case kAudioOut: return "Automatic follows your Windows speaker setup.";
         case kLanguage: return "The game's language. Korean and Chinese have English voices.";
         case kLauncherAtStart: return "Off starts the game directly. Back on: launcher = true in settings.toml.";
+        case kAddToSteam: SteamState(); return steam_shortcut::Detail().c_str();
         case kReset:
             return g_reset_armed ? "Enter again: every setting back to its default. Your game, key bindings and saves stay."
                                  : "Every setting back to its default. Your game, key bindings and saves stay.";
@@ -640,6 +660,15 @@ std::string Value(int row) {
         case kAudioOut: return kAudio[IndexOf(kAudio, s.audio_output)].label;
         case kLanguage: return kLanguages[IndexOf(kLanguages, s.language)].label;
         case kLauncherAtStart: return g_show ? "On" : "Off";
+        case kAddToSteam:
+            switch (SteamState()) {
+                case steam_shortcut::State::Present: return "In Steam";
+                case steam_shortcut::State::Missing: return "Add";
+                case steam_shortcut::State::SteamRunning: return "Close Steam first";
+                case steam_shortcut::State::NoSteam: return "Steam not found";
+                case steam_shortcut::State::Failed: return "Failed - see below";
+                default: return "...";
+            }
         case kReset: return g_reset_armed ? "Press again to reset" : "";
     }
     return "";
@@ -721,7 +750,7 @@ void DumpAction() {
 bool HasOption(int row) {
     return row != kStart && row != kGame && row != kQuit && row != kBindings && row != kFreeCamPage && row != kReset &&
            row != kModernPage &&
-           row != kSubsPage && row != kDumpGame;
+           row != kSubsPage && row != kDumpGame && row != kAddToSteam;
 }
 
 // the second press of Reset settings; the launcher's own rows show the defaults at once
@@ -1113,7 +1142,7 @@ struct Tab {
 };
 const std::vector<Tab>& Tabs() {
     static const std::vector<Tab> t = {
-        {"Game", {kGame, kLauncherAtStart, kReset, kQuit}},
+        {"Game", {kGame, kAddToSteam, kLauncherAtStart, kReset, kQuit}},
         {"Display", {kDisplayMode, kResolution, kAspect, kShowHud, kHud, kHudScale, kRenderRes, kFrameRate, kVsync,
                      kFpsCounter, kFpsScale}},
         {"Graphics", {kModernPage, kAntiAlias, kSharpen, kFiltering, kDrawDistance, kFov, kSway, kTextures,
@@ -1178,6 +1207,7 @@ Kind KindOf(int row) {
         case kReset:
         case kQuit: return Kind::Text;
         case kDumpGame: return Kind::Text;
+        case kAddToSteam: return Kind::Text;
         default: return HasOption(row) ? KindOfValue(Value(row)) : Kind::Text;
     }
 }
@@ -1755,6 +1785,7 @@ Result Draw(int& sel, float scale) {
         else if (sel == kModernPage) OpenPage(Page::Modern);
         else if (sel == kSubsPage) OpenPage(Page::Subs);
         else if (sel == kDumpGame) DumpAction();
+        else if (sel == kAddToSteam) SteamAction();
         else if (sel == kReset && !g_reset_armed) g_reset_armed = true;
         else if (sel == kReset) ResetSettings();
         else Change(sel, 1);
