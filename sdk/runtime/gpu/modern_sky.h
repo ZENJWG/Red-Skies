@@ -79,7 +79,7 @@ public:
         float vp[16];      // View x Projection, row major: next frame reprojects with it
     };
     // kViews descriptors in the shader visible heap for Draw's views
-    static constexpr uint32_t kViews = 11;
+    static constexpr uint32_t kViews = 12;
     struct Views {
         D3D12_CPU_DESCRIPTOR_HANDLE cpu;
         D3D12_GPU_DESCRIPTOR_HANDLE gpu;
@@ -117,7 +117,7 @@ public:
     // after the world, the frame Draw drew: the clouds in front of each surface and god rays, blended over rtv.
     // views: 4 descriptors, the last already the world's depth (R32 view of the reversed depth target); vp: this
     // frame's View x Projection. Leaves the list's root signature, pipeline and targets changed
-    static constexpr uint32_t kOverlayViews = 7;
+    static constexpr uint32_t kOverlayViews = 8;
     void Overlay(ID3D12GraphicsCommandList* cl, uint32_t frame, D3D12_CPU_DESCRIPTOR_HANDLE rtv, DXGI_FORMAT fmt,
                  const Views& views, uint32_t w, uint32_t h, const float vp[16],
                  float fog_distance);
@@ -125,6 +125,13 @@ public:
 private:
     static constexpr uint32_t kSkyConstants = 56;
     static constexpr uint32_t kCbSlots = 8;
+    // a slot: the cloud constants (b1's first 160 bytes), then the frame's light (SkyLight) the sky's shaders read
+    // after them
+    static constexpr uint32_t kCbSlotSize = 512;
+    struct SkyLight {
+        float amb_mid[4], amb_cirrus[4], amb_alto[4], amb_low[4];
+        float str_bot[4], str_top[4], str_cirrus[4], str_alto[4], str_low[4], str_eye[4];
+    };
     static constexpr DXGI_FORMAT kHalfFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
     enum class Pass : uint32_t { March = 1, Composite = 2, Overlay = 3, Env = 4 };
     static constexpr uint32_t kEnvW = 256, kEnvH = 128;
@@ -148,13 +155,15 @@ private:
         D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     };
     Half half_[2];  // this frame's and last frame's, by frame & 1
+    Half fog_;      // the march's second target: the fog's light, for the overlay (RTV 3)
     uint32_t half_w_ = 0, half_h_ = 0;
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> rtv_heap_;
     uint32_t rtv_inc_ = 0;
-    Microsoft::WRL::ComPtr<ID3D12Resource> cb_;  // the cloud constants, kCbSlots of 256 bytes
+    Microsoft::WRL::ComPtr<ID3D12Resource> cb_;  // the cloud constants and the frame's light, kCbSlots of kCbSlotSize
     uint8_t* cb_map_ = nullptr;
     float prev_vp_[16] = {};
     bool have_prev_ = false;
+    bool march_fog_ = false;  // Draw's pass binds the fog target too (the march)
     uint32_t last_frame_ = 0;
     GpuTimer timer_;
 
