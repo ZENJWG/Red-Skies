@@ -110,7 +110,8 @@ foreach ($d in @(@("zydis-src", "zydis.txt"), @("tomlplusplus-src", "tomlplusplu
 $bad = Get-ChildItem $stage -Recurse -File | Where-Object {
     # .mp4/.png: dumped or replacement videos and textures, the game's own pictures, are never shipped
     $_.Extension -in '.xbe', '.iso', '.xiso', '.bik', '.xmv', '.zip', '.bin', '.xbx', '.dll', '.mp4', '.png' -and
-    $_.Name -notin 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'd3dcompiler_47.dll', 'dxcompiler.dll', 'dxil.dll' -or
+    $_.Name -notin (@('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'd3dcompiler_47.dll', 'dxcompiler.dll', 'dxil.dll') +
+        ($vendor_dlls | ForEach-Object { "$_.dll" })) -or
     $_.Name -eq 'settings.toml' -or $_.FullName -like '*\work\*' -or $_.FullName -like '*\generated\*' -or
     $_.Name -like 'x86_recomp*'
 }
