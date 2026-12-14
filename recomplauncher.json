@@ -1,7 +1,7 @@
 {
   "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
   "format": 1,
-  "name": "Crimson Skies: High Road to Revenge",
+  "name": "Red Skies",
   "repo": "ZENJWG/Red-Skies",
   "inputs": [
     {
@@ -108,7 +108,7 @@
         { "label": "165", "set": { "game_fps": "165" } },
         { "label": "240", "set": { "game_fps": "240" } }
       ],
-      "defaults": { "game_fps": "60" }
+      "defaults": { "game_fps": "240" }
     },
     {
       "id": "vsync", "label": "V-Sync", "group": "Display",
@@ -141,7 +141,7 @@
         { "label": "75%", "set": { "sharpening": "75" } },
         { "label": "100%", "set": { "sharpening": "100" } }
       ],
-      "defaults": { "sharpening": "0" }
+      "defaults": { "sharpening": "25" }
     },
     {
       "id": "anisotropic_filtering", "label": "Texture filtering", "group": "Graphics",
@@ -153,7 +153,7 @@
         { "label": "8x", "set": { "anisotropic_filtering": "8" } },
         { "label": "16x", "set": { "anisotropic_filtering": "16" } }
       ],
-      "defaults": { "anisotropic_filtering": "0" }
+      "defaults": { "anisotropic_filtering": "16" }
     },
     {
       "id": "upscale_videos", "label": "Video upscaling", "group": "Graphics",
@@ -172,7 +172,7 @@
         { "label": "HEVC (H.265)", "set": { "dump_video_codec": "1" } },
         { "label": "AV1", "set": { "dump_video_codec": "2" } }
       ],
-      "defaults": { "dump_video_codec": "0" }
+      "defaults": { "dump_video_codec": "1" }
     },
     {
       "id": "draw_distance", "label": "Draw distance", "group": "Graphics",
@@ -186,7 +186,7 @@
         { "label": "400%", "set": { "draw_distance": "400" } },
         { "label": "500%", "set": { "draw_distance": "500" } }
       ],
-      "defaults": { "draw_distance": "250" }
+      "defaults": { "draw_distance": "500" }
     },
     {
       "id": "fov", "label": "Field of view", "group": "Graphics",
@@ -199,7 +199,7 @@
         { "label": "120%", "set": { "fov": "120" } },
         { "label": "130%", "set": { "fov": "130" } }
       ],
-      "defaults": { "fov": "100" }
+      "defaults": { "fov": "110" }
     },
     {
       "id": "fit_hud", "label": "HUD", "group": "Graphics",
@@ -301,7 +301,7 @@
         { "label": "On", "set": { "crash_rumble": "true" } },
         { "label": "Off", "set": { "crash_rumble": "false" } }
       ],
-      "defaults": { "crash_rumble": "true" }
+      "defaults": { "crash_rumble": "false" }
     },
     {
       "id": "audio_output", "label": "Audio output", "group": "Sound and language",
@@ -387,7 +387,7 @@
         { "label": "On", "set": { "cheat_keys": "true" } },
         { "label": "Off", "set": { "cheat_keys": "false" } }
       ],
-      "defaults": { "cheat_keys": "true" }
+      "defaults": { "cheat_keys": "false" }
     }
   ]
 }
