@@ -721,6 +721,7 @@ struct PsoKey {
     uint32_t rtfmt;
     uint32_t sprite;  // DrawShaders::sprite
     uint32_t env;     // PixelKey::env set: a second target, EnvReflect::kInfoFormat
+    uint32_t layer;   // drawn into the propeller layer (PropLayer): its alpha the coverage, written whole
 };
 
 // Blit's settings past the source and its rectangle
@@ -1104,6 +1105,22 @@ private:
         float vp[16];
     } sky_frame_;
     void SkyOverlay();
+    // the propellers' see-through discs: drawn without depth (see the draw), so the sky's overlay after the world
+    // took their pixels for what lies behind them and fogged them away over the far sea, leaving them only against
+    // the sky. While the overlay is still to come they are drawn into this layer of the world target's size and
+    // format (tested against the world's depth), which is laid over the frame after the overlay (PropLayerApply)
+    struct PropLayer {
+        ComPtr<ID3D12Resource> res;
+        uint32_t w = 0, h = 0;
+        DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
+        D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
+        uint64_t frame = ~0ull;  // the frame it was cleared and drawn in
+        bool applied = true;
+        Surface rt;
+    } prop_layer_;
+    static constexpr uint32_t kPropLayerRtv = kRtvCount + kFrames + 7 + 15;  // after the camera effects' views
+    bool PropLayerBegin(const State& s);  // false: draw it into the frame as before
+    void PropLayerApply();
     // the modern water (gpu/modern_water.h): drawn in place of the first g_water_programs draw at sea level
     // the modern fog: the game's fog is left out of the frame's draws once the modern sky drew, and the sky's overlay
     // fogs the world by its depth instead, out to the game's fog distance (the last frame's, kept here)
@@ -1139,6 +1156,7 @@ private:
     bool RtScene() const { return rts_on_ || Reflections() || EnvReflections() || RtGiOn(); }
     // after the world, before the frame's 2D or at its present: ray traced shadows, then the clouds' overlay
     void PostWorld() {
+        CameraSpeedUpdate();
         if (rts_frame_.have && !rts_frame_.applied) RtApply();
         if (!fx_frame_.have && (!fx_shown_.empty() || (GlowLightsPending() && fx_last_rt_.data)) && up_frame_.have &&
             !fx_frame_.applied) {
@@ -1152,6 +1170,7 @@ private:
         if (env_frame_.have && !env_frame_.applied) EnvApply();
         if (spray_frame_.have && !spray_frame_.applied) SprayApply();
         if (sky_frame_.have && !sky_frame_.applied) SkyOverlay();
+        PropLayerApply();  // the propellers over the fogged world
         if (up_frame_.have && !up_frame_.applied) Upscale();
         if (post_frame_.have && !post_frame_.applied) PostFxApply();
         if (spray_frame_.have && !spray_frame_.lens) LensApply();
@@ -1326,6 +1345,14 @@ private:
     void BoostApply(const State& s, const Assembled& a);
     uint64_t boost_blur_frame_ = ~0ull;  // the frame the speed blur was drawn in (once a frame)
     bool boost_logged_ = false;
+    // the chase camera's speed (units a second), smoothed over about a quarter second, once a frame: the plane's own
+    // speed, which differs from plane to plane, sets how strong the boost's speed blur is
+    void CameraSpeedUpdate();
+    float cam_speed_ = 0;
+    float cam_eye_[3] = {};
+    bool cam_have_ = false;
+    uint64_t cam_frame_ = ~0ull;
+    double boost_log_at_ = 0;  // the next boost speed line in the log
     void LensDroplets(const Assembled& a);
     bool WorldCamera(float vp[16], float inv[16], float eye[3]) const;
     bool UploadRow(ComPtr<ID3D12Resource>& tex, D3D12_RESOURCE_STATES& state, const float* data, uint32_t texels);
@@ -1784,7 +1811,7 @@ void D3D12Backend::CreateBackBufferViews() {
 void D3D12Backend::CreateHeaps() {
     srv_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSrvCount, true, srv_heap_);
     smp_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, kSamplerCount, true, smp_heap_);
-    rtv_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kRtvCount + kFrames + 7 + 15, false, rtv_heap_);  // + the camera effects
+    rtv_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kRtvCount + kFrames + 7 + 16, false, rtv_heap_);  // + the camera effects, the propeller layer
 
     dsv_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, kDsvCount, false, dsv_heap_);
     CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 3, true, ui_heap_);
@@ -2659,6 +2686,14 @@ void D3D12Backend::FillPipelineDesc(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps,
     b.DestBlendAlpha = Blend(k.dst, true);
     b.BlendOpAlpha = BlendOp(k.op);
     b.RenderTargetWriteMask = UINT8(k.wmask);
+    if (k.layer) {
+        // the propeller layer: premultiplied colour over a clear layer, alpha the coverage so far, laid over the
+        // frame later as colour + frame x (1 - alpha)
+        b.SrcBlendAlpha = D3D12_BLEND_ONE;
+        b.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+        b.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+        b.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    }
     d.SampleMask = UINT_MAX;
     d.RasterizerState.FillMode = k.fill == kFillWireframe ? D3D12_FILL_MODE_WIREFRAME : D3D12_FILL_MODE_SOLID;
     d.RasterizerState.CullMode = k.cull ? D3D12_CULL_MODE_BACK : D3D12_CULL_MODE_NONE;
@@ -5233,6 +5268,57 @@ void D3D12Backend::EnvApply() {
     bound_rt_ = bound_ds_ = nullptr;
 }
 
+bool D3D12Backend::PropLayerBegin(const State& s) {
+    if (!sky_ || !sky_on_ || !sky_frame_.have || sky_frame_.applied || s.rt.data != sky_frame_.rt.data) return false;
+    const Target* rt = bound_rt_;
+    if (!rt || !rt->res || !bound_ds_ || bound_rt_ == up_swapped_) return false;
+    PropLayer& l = prop_layer_;
+    if (l.frame == frame_ && !l.applied) return l.w == rt->w && l.h == rt->h && l.fmt == rt->fmt;
+    if (!l.res || l.w != rt->w || l.h != rt->h || l.fmt != rt->fmt) {
+        if (l.res) Release(std::move(l.res));
+        l.res = nullptr;
+        D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+        D3D12_RESOURCE_DESC td = Texture2DDesc(rt->fmt, rt->w, rt->h);
+        td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        D3D12_CLEAR_VALUE cv{};
+        cv.Format = rt->fmt;
+        if (FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                                 &cv, IID_PPV_ARGS(&l.res)))) {
+            l.res = nullptr;
+            l.w = l.h = 0;
+            return false;
+        }
+        l.w = rt->w;
+        l.h = rt->h;
+        l.fmt = rt->fmt;
+        l.state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        dev_->CreateRenderTargetView(l.res.Get(), nullptr, Cpu(rtv_heap_.Get(), kPropLayerRtv, rtv_inc_));
+        LOGR("propeller layer: %ux%u, the propellers drawn over the sky's overlay", l.w, l.h);
+    }
+    Transition(l.res.Get(), l.state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    const float zero[4] = {};
+    cl_->ClearRenderTargetView(Cpu(rtv_heap_.Get(), kPropLayerRtv, rtv_inc_), zero, 0, nullptr);
+    l.frame = frame_;
+    l.applied = false;
+    l.rt = s.rt;
+    return true;
+}
+
+void D3D12Backend::PropLayerApply() {
+    PropLayer& l = prop_layer_;
+    if (l.applied || l.frame != frame_ || !l.res) return;
+    l.applied = true;
+    Target* rt = FindTarget(l.rt, false);
+    if (!rt || !rt->res || rt->w != l.w || rt->h != l.h || rt->fmt != l.fmt) return;
+    Transition(rt->res.Get(), rt->state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    Transition(l.res.Get(), l.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    SetBlitTarget(Cpu(rtv_heap_.Get(), rt->view, rtv_inc_), rt->w, rt->h);
+    const float uv[4] = {0, 0, 1, 1};
+    Blit(l.res.Get(), l.fmt, uv, {.alpha = true, .rtv = rt->fmt, .over = true});
+    binds_ = {};
+    bound_rt_ = bound_ds_ = nullptr;
+}
+
 void D3D12Backend::SkyOverlay() {
     sky_frame_.applied = true;
     if (!sky_ || !sky_on_) return;
@@ -6294,6 +6380,30 @@ void D3D12Backend::PostFxApply() {
     bound_rt_ = bound_ds_ = nullptr;
 }
 
+void D3D12Backend::CameraSpeedUpdate() {
+    if (cam_frame_ == frame_) return;
+    cam_frame_ = frame_;
+    float vp[16], inv[16], eye[3];
+    if (!WorldCamera(vp, inv, eye)) return;
+    float dt = float(anim_dt_);
+    if (cam_have_ && dt > 1e-4f) {
+        float dx = eye[0] - cam_eye_[0], dy = eye[1] - cam_eye_[1], dz = eye[2] - cam_eye_[2];
+        float v = std::sqrt(dx * dx + dy * dy + dz * dz) / dt;
+        // a jump (a cut, a respawn, the free camera) is not speed
+        if (v < 1500.0f) cam_speed_ += (v - cam_speed_) * (1.0f - std::exp(-dt / 0.25f));
+    }
+    std::memcpy(cam_eye_, eye, sizeof(cam_eye_));
+    cam_have_ = true;
+}
+
+// how strong the boost's speed blur is at speed v (units a second): faint for a slow plane's boost, full for the
+// fastest. The game's planes boost from about 100 to over 250 units a second
+static float BoostBlurForSpeed(float v) {
+    float t = std::clamp((v - 70.0f) / (260.0f - 70.0f), 0.0f, 1.0f);
+    t = t * t * (3.0f - 2.0f * t);
+    return 0.12f + 0.88f * t;
+}
+
 // the boost: the shimmer quad's area on screen and its fade (vertex alpha) drive the heat haze; the quad of the
 // player's own plane (around the screen's middle, the chase camera's) adds the speed blur, once a frame
 void D3D12Backend::BoostApply(const State& s, const Assembled& a) {
@@ -6338,7 +6448,13 @@ void D3D12Backend::BoostApply(const State& s, const Assembled& a) {
     p[3] = app::PresentAspect();
     std::memcpy(p + 4, rect, sizeof(rect));
     p[8] = std::clamp(alpha, 0.0f, 1.0f);
-    p[9] = player ? std::clamp(alpha, 0.0f, 1.0f) : 0.0f;
+    // the speed blur: the shimmer's fade, times how fast this plane goes
+    float by_speed = BoostBlurForSpeed(cam_speed_);
+    p[9] = player ? std::clamp(alpha, 0.0f, 1.0f) * by_speed : 0.0f;
+    if (player && anim_seconds_ >= boost_log_at_) {
+        boost_log_at_ = anim_seconds_ + 5.0;
+        LOGR("boost: speed %.0f units a second, speed blur %.2f", cam_speed_, by_speed);
+    }
     p[10] = 0.5f, p[11] = 0.45f;  // the blur's centre: where the chase camera looks, a little over the plane
     ID3D12Resource* srcs[3] = {colour, nullptr, nullptr};
     DXGI_FORMAT fmts[3] = {rt->fmt, kBgra, kBgra};
@@ -6732,6 +6848,11 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     // a spinning propeller's disc is see-through: its depth would hide what is behind it from the passes after the
     // world (fog, the sky and clouds' overlay, god rays) and cast a ray traced shadow of a solid disc on the sea
     if (k.zwrite && !a.pretransformed && (stages.prop_disc[0] || stages.prop_disc[1])) k.zwrite = 0;
+    // and, alpha blended, into the propeller layer while the sky's overlay is still to come
+    const bool to_layer = (stages.prop_disc[0] || stages.prop_disc[1]) && !a.pretransformed && k.blend &&
+                          k.src == 0x302 && k.dst == 0x303 && BlendOp(k.op) == D3D12_BLEND_OP_ADD && !k.zwrite &&
+                          k.has_rt && k.has_ds && PropLayerBegin(s);
+    if (to_layer) k.layer = 1;
     k.sprite = sh.sprite;
     k.env = pk.env && k.has_rt ? 1 : 0;
     if (k.has_ds && k.zwrite) depth_writes_++;  // the soft particles' depth copy is behind by one more
@@ -6791,7 +6912,14 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
 
     // geometry, counted while the title runs a visibility test
     uint32_t query = BeginCountedDraw(s);
-    if (k.env) {
+    if (to_layer) {
+        D3D12_CPU_DESCRIPTOR_HANDLE lh = Cpu(rtv_heap_.Get(), kPropLayerRtv, rtv_inc_);
+        D3D12_CPU_DESCRIPTOR_HANDLE rh = Cpu(rtv_heap_.Get(), bound_rt_->view, rtv_inc_);
+        D3D12_CPU_DESCRIPTOR_HANDLE dh = Cpu(dsv_heap_.Get(), bound_ds_->view, dsv_inc_);
+        cl_->OMSetRenderTargets(1, &lh, FALSE, &dh);
+        DrawGeometry(a);
+        cl_->OMSetRenderTargets(1, &rh, FALSE, &dh);
+    } else if (k.env) {
         // the env reflection info beside the colour, for this draw alone
         D3D12_CPU_DESCRIPTOR_HANDLE rh[2] = {Cpu(rtv_heap_.Get(), bound_rt_->view, rtv_inc_), env_->Rtv()};
         D3D12_CPU_DESCRIPTOR_HANDLE dh = Cpu(dsv_heap_.Get(), bound_ds_->view, dsv_inc_);
