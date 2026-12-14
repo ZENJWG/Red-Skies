@@ -32,7 +32,7 @@ RecompLauncher
 
 Steam Deck and Linux (Proton)
   Players run it at a steady 60 fps on the Steam Deck. In Desktop Mode:
-  1. Download the -win64.zip and extract it with Ark (right-click it, Extract, Extract archive here). Check that
+  1. Download the -Windows-x64.zip and extract it with Ark (right-click it, Extract, Extract archive here). Check that
      the new folder has RedSkies.exe next to the assets, compiler and licenses folders. Some SteamOS unzip
      tools drop the folders and leave every file in one place: if so, delete it and extract again with Ark.
   2. Optional: copy your .iso into the assets folder (or pick it in the launcher later).

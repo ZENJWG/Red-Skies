@@ -1,11 +1,11 @@
-# Packs the player download: dist\RedSkies-<version>-win64.zip
+# Packs the player download: dist\RedSkies-<version>-Windows-x64.zip
 # Contents: RedSkies.exe, the DLSS/FSR/XeSS DLLs (vendor\), the Visual C++ runtime, Microsoft's shader compilers (d3dcompiler_47.dll; DXC: dxcompiler.dll, dxil.dll), compiler\
 # (the recompiler, Clang and LLD that build the game's
 # code on the player's PC at first start, from their own default.xbe), an empty assets\ folder, README.txt and
 # licenses\. Never any game data or generated code: compiler\work\ stays out, and a guard refuses game files.
 #
 # The version is CMakeLists.txt's project(VERSION): the exe shows it, so bump
-# it there first. The zip's name and folder are RedSkies-<version>-win64, holding RedSkies.exe.
+# it there first. The zip's name and folder are RedSkies-<version>-Windows-x64, holding RedSkies.exe.
 #
 # Usage: powershell -ExecutionPolicy Bypass -File tools\make_release.ps1 [-Version 1.9.0] [-NoBuild]
 param(
@@ -19,7 +19,7 @@ if (-not $cmakeVersion) { throw "no project(crimsonskies VERSION x.y.z) in CMake
 if (-not $Version) { $Version = $cmakeVersion }
 if ($Version -ne $cmakeVersion) { throw "-Version $Version differs from CMakeLists.txt's ${cmakeVersion}: bump it there (the exe reports it)" }
 $bin = Join-Path $root "out\build\release"
-$name = "RedSkies-$Version-win64"
+$name = "RedSkies-$Version-Windows-x64"
 $dist = Join-Path $root "dist"
 $stage = Join-Path $dist $name
 $zip = Join-Path $dist "$name.zip"
