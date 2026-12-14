@@ -2,7 +2,7 @@
 setlocal
 set "GAME_TITLE=Crimson Skies: High Road to Revenge"
 set "GAME_XBE=default.xbe"
-set "GAME_EXE=CrimsonSkies"
+set "GAME_EXE=RedSkies"
 title %GAME_TITLE% - Build
 cd /d "%~dp0"
 echo.

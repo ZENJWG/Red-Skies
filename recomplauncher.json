@@ -12,11 +12,11 @@
     }
   ],
   "start": {
-    "program": ["CrimsonSkies.exe"],
+    "program": ["RedSkies.exe"],
     "args": ["--no-launcher", "--game={input:game}"]
   },
   "prepare": {
-    "program": ["CrimsonSkies.exe"],
+    "program": ["RedSkies.exe"],
     "args": ["--prepare", "--no-launcher", "--game={input:game}"],
     "label": "Dump textures and videos",
     "options": [

@@ -1,11 +1,11 @@
-# Packs the player download: dist\CrimsonSkiesRecomp-<version>-win64.zip
-# Contents: CrimsonSkies.exe, the DLSS/FSR/XeSS DLLs (vendor\), the Visual C++ runtime, Microsoft's shader compilers (d3dcompiler_47.dll; DXC: dxcompiler.dll, dxil.dll), compiler\
+# Packs the player download: dist\RedSkies-<version>-win64.zip
+# Contents: RedSkies.exe, the DLSS/FSR/XeSS DLLs (vendor\), the Visual C++ runtime, Microsoft's shader compilers (d3dcompiler_47.dll; DXC: dxcompiler.dll, dxil.dll), compiler\
 # (the recompiler, Clang and LLD that build the game's
 # code on the player's PC at first start, from their own default.xbe), an empty assets\ folder, README.txt and
 # licenses\. Never any game data or generated code: compiler\work\ stays out, and a guard refuses game files.
 #
 # The version is CMakeLists.txt's project(VERSION): the exe shows it, so bump
-# it there first. The zip's name and folder are CrimsonSkiesRecomp-<version>-win64, holding CrimsonSkies.exe.
+# it there first. The zip's name and folder are RedSkies-<version>-win64, holding RedSkies.exe.
 #
 # Usage: powershell -ExecutionPolicy Bypass -File tools\make_release.ps1 [-Version 1.9.0] [-NoBuild]
 param(
@@ -19,7 +19,7 @@ if (-not $cmakeVersion) { throw "no project(crimsonskies VERSION x.y.z) in CMake
 if (-not $Version) { $Version = $cmakeVersion }
 if ($Version -ne $cmakeVersion) { throw "-Version $Version differs from CMakeLists.txt's ${cmakeVersion}: bump it there (the exe reports it)" }
 $bin = Join-Path $root "out\build\release"
-$name = "CrimsonSkiesRecomp-$Version-win64"
+$name = "RedSkies-$Version-win64"
 $dist = Join-Path $root "dist"
 $stage = Join-Path $dist $name
 $zip = Join-Path $dist "$name.zip"
@@ -40,7 +40,7 @@ if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 if (Test-Path $zip) { Remove-Item -Force $zip }
 New-Item -ItemType Directory -Force $stage, (Join-Path $stage "assets"), (Join-Path $stage "compiler") | Out-Null
 
-Copy-Item (Join-Path $bin "CrimsonSkies.exe") $stage
+Copy-Item (Join-Path $bin "RedSkies.exe") $stage
 # Microsoft's shader compiler from the Windows SDK's redistributable folder, beside the exe: Proton/Wine (Steam Deck,
 # Linux) loads it before its own d3dcompiler_47, which fails on the renderer's shaders and leaves the screen black
 $d3dc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Redist\D3D\x64\d3dcompiler_47.dll" -ErrorAction SilentlyContinue |
@@ -66,17 +66,17 @@ foreach ($dll in $vendor_dlls) {
     if (Test-Path $f) { Copy-Item $f $stage } else { Write-Warning "$dll.dll not in the build folder: left out" }
 }
 $compiler = Join-Path $bin "compiler"
-foreach ($item in "xbe_recomp.exe", "clang.exe", "lld-link.exe", "LLVM-LICENSE.txt", "CrimsonSkies.lib", "config", "include", "xdk") {
+foreach ($item in "xbe_recomp.exe", "clang.exe", "lld-link.exe", "LLVM-LICENSE.txt", "RedSkies.lib", "config", "include", "xdk") {
     Copy-Item (Join-Path $compiler $item) (Join-Path $stage "compiler") -Recurse
 }
 Copy-Item (Join-Path $root "release\README.txt") $stage
-# the subtitles, read from subtitles\ beside CrimsonSkies.exe (the .txt files; the .json are the editable source)
+# the subtitles, read from subtitles\ beside RedSkies.exe (the .txt files; the .json are the editable source)
 $subs = Join-Path $root "subtitles"
 if (Test-Path $subs) {
     New-Item -ItemType Directory -Force (Join-Path $stage "subtitles") | Out-Null
     Copy-Item (Join-Path $subs "*.txt") (Join-Path $stage "subtitles")
 }
-# RecompLauncher's setup and settings: read from the release, next to CrimsonSkies.exe
+# RecompLauncher's setup and settings: read from the release, next to RedSkies.exe
 Copy-Item (Join-Path $root "recomplauncher.json") $stage
 Set-Content -Path (Join-Path $stage "assets\PUT YOUR GAME HERE.txt") -Encoding ascii -Value @(
     "Optional: put your own Crimson Skies: High Road to Revenge (Xbox, USA) disc image (.iso) or the extracted disc",

@@ -23,8 +23,8 @@ player's PC from their own disc. Never commit anything from `assets/`, `generate
 Requirements are in the README ("Building from source"). `build.bat` does everything the first time. After that:
 
 - `cmake --build out\build\release` rebuilds what changed. A runtime-only change rebuilds the exe; the game's code
-  (`CrimsonSkies.dll`, translated at first start) counts as stale when it is older than the exe, so touch
-  `out\build\release\CrimsonSkies.dll` and `compiler\work\CrimsonSkies\built.txt` there, or the exe translates the
+  (`RedSkies.dll`, translated at first start) counts as stale when it is older than the exe, so touch
+  `out\build\release\RedSkies.dll` and `compiler\work\RedSkies\built.txt` there, or the exe translates the
   game again at its next start (several minutes).
 - Shaders in `d3d12.cpp` are HLSL strings compiled at runtime with `d3dcompiler_47.dll`. Compile a changed one with
   `fxc /T ps_5_0 /E <entry>` first: a failed compile only shows in the log, at run time.
@@ -34,7 +34,7 @@ Requirements are in the README ("Building from source"). `build.bat` does everyt
 ## Testing
 
 - Settings for test runs live in `out\build\release\settings.toml` and point `game_path` at the retail disc image.
-  `CrimsonSkies.exe --no-launcher` skips the launcher.
+  `RedSkies.exe --no-launcher` skips the launcher.
 - The game restarts itself between menus and levels (the Xbox rebooted there): a new process with a new log in
   `logs\`. Check the process list before deciding a run ended.
 - Logs: `logs\crimsonskies.log` is the newest run. Crash dumps go to `CrashDumps\`. Warnings at Report level ship in
@@ -48,7 +48,7 @@ Requirements are in the README ("Building from source"). `build.bat` does everyt
 1. Bump `project(VERSION)` in CMakeLists.txt (patch number for fixes).
 2. Commit the fork (if `sdk/` changed), push it, commit this repository with the new pin.
 3. `powershell -ExecutionPolicy Bypass -File tools\make_release.ps1 -NoBuild` (after a build) writes
-   `dist\CrimsonSkiesRecomp-<version>-win64.zip`. It refuses game files.
+   `dist\RedSkies-<version>-win64.zip`. It refuses game files.
 4. Unzip it into an empty folder and do a full first start as a player would (pick the disc, let it translate,
    reach the menu).
 5. Check the exe's SHA-256 on VirusTotal before publishing.

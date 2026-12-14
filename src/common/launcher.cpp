@@ -1802,7 +1802,7 @@ bool Run() {
     wc.hInstance = inst;
     wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.lpszClassName = L"CrimsonSkiesLauncher";
+    wc.lpszClassName = L"RedSkiesLauncher";
     RegisterClassExW(&wc);
     int w = int(1240 * scale), h = int(880 * scale);
     RECT rc{0, 0, w, h};

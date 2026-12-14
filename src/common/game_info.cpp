@@ -111,12 +111,12 @@ void Rumble(int port, uint16_t& left, uint16_t& right) {
 const app::GameInfo app::kGame = {
     .title = L"Red Skies",                // window and splash
     .short_title = L"Red Skies",          // message boxes
-    .name = L"CrimsonSkies",              // window classes, crash dumps, handover event
+    .name = L"RedSkies",              // window classes, crash dumps, handover event
     .log = "crimsonskies",                // log file prefix
     .settings = "settings.toml",          // settings file beside the exe
     .splash = L"splash",                  // optional splash.png or splash.bmp beside the exe
     .missing = L"Put the game in the assets folder: its disc image (.iso), or default.xbe with its folders beside it.",
-    .images = {{"default.xbe", "CrimsonSkies"}},  // each recompiled xbe and its exe, for title launches
+    .images = {{"default.xbe", "RedSkies"}},  // each recompiled xbe and its exe, for title launches
     .options = {{"show_fps", &fps_overlay::g_show, nullptr},  // F2 toggles it in game
                 {"game_fps", nullptr, &frame_rate::g_fps},    // 30 (original) to 240
                 {"camera_sway", nullptr, &frame_rate::g_sway},  // turbulence sway of the camera, percent

@@ -2,7 +2,7 @@
 // Dumping the game's files for modding: every texture and every cutscene, as files to look at, edit or upscale.
 // No window and no questions: the step prints "progress <0-1> <text>" lines (RecompLauncher's prepare step and our
 // own launcher read them), keeps what an earlier run wrote and exits 0 when all is there.
-// - CrimsonSkies.exe --dump-game [--game=<path>]: every texture in the game's level bundles as a PNG into
+// - RedSkies.exe --dump-game [--game=<path>]: every texture in the game's level bundles as a PNG into
 //   textures\dumps\, named with the key the game gives it (sdk gpu/texturedumper.h), so an edited copy dropped into
 //   textures\replacement\ is drawn in its place; then each Bink cutscene (bink1, bink2) into movies\dumps\: by
 //   dump_video_format its .bik file as it is, or a lossless MP4 (H.264 and ALAC, FFmpeg downloaded once into tools\,

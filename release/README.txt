@@ -16,7 +16,7 @@ What you need
 
 First run
   1. Unzip this folder anywhere you like. It is fully portable.
-  2. Run CrimsonSkies.exe. The launcher opens. On its "Game" row, pick your disc image (.iso) or the extracted
+  2. Run RedSkies.exe. The launcher opens. On its "Game" row, pick your disc image (.iso) or the extracted
      game's default.xbe, wherever it is. (Or put the .iso or the extracted files in the "assets" folder: the
      launcher finds them there by itself.)
   3. Pick your settings, then START GAME.
@@ -27,16 +27,16 @@ First run
 RecompLauncher
   This release works with RecompLauncher (recomplauncher.com): it picks and checks your disc, shows the settings
   below on the game's page, and keeps the game up to date itself (the in-game update check stays off there).
-  Shortcuts and other launchers can name the game too: CrimsonSkies.exe --game "D:\path\to\your game.iso"
+  Shortcuts and other launchers can name the game too: RedSkies.exe --game "D:\path\to\your game.iso"
   (or the extracted game's folder) uses that copy for the run.
 
 Steam Deck and Linux (Proton)
   Players run it at a steady 60 fps on the Steam Deck. In Desktop Mode:
   1. Download the -win64.zip and extract it with Ark (right-click it, Extract, Extract archive here). Check that
-     the new folder has CrimsonSkies.exe next to the assets, compiler and licenses folders. Some SteamOS unzip
+     the new folder has RedSkies.exe next to the assets, compiler and licenses folders. Some SteamOS unzip
      tools drop the folders and leave every file in one place: if so, delete it and extract again with Ark.
   2. Optional: copy your .iso into the assets folder (or pick it in the launcher later).
-  3. In Steam: Games, Add a Non-Steam Game to My Library, and pick CrimsonSkies.exe. In its Properties,
+  3. In Steam: Games, Add a Non-Steam Game to My Library, and pick RedSkies.exe. In its Properties,
      Compatibility, tick "Force the use of a specific Steam Play compatibility tool" and pick Proton
      (Proton Experimental or the newest version).
   Then in Gaming Mode:
@@ -45,10 +45,10 @@ Steam Deck and Linux (Proton)
   5. The first start translates the game's code (several minutes on the Deck, once). After that the intro
      movies play and the game starts.
   Longer battery life: Render resolution 75%, Upscaling FSR 1 and Sharpening 50% look close to native at 1280x800.
-  The program comes with Microsoft's shader compiler (d3dcompiler_47.dll, next to CrimsonSkies.exe), because
+  The program comes with Microsoft's shader compiler (d3dcompiler_47.dll, next to RedSkies.exe), because
   Proton's own one leaves the screen black. You no longer need Protontricks or launch options for it (releases
   before 1.9.1 did). If the game warns that shaders could not be compiled, check that d3dcompiler_47.dll is next
-  to CrimsonSkies.exe (extract the zip again), or install d3dcompiler_47 for the game with Protontricks.
+  to RedSkies.exe (extract the zip again), or install d3dcompiler_47 for the game with Protontricks.
   Updates from the launcher work the same as on Windows.
 
 Controls
@@ -158,7 +158,7 @@ Dumping textures and videos
   to "On, save the game's textures" and play to save each as it is drawn (into textures\dumps\ too, under the same
   kind of name, so they are replaced the same way). In RecompLauncher, tick "Dump textures and videos" when you set the
   game up (or under Set Up Again).
-  Command line: CrimsonSkies.exe --dump-game [--game <your game>] does the same without a window.
+  Command line: RedSkies.exe --dump-game [--game <your game>] does the same without a window.
 
 Command-line options
   --no-launcher   start the game directly this once
@@ -169,7 +169,7 @@ Command-line options
 Everything stays in this folder
   assets\        your game, if you put it here instead of picking it in the launcher
   compiler\      the translator, and in compiler\work\ the game's translated code (safe to delete; rebuilt)
-  CrimsonSkies.dll  the translated game code, built on first start
+  RedSkies.dll  the translated game code, built on first start
   textures\      texture packs (replacement\) and saved game textures (dumps\), when you use them
   movies\        dumped videos (dumps\) and your replacement cutscenes (replacement\); tools\ FFmpeg, when you dump
   hdd\           the Xbox hard disk: saves (hdd\E\UDATA) and the game's cache (hdd\Z)

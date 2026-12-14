@@ -73,7 +73,7 @@ bool Get(const std::wstring& url, const std::function<bool(const char*, size_t, 
         err = "bad address";
         return false;
     }
-    std::wstring agent = L"CrimsonSkiesRecomp/" + Wide(CS_VERSION);
+    std::wstring agent = L"RedSkies/" + Wide(CS_VERSION);
     HINTERNET s = WinHttpOpen(agent.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
                               WINHTTP_NO_PROXY_BYPASS, 0);
     if (!s) s = WinHttpOpen(agent.c_str(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);

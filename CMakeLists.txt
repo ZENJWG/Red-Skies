@@ -38,14 +38,14 @@ if(NOT GAME_PARTITIONS)
 endif()
 
 # target name = GAME_EXE in build.bat, xbe = GAME_XBE
-add_xbe_image(CrimsonSkies default.xbe game.toml ${GAME_PARTITIONS} game)
+add_xbe_image(RedSkies default.xbe game.toml ${GAME_PARTITIONS} game)
 
 # the pre-game launcher (src/common/launcher.cpp) draws with ImGui on Direct3D 11, before the game's window
-target_sources(CrimsonSkies PRIVATE ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp)
-target_link_libraries(CrimsonSkies PRIVATE d3d11 comdlg32 winhttp bcrypt)
-target_compile_definitions(CrimsonSkies PRIVATE CS_VERSION="${PROJECT_VERSION}")
+target_sources(RedSkies PRIVATE ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp)
+target_link_libraries(RedSkies PRIVATE d3d11 comdlg32 winhttp bcrypt)
+target_compile_definitions(RedSkies PRIVATE CS_VERSION="${PROJECT_VERSION}")
 # the subtitles (subtitles/subtitles_<language>.txt, read by sdk/runtime/gpu/subtitles.cpp), beside the exe
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/subtitles)
-    add_custom_command(TARGET CrimsonSkies POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/subtitles" "$<TARGET_FILE_DIR:CrimsonSkies>/subtitles")
+    add_custom_command(TARGET RedSkies POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/subtitles" "$<TARGET_FILE_DIR:RedSkies>/subtitles")
 endif()

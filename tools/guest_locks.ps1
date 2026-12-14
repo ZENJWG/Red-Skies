@@ -1,4 +1,4 @@
-# Reads guest critical sections out of a running (frozen) CrimsonSkies.exe without attaching a debugger.
+# Reads guest critical sections out of a running (frozen) RedSkies.exe without attaching a debugger.
 # Usage: powershell -File tools\guest_locks.ps1 [-Base 0x3133F8] [-Count 12] [-Stride 0x1C]
 # Guest memory is mapped at 0x100000000 (the log's "memory: guest space at" line). An Xbox RTL_CRITICAL_SECTION is
 # 0x1C bytes: event header 0x10, LockCount +0x10, RecursionCount +0x14, OwningThread +0x18 (an ETHREAD; its
@@ -11,7 +11,7 @@ public class GuestMem {
     [DllImport("kernel32.dll")] public static extern bool ReadProcessMemory(IntPtr h, long addr, byte[] buf, int n, out int read);
 }
 '@
-$p = Get-Process CrimsonSkies -ErrorAction Stop | Select-Object -First 1
+$p = Get-Process RedSkies -ErrorAction Stop | Select-Object -First 1
 $h = [GuestMem]::OpenProcess(0x0410, $false, $p.Id)  # PROCESS_QUERY_INFORMATION | PROCESS_VM_READ
 function Read-Guest32([long]$va) {
     $b = New-Object byte[] 4; $n = 0

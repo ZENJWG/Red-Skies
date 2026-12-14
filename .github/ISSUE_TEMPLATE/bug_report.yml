@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         Thanks for reporting! Please search [existing issues](https://github.com/ZENJWG/Red-Skies/issues?q=is%3Aissue) first.
-        **Never upload or link game files, disc images, the `assets` folder or `CrimsonSkies.dll`.**
+        **Never upload or link game files, disc images, the `assets` folder or `RedSkies.dll`.**
 
   - type: checkboxes
     id: own-copy
@@ -68,7 +68,7 @@ body:
     id: settings
     attributes:
       label: Settings
-      description: Paste your `settings.toml` (next to CrimsonSkies.exe). Frame rate, render resolution and FXAA matter most.
+      description: Paste your `settings.toml` (next to RedSkies.exe). Frame rate, render resolution and FXAA matter most.
       render: toml
 
   - type: textarea
