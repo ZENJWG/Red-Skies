@@ -1,6 +1,13 @@
 Red Skies changelog
 ==================
 
+1.22.1 (changes since 1.22.0)
+-----------------------------
+
+Light from the game's glows
+- Glows no longer show through planes, buildings and hills: a glow is tested against what is in front of it by its
+  depth, pulled toward the camera by half its size, so only the wing or wall the light sits on no longer cuts it.
+
 1.22.0 (changes since 1.21.0)
 -----------------------------
 

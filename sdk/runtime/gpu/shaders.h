@@ -33,8 +33,8 @@ constexpr uint32_t kSoftAlpha = 1, kSoftColour = 2;
 // soft multiplying effects (shadows, scorch and darkening sprites): the colour eased to the blend's neutral, 1 (or 0.5
 // for the 2x multiply), which leaves the target as it was
 constexpr uint32_t kSoftMul = 4, kSoftMul2 = 8;
-// a light's glow (corona): drawn without the depth test, as if pulled toward the camera by its radius (-zparams.w)
-// and faded softly where a surface comes in front of that, instead of cut by the wing or wall it sits on
+// a light's glow (corona): its depth pulled toward the camera by its radius (-zparams.w, SV_Depth) for the depth
+// test, and faded softly where a surface comes in front of that, instead of cut by the wing or wall it sits on
 constexpr uint32_t kSoftGlow = 16;
 // PixelKey::material: lit by its material map; and its material written to SV_Target1 for the effect lights
 constexpr uint32_t kMaterialOn = 1, kMaterialOut = 2;

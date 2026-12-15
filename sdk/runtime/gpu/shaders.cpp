@@ -1253,6 +1253,9 @@ std::string PixelHlsl(const PixelKey& k) {
     if (k.material) s += kMaterialHlsl;
     s += k.env ? "EnvOut main(VOut i, bool front : SV_IsFrontFace) {\n"
          : (k.material & kMaterialOut) ? "MatOut main(VOut i, bool front : SV_IsFrontFace) {\n"
+                                       : (k.soft & kSoftGlow)
+                                       // a glow: its depth pulled toward the camera, tested by the hardware as usual
+                                       ? "float4 main(VOut i, bool front : SV_IsFrontFace, out float glow_depth : SV_Depth) : SV_Target {\n"
                                        : "float4 main(VOut i, bool front : SV_IsFrontFace) : SV_Target {\n";
     s += "    float4 tc0 = i.tc0, tc1 = i.tc1, tc2 = i.tc2, tc3 = i.tc3;\n";
     s += k.two_sided ? "    float4 v0 = front ? i.d0 : i.b0, v1 = front ? i.d1 : i.b1;\n" : "    float4 v0 = i.d0, v1 = i.d1;\n";
@@ -1386,7 +1389,11 @@ std::string PixelHlsl(const PixelKey& k) {
                 "    float fade = sd <= 0 ? 1 : saturate((ws - wf) / deep);\n";
         if (k.soft & kSoftGlow)
             body += "    float gr = max(-zparams.w, 0.5);\n"
-                    "    fade = sd <= 0 ? 1 : saturate((ws - wf + gr) / gr);\n";
+                    "    fade = sd <= 0 ? 1 : saturate((ws - wf + gr) / gr);\n"
+                    // the depth of the place gr nearer along the view: what stands in front of the light still hides
+                    // it by the depth test, the wing or wall the light is on does not cut it
+                    "    float wp = max(wf - gr, wf * 0.05);\n"
+                    "    glow_depth = zparams.x != 0 ? saturate(zparams.x * (zparams.y / wp - 1)) : saturate(i.pos.z * wf / wp);\n";
         body += "    fade = fade * fade * (3 - 2 * fade);\n"
                 "    fade *= saturate((wf - 1.0) / max(deep, 2.0));\n";
         if (k.soft & kSoftAlpha) body += "    outc.a *= fade;\n";

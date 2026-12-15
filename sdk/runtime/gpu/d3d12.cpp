@@ -8276,7 +8276,6 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
         k.sprite = sh.sprite;
         k.env = pk.env && k.has_rt ? 1 : 0;
         k.mat = (pk.material & kMaterialOut) && k.has_rt ? 1 : 0;
-        if (pk.soft & kSoftGlow) k.zen = 0;  // its own depth test in the shader, against its pulled forward place
     };
     build_key();
     ID3D12PipelineState* pso = EnsurePipeline(k, sh.vs_code, sh.ps_code, may_wait || extra);
