@@ -11,27 +11,12 @@ namespace gpu {
 CraftSource g_craft_source;
 GameClock g_game_clock;
 
-namespace {
-std::mutex g_glow_mu;
-std::vector<GlowLight> g_glows;
-std::atomic<bool> g_glow_drawing{false};
-}  // namespace
-
-void AddGlowLight(const GlowLight& g) {
-    std::lock_guard<std::mutex> lock(g_glow_mu);
-    if (g_glows.size() < 1024) g_glows.push_back(g);
+std::atomic<uint32_t> g_glow_seen[2];
+void NoteGlowSeen(int kind) { g_glow_seen[kind & 1]++; }
+void TakeGlowSeen(uint32_t out[2]) {
+    out[0] = g_glow_seen[0].exchange(0);
+    out[1] = g_glow_seen[1].exchange(0);
 }
-void TakeGlowLights(std::vector<GlowLight>& out) {
-    out.clear();
-    std::lock_guard<std::mutex> lock(g_glow_mu);
-    out.swap(g_glows);
-}
-bool GlowLightsPending() {
-    std::lock_guard<std::mutex> lock(g_glow_mu);
-    return !g_glows.empty();
-}
-void SetGlowDrawing(bool on) { g_glow_drawing = on; }
-bool GlowDrawing() { return g_glow_drawing; }
 
 namespace {
 
@@ -44,7 +29,8 @@ float Smooth(float e0, float e1, float x) {
 
 }  // namespace
 
-void Contrails::Update(const Craft* c, size_t n, double now, float dt, const float* cloud) {
+void Contrails::Update(const Craft* c, size_t n, double now, float dt, const float* cloud, const float* damp,
+                       const float* smoke, size_t smokes) {
     now_ = now;
     dt = std::clamp(dt, 1e-3f, 0.1f);
     fastest_ = 0;
@@ -52,6 +38,8 @@ void Contrails::Update(const Craft* c, size_t n, double now, float dt, const flo
     emitting_ = 0;
     with_axes_ = false;
     in_cloud_ = 0;
+    in_damp_ = 0;
+    over_sea_ = 0;
     for (size_t i = 0; i < n; i++) {
         const Craft& cr = c[i];
         Track& tr = tracks_[cr.id];
@@ -114,12 +102,38 @@ void Contrails::Update(const Craft* c, size_t n, double now, float dt, const flo
         float d = cloud ? cloud[i] : -1.0f;
         float in = d > 0 ? Smooth(0.02f, 0.12f, d) : 0.0f;
         if (in > 0.5f) in_cloud_++;
+        // wingtip vapour: only in damp air, never in a dry, clear sky. Smoke, dust and the terrain's mist as a cloud;
+        // low over the sea the damp off the water, drawn as water vapour (finer, whiter, quicker to go)
+        float sea = 0;
+        if (turn_vapour_ >= 0) {
+            float mist = damp ? damp[i * 2] : 0.0f;
+            sea = damp ? damp[i * 2 + 1] : 0.0f;
+            float puff = 0;
+            for (size_t s = 0; s < smokes; s++) {
+                const float* sp = smoke + s * 4;
+                float o[3] = {sp[0] - cr.pos[0], sp[1] - cr.pos[1], sp[2] - cr.pos[2]};
+                float dist = Len(o);
+                float r = sp[3];
+                if (dist > r * 1.5f + 6.0f) continue;
+                // its own smoke (a damaged plane's trail) lies behind it: only what it flies into counts
+                if (Dot(o, dir) < -2.0f) continue;
+                puff = std::max(puff, 1 - Smooth(r * 0.6f, r * 1.5f + 6.0f, dist));
+            }
+            float thick = 0.75f + 0.25f * turn_vapour_;
+            float air = std::max(mist, puff) * thick;
+            if (air > 0.5f) in_damp_++;
+            if (sea > 0.5f) over_sea_++;
+            sea *= 0.6f * thick;
+            in = std::max(in, std::max(air, sea));
+            // the share of it that is the sea's: water vapour where the sea gives more than the clouds, smoke or mist
+            float water = sea > 0 && sea >= air && sea >= in - 1e-4f ? 1.0f : 0.0f;
+            tr.water += (water - tr.water) * (1 - std::exp(-dt * 3.0f));
+        } else {
+            tr.water += (0 - tr.water) * (1 - std::exp(-dt * 3.0f));
+        }
         tr.wet = in > tr.wet ? in : tr.wet + (in - tr.wet) * (1 - std::exp(-dt * 1.2f));
+        // in a cloud (or damp air) half strength, full in a hard turn (from 2 g, full at 6)
         float want = tr.speed < 40.0f ? 0.0f : tr.wet * (0.5f + 0.5f * Smooth(2.0f, 6.0f, tr.g));
-        // out of the clouds: a hard, fast turn pulls vapour off the tips (the air's pressure drops over the wing and
-        // its damp condenses), from about 4.5 g, full at 8, more in damp air
-        if (turn_vapour_ >= 0 && tr.speed > 60.0f)
-            want = std::max(want, Smooth(4.5f, 8.0f, tr.g) * (0.35f + 0.45f * turn_vapour_));
         tr.intensity += (want - tr.intensity) * (1 - std::exp(-dt * (want > tr.intensity ? 12.0f : 5.0f)));
 
         // the wings: the plane's own axes when the game's turn of it was found (src/common/aircraft.cpp), else from
@@ -165,6 +179,7 @@ void Contrails::Update(const Craft* c, size_t n, double now, float dt, const flo
                 for (int k = 0; k < 3; k++) p.p[k] = cr.pos[k] + wing[k] * half * sign - (cr.axes_ok ? cr.axes[0][k] : dir[k]) * 1.5f;
                 p.t = now;
                 p.a = tr.intensity > 0.02f ? tr.intensity : 0.0f;
+                p.water = tr.water;
                 tr.tips[s].push_back(p);
             }
         }
@@ -229,12 +244,19 @@ uint32_t Contrails::Segments(float* out, const float eye[3]) const {
     for (uint32_t i = 0; i < n; i++) {
         const Seg& s = segs[i];
         float age0 = float(now_ - s.a->t), age1 = float(now_ - s.b->t);
-        auto radius = [](float age) { return 0.3f + 1.4f * std::sqrt(std::max(age, 0.0f) / kLife); };
-        auto fade = [](float a, float age) { return 0.65f * a * std::pow(std::max(1 - age / kLife, 0.0f), 1.5f); };
+        // water vapour spreads wider and goes sooner
+        float wv = 0.5f * (s.a->water + s.b->water);
+        auto radius = [&](float age) { return 0.3f + (1.4f + 0.8f * wv) * std::sqrt(std::max(age, 0.0f) / kLife); };
+        auto fade = [&](float a, float age) {
+            float life = kLife * (1 - 0.4f * wv);
+            return (0.65f - 0.2f * wv) * a * std::pow(std::max(1 - age / life, 0.0f), 1.5f);
+        };
         float* o = out + i * 12;
         o[0] = s.a->p[0], o[1] = s.a->p[1], o[2] = s.a->p[2], o[3] = radius(age0);
         o[4] = s.b->p[0], o[5] = s.b->p[1], o[6] = s.b->p[2], o[7] = radius(age1);
-        o[8] = fade(s.a->a, age0), o[9] = fade(s.b->a, age1), o[10] = age0, o[11] = age1;
+        // the ages (under kLife, 1.6 s) carry the water share in steps of 4: age + 4 x round(water x 15)
+        o[8] = fade(s.a->a, age0), o[9] = fade(s.b->a, age1);
+        o[10] = age0, o[11] = age1 + 4.0f * std::round(std::clamp(wv, 0.0f, 1.0f) * 15.0f);
     }
     return n;
 }
@@ -304,11 +326,13 @@ float4 pscontrail(float4 pos : SV_Position) : SV_Target {
         float r = lerp(A.w, B.w, s);
         if (dist > r * 2.5 || t <= 0) continue;
         float a = lerp(C.x, C.y, s);
-        float n = vnoise(q * 0.22 + float3(0, k[5].w * 0.6, 0)) * 0.7 + vnoise(q * 0.7) * 0.3;
-        float dens = a * exp(-dist * dist / (r * r) * 2.0) * (0.45 + 1.1 * n);
+        float wv = floor(C.w * 0.25) / 15.0;  // water vapour (low over the sea): finer, whiter, cooler
+        float n = vnoise(q * lerp(0.22, 0.55, wv) + float3(0, k[5].w * 0.6, 0)) * 0.7 + vnoise(q * lerp(0.7, 1.9, wv)) * 0.3;
+        float dens = a * exp(-dist * dist / (r * r) * 2.0) * (lerp(0.45, 0.3, wv) + lerp(1.1, 1.4, wv) * n);
         dens *= saturate((tmax - t) / max(r, 0.5));  // soft where it meets a surface
         float op = 1 - exp(-dens * 1.6);
-        col = lerp(col, vap, saturate(op));
+        float3 spray = (k[7].rgb * 1.1 + k[6].rgb * (0.8 + 1.0 * fwd)) * float3(0.93, 0.97, 1.0);
+        col = lerp(col, lerp(vap, spray, wv), saturate(op));
     }
     return float4(srgb(col), c.a);
 }

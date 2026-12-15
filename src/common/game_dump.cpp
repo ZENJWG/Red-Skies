@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -382,7 +383,58 @@ std::vector<GameTexture> FindTextures(std::string& error, bool keep = true, fs::
     return out;
 }
 
-// every bundle texture as a PNG under the name the in-game dump and the texture pack use; one written before stays
+// the sorted dump's folders (texture_dump_sorted): the in-game dump's, and unsorted for a texture the game was not
+// seen drawing yet
+constexpr const char* kSortFolders[] = {"world", "particles", "hud", "menus", "unsorted"};  // unsorted: older dumps
+
+// a texture dumped before under name: in the dumps folder or any of the sorted ones; empty when none
+fs::path DumpedBefore(const std::string& name) {
+    std::error_code ec;
+    fs::path top = TexOut() / name;
+    if (fs::exists(top, ec)) return top;
+    for (const char* f : kSortFolders)
+        if (fs::path p = TexOut() / f / name; fs::exists(p, ec)) return p;
+    return {};
+}
+
+// a disc texture's folder from its own name (the bundles keep the artists' file names), for those the game was not
+// seen drawing: its effects (smoke, fire, sparks, flashes, tracers, splashes, decals, lights' glows), its HUD (hud_*,
+// the maps' backgrounds among them), its menus (ui_*, menu_*, the loading and rating screens) and the rest: the
+// world's planes, zeppelins, buildings, terrain, sky and water
+const char* SortByName(std::string name) {
+    name = Lower(name);
+    auto starts = [&](std::initializer_list<const char*> heads) {
+        for (const char* h : heads)
+            if (name.rfind(h, 0) == 0) return true;
+        return false;
+    };
+    if (starts({"hud_"})) return "hud";
+    if (starts({"ui_", "menu_", "esrb_", "searching_wait", "gauntlet_bk"})) return "menus";
+    if (starts({"15_frame", "aa_flak", "aaflak", "beacon_", "blast", "boatwake", "bolt!", "boost.", "bullet",
+                "burst", "cloudpuff", "corona", "damage_small", "debris_", "decal_", "dirt_debris", "duststorm",
+                "extrusion_", "feather", "fire_", "fireball", "firering", "flak", "flare", "headlight",
+                "holedmg_glow", "lightcone", "lightning", "mask_far", "mask_near", "muzzle", "pa__faneffect",
+                "pa_projectionlight", "pa_roomglow", "pa_yellowglow", "pa_greenglow", "pa_blueglow", "particle",
+                "ripples", "rock1.", "rocketexhaust", "rocketflare", "shell_", "shockwave", "smoke", "spark",
+                "splash", "strobe_", "tornado", "tracer", "waterdrop", "waterfall", "wep_debris"}))
+        return "particles";
+    return "world";
+}
+
+// the in-game dump's record of each texture's folder (texturedumper::kDumpRecord): by file name
+std::map<std::string, std::string> SortRecord() {
+    std::map<std::string, std::string> out;
+    std::ifstream in(TexOut() / gpu::texturedumper::kDumpRecord);
+    for (std::string line; std::getline(in, line);) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        size_t tab = line.find('\t');
+        if (tab != std::string::npos) out.emplace(line.substr(0, tab), line.substr(tab + 1));
+    }
+    return out;
+}
+
+// every bundle texture as a PNG under the name the in-game dump and the texture pack use; one written before stays.
+// Sorted: into the folder the in-game dump saw the game draw it as (particles, hud, menus, world), else unsorted
 int DumpTextures() {
     namespace td = gpu::texturedumper;
     SayProgress(0, "Reading the game's textures");
@@ -395,12 +447,32 @@ int DumpTextures() {
     std::error_code ec;
     fs::create_directories(TexOut(), ec);
     fs::create_directories(app::ExeDir() / "textures" / "replacement", ec);  // ready for the edited images
-    size_t written = 0, failed = 0;
+    const bool sorted = app::Get().texture_dump_sorted;
+    const std::map<std::string, std::string> record = sorted ? SortRecord() : std::map<std::string, std::string>{};
+    if (sorted)
+        for (const char* f : kSortFolders)
+            if (std::string(f) != "unsorted") fs::create_directories(TexOut() / f, ec);
+    size_t written = 0, failed = 0, by_name = 0, moved = 0;
     for (size_t i = 0; i < all.size(); i++) {
         const GameTexture& t = all[i];
         if (i % 16 == 0) SayProgress(double(i) / double(all.size()), "Writing texture %zu of %zu", i + 1, all.size());
-        fs::path out = TexOut() / td::NameOf(t.key, t.desc);
-        if (fs::exists(out, ec)) continue;
+        const std::string name = td::NameOf(t.key, t.desc);
+        fs::path out = TexOut() / name;
+        if (sorted) {
+            // what the game was seen drawing it as, else what its name says
+            auto it = record.find(name);
+            bool known = it != record.end();
+            by_name += !known;
+            out = TexOut() / (known ? it->second : std::string(SortByName(t.name))) / name;
+        }
+        if (fs::path had = DumpedBefore(name); !had.empty()) {
+            // written before into one folder or unsorted: moved to where it goes now
+            if (had != out) {
+                fs::rename(had, out, ec);
+                moved += !ec;
+            }
+            continue;
+        }
         std::vector<uint8_t> bgra;
         if (!td::DecodeBgra(t.desc, t.level0.data(), bgra) ||
             !td::WriteBgra(out, bgra, t.desc.width, t.desc.height)) {
@@ -409,11 +481,15 @@ int DumpTextures() {
             continue;
         }
         // the game's own name beside the key, for finding a texture by what it is
-        std::ofstream(TexOut() / "names.txt", std::ios::app) << out.filename().string() << "\t" << t.name << "\n";
+        std::ofstream(TexOut() / "names.txt", std::ios::app) << name << "\t" << t.name << "\n";
         written++;
     }
-    LOGR("game dump: %zu textures written, %zu there before, %zu failed", written, all.size() - written - failed,
-         failed);
+    LOGR("game dump: %zu textures written, %zu there before, %zu failed%s", written, all.size() - written - failed,
+         failed, sorted ? "; sorted by the in-game dump's record" : "");
+    if (sorted)
+        LOGR("game dump: sorted %zu textures by what the game was seen drawing them as, %zu by their names; %zu "
+             "written before moved into their folders", all.size() - by_name, by_name, moved);
+    if (sorted) fs::remove(TexOut() / "unsorted", ec);  // only once empty
     if (failed) {
         Say("%zu of %zu textures could not be written (see the log).", failed, all.size());
         return 1;
@@ -745,8 +821,8 @@ Sizes Measure(const fs::path& path, uint32_t format, const fs::path& exe_dir) {
     // a PNG of a game texture is about 45% of its plain 32-bit pixels (measured on a full dump); those written
     // count as they are
     for (const GameTexture& t : tex) {
-        fs::path out = TexOut() / td::NameOf(t.key, t.desc);
-        uint64_t have = fs::exists(out, ec) ? uint64_t(fs::file_size(out, ec)) : 0;
+        fs::path out = DumpedBefore(td::NameOf(t.key, t.desc));
+        uint64_t have = out.empty() ? 0 : uint64_t(fs::file_size(out, ec));
         if (have) z.textures_written++;
         z.textures_bytes += have ? have : uint64_t(t.desc.width) * t.desc.height * 4 * 45 / 100 + 128;
     }

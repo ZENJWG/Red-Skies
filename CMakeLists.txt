@@ -3,7 +3,7 @@
 cmake_minimum_required(VERSION 3.25)
 # the release version: the launcher shows it;
 # tools/make_release.ps1 packs this version
-project(crimsonskies VERSION 1.21.0 LANGUAGES C CXX)
+project(crimsonskies VERSION 1.22.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

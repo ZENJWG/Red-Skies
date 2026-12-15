@@ -366,6 +366,11 @@ call = "Glow_Light"
 at = 0x18BC04
 call = "Glow_Drawn"
 
+# every other glow (drawn without an occlusion query: running and blinking lights, beacons) as a light too
+[[hook]]
+at = 0x18B2F0
+call = "Glow_Any"
+
 # HUD markers with fit_hud on a wide screen: the world-to-screen's x spread for the HUD's callers (issue #10)
 [[hook]]
 at = 0x2B7A9

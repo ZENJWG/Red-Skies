@@ -161,6 +161,10 @@ bool g_stepped = false;     // the main view stepped this frame
 uint32_t g_main_cam = 0, g_main_vp = 0;
 V3 g_main_eye;              // the main view's own eye (before the offset), for the passes drawn from the same place
 double g_next_log = 0;
+// for the log, since its last line: frames, of them in flight, with a main view found, measured (the game's time
+// moving), and the largest view seen (console pixels, the main view needs 60% of 640 x 480)
+uint32_t g_d_frames = 0, g_d_flight = 0, g_d_main = 0, g_d_measured = 0, g_d_still = 0;
+int64_t g_d_area = 0;
 
 // the offset this frame, in the main view's frame
 float g_off[kChannels] = {};
@@ -326,9 +330,13 @@ void Simulate(float dt) {
     if (now >= g_next_log) {
         g_next_log = now + 15.0;
         LOGR("alive camera: speed %.0f (typical %.0f), turn %.2f, pitch %.2f, roll %.2f rad/s, boost %.2f, trauma %.2f; "
-             "rumble seen as guns %u, secondary %u, hits %u, crashes %u",
+             "rumble seen as guns %u, secondary %u, hits %u, crashes %u; last %u frames: %u in flight, %u with the main "
+             "view, %u measured, %u with the game's time still, the largest view %lld pixels, weight %.2f",
              g_m.speed, g_m.typical, g_m.yaw, g_m.pitch, g_m.roll, g_boost, g_trauma, g_count_guns, g_count_secondary,
-             g_count_hits, g_count_crashes);
+             g_count_hits, g_count_crashes, g_d_frames, g_d_flight, g_d_main, g_d_measured, g_d_still,
+             static_cast<long long>(g_d_area), g_weight);
+        g_d_frames = g_d_flight = g_d_main = g_d_measured = g_d_still = 0;
+        g_d_area = 0;
     }
 }
 
@@ -349,7 +357,11 @@ void Frame(uint8_t* base, bool flight) {
     int64_t best = 0;
     for (int i = 0; i < g_nseen; i++)
         if (g_seen[i].area > best) best = g_seen[i].area, g_main_cam = g_seen[i].cam, g_main_vp = g_seen[i].vp;
+    g_d_frames++;
+    g_d_flight += flight;
+    g_d_area = std::max(g_d_area, best);
     if (best < int64_t(640 * 480 * 6 / 10)) g_main_cam = g_main_vp = 0;
+    g_d_main += g_main_cam != 0;
     g_nseen = 0;
     g_stepped = false;
     if (!g_main_cam && !flight) g_weight = 0;  // no flight view (a menu, a load): start afresh next time
@@ -380,9 +392,10 @@ void View(uint8_t* base, uint32_t cam, uint32_t vp, int64_t area) {
         V3 fwd = Norm(at - eye);
         V3 right = Norm(Cross(up, fwd));
         V3 cup = Cross(fwd, right);
+        if (dt <= 0) g_d_still++;
         if (dt > 0) {
             g_weight = std::clamp(g_weight + (g_flight ? dt : -dt) * 2.0f, 0.0f, 1.0f);
-            if (g_flight) Measure(eye, fwd, cup, right, dt);
+            if (g_flight) Measure(eye, fwd, cup, right, dt), g_d_measured++;
             else g_m.have = false;
             Simulate(dt);
         }

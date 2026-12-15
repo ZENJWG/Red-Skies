@@ -40,6 +40,13 @@ bool Replacing();
 // the name of a texture's bytes, a P8 texture's with its 256 colours; 0 when neither the pack nor dumping applies
 uint64_t Key(const TextureDesc& d, const FormatInfo& fi, const uint8_t* guest, const uint32_t* palette);
 
+// what the draw binding textures now uses them for: the folder a texture dumped by it goes to (texture_dump_sorted)
+enum class DumpKind : uint8_t { World, Particles, Hud, Menus };
+void SetDumpKind(DumpKind kind);
+// the sorted dump's folder names (under textures\dumps), and the record of each texture's folder there, from which
+// the launcher's dump of the disc sorts too: "<file name>\t<folder>" lines
+const char* DumpFolder(DumpKind kind);
+constexpr const char* kDumpRecord = "categories.txt";
 // once per key while dumping: PNG level 0, or DDS with every level in the format the renderer uploads
 void Dump(uint64_t key, const TextureDesc& d, const uint8_t* guest, const uint32_t* palette);
 
@@ -57,6 +64,11 @@ Lookup Take(uint64_t key, Image& out);
 bool TakeDecoded(uint64_t& key, Image& out);
 // the pack's images, and how many of them are still being decoded
 size_t PackFiles();
+// material maps: <name>_rs beside (or anywhere under) the pack's images, named for the same texture: R the normal's x,
+// G its y (up, as OpenGL), B roughness, A metallic (none without alpha). Its key for Take and TakeDecoded, 0 when the
+// texture has none; and how many the pack holds
+uint64_t MaterialKey(uint64_t key);
+size_t MaterialMaps();
 size_t PackDecoding();
 
 // For tools outside the game (the dump of the disc's own textures, src/common/game_dump), on a thread with COM up:

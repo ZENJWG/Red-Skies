@@ -228,7 +228,7 @@ enum Row {
     kVsync,
     // GRAPHICS
     kDumpGame, kDumpCodec, kAntiAlias, kSway, kAliveCam, kAliveMotion, kAliveShake, kDrawDistance, kFov, kModernPage, kSharpen, kFiltering, kTextures,
-    kPreload, kVideoUpscale,
+    kPreload, kVideoUpscale, kDumpSort,
     // LAUNCHER
     kLauncherAtStart, kAddToSteam, kReset,
     // SOUND AND LANGUAGE
@@ -338,6 +338,7 @@ const char* Label(int row) {
         case kFiltering: return "Texture filtering";
         case kTextures: return "Texture pack";
         case kPreload: return "Preload texture pack";
+        case kDumpSort: return "Sort dumped textures";
         case kVideoUpscale: return "Video upscaling";
         case kDumpGame: return "Dump textures and videos";
         case kDumpCodec: return "Dump videos as";
@@ -525,6 +526,11 @@ const char* Note(int row) {
                    "memory (the FPS counter, F2, shows how much). Off: images load as the game first draws them, "
                    "decoded ahead in the background as far as memory allows.";
         case kVideoUpscale: return "Cutscenes and stills: bicubic upscaling and deinterlacing instead of a plain stretch.";
+        case kDumpSort:
+            return "On: dumped textures go into four folders in textures\\dumps by what the game draws with them: "
+                   "particles (smoke, fire, sparks, glows), hud (the flight's 2D), menus (other 2D: menus, text) and "
+                   "world (on 3D models). The disc dump above sorts by what the game was seen drawing, else by each "
+                   "texture's original name. Off: all in one folder.";
         case kDumpCodec: {
             static std::string note;  // the returned pointer outlives this frame's call
             game_dump::Sizes z = game_dump::Estimate();
@@ -618,6 +624,7 @@ std::string Value(int row) {
         case kFiltering: return kAniso[IndexOf(kAniso, s.aniso)].label;
         case kTextures: return !s.custom_textures ? "Off" : s.dump_textures ? "On, save the game's textures" : "On";
         case kPreload: return s.preload_textures ? "On" : "Off";
+        case kDumpSort: return s.texture_dump_sorted ? "On (4 folders)" : "Off (one folder)";
         case kVideoUpscale: return s.upscale_videos ? "On" : "Off";
         case kDumpCodec: return s.dump_video_format == 1 ? "MP4 (lossless)" : "Raw (.bik)";
         case kDumpGame: {
@@ -715,6 +722,7 @@ void Change(int row, int d) {
             break;
         }
         case kPreload: s.preload_textures = !s.preload_textures; break;
+        case kDumpSort: s.texture_dump_sorted = !s.texture_dump_sorted; break;
         case kVideoUpscale: s.upscale_videos = !s.upscale_videos; break;
         case kDumpCodec: s.dump_video_format = s.dump_video_format ? 0 : 1; break;
         case kDrawDistance: s.draw_distance = Step(kDraws, s.draw_distance, d); break;
@@ -1081,13 +1089,17 @@ std::vector<PageOpt> ModernOptions() {
     o.push_back(Steps(nullptr, "Region grade strength", "", s.region_grade_strength, Range(0, 100, 10), "%u%%"));
     o.push_back(Toggle("SURFACES AND WEATHER", "Surface detail", "Relief from the textures themselves: rock, ground, buildings and panels catch the sun on one side and shade on the other.", s.surface_detail));
     o.push_back(Steps(nullptr, "Surface detail strength", "", s.surface_detail_strength, Range(0, 200, 25), "%u%%"));
+    o.push_back(Toggle(nullptr, "Material maps (PBR)", "With a texture pack that has material maps (<name>_rs images, made with pbrtools): its textures get real bumps lit by the sun and sky, a sun highlight sized by their roughness, and metal that reflects. Textures without one keep Surface detail. Needs Texture pack on.", s.material_maps));
+    o.push_back(Steps(nullptr, "Material bumps", "", s.material_bumps, Range(0, 200, 25), "%u%%"));
+    o.push_back(Steps(nullptr, "Material shine", "", s.material_shine, Range(0, 200, 25), "%u%%"));
     o.push_back(Toggle(nullptr, "Smoke lighting", "Smoke and dust lit by the sun: bright edges on its side, darker cores, glowing when you look toward the sun.", s.smoke_lighting));
     o.push_back(Pick(nullptr, "Rain", "Wet, shiny ground and falling rain, and water on the lens. Auto: in stormy, overcast skies.", s.rain,
                      {{"auto", "Auto (stormy skies)"}, {"on", "Always"}, {"off", "Off"}}));
     o.push_back(Toggle(nullptr, "Exhaust heat haze", "The air shimmers behind the planes' engines.", s.exhaust_haze));
     o.push_back(Toggle(nullptr, "Contrails", "Vapour trails from the wingtips of planes flying through clouds (needs the modern sky's clouds).", s.contrails));
-    o.push_back(Toggle(nullptr, "Wingtip vapour", "With contrails: hard, high-g turns pull vapour off the wingtips in any sky, more in humid, grey weather.", s.vapour_trails));
+    o.push_back(Toggle(nullptr, "Wingtip vapour", "With contrails: the wingtips trail vapour in damp air too: through smoke, dust and mist as in a cloud, more in hard turns, and low over the sea as water vapour. Never in a dry, clear sky.", s.vapour_trails));
     o.push_back(Steps(nullptr, "Foliage sway", "Trees and bushes sway gently in the wind.", s.foliage_sway, Range(0, 200, 25), "%u%%", {{0, "Off"}}));
+    o.push_back(Steps(nullptr, "Wake through effects", "Smoke, fire, explosions and dust are pushed aside and swirled by the planes flying through them, then settle.", s.effect_wake, Range(0, 200, 25), "%u%%", {{0, "Off"}}));
     o.push_back(Pick("HDR", "HDR", "Auto: HDR10 while Windows HDR is on for the game's display.", s.hdr, {{"auto", "Auto"}, {"off", "Off"}}));
     o.push_back(Steps(nullptr, "Paper white", "How bright the game's white is, in nits.", s.hdr_paper_white, Range(80, 500, 10), "%u nits"));
     o.push_back(Steps(nullptr, "Peak brightness", "The brightest highlight. Display: your display's own peak.", s.hdr_peak,
@@ -1175,7 +1187,7 @@ const std::vector<Tab>& Tabs() {
         {"Display", {kDisplayMode, kResolution, kAspect, kShowHud, kHud, kHudScale, kRenderRes, kFrameRate, kVsync,
                      kFpsCounter, kFpsScale}},
         {"Graphics", {kModernPage, kAntiAlias, kSharpen, kFiltering, kDrawDistance, kFov, kSway, kAliveCam, kAliveMotion, kAliveShake, kTextures,
-                      kPreload, kVideoUpscale, kDumpGame, kDumpCodec}},
+                      kPreload, kVideoUpscale, kDumpGame, kDumpCodec, kDumpSort}},
         {"Controls", {kDevice, kBindings, kKeyPlayer, kMouseMode, kMouse, kMousePitch, kTriggers, kCrash, kFreeCamPage}},
         {"Sound & language", {kAudioOut, kLanguage, kSubsPage}},
         {"Cheats", {kCheatKeys, kCheatPlanes, kCheatHealth, kCheatAmmo, kCheatBoost, kCheatMoney, kCheatTokens}},

@@ -738,6 +738,28 @@ Set on the Advanced graphics page's **Surfaces and weather** and **Look** sectio
     screen (`DrawConstants::sunfx.xy`), within 0.65 to 1.35, faded out with the fog.
   - **The sun on screen** is worked out once per frame in `PostFxApply` from the view matrix and used on the next frame.
     The strength drops when the sun is straight ahead or behind.
+- **Material maps (PBR)** (`material_maps`, `material_bumps`, `material_shine`): a texture pack's `<name>_rs` image is
+  a packed material map for the texture with the same key: R and G the normal's x and y (tangent space, green up as
+  in OpenGL), B roughness, A metallic. A PNG without alpha (or a BC1 DDS) has no metal: its alpha reads 0.
+  - **Loading** (`gpu/texturedumper.cpp`): `ListImages` files a `_rs` image under its key XOR `kMaterialSalt`, so it
+    preloads, decodes and uploads through the same queue and per-frame budget as any pack image. `_ps`, `_hs` and
+    `_src` images and `_maps` folders (other tools' outputs) are skipped. `MaterialKey` gives a texture's map key.
+  - **Which draws:** the same as surface detail (opaque, depth-writing, stage 0 a plain 2D texture on texcoord 0), when
+    stage 0's texture has a map (`PixelKey::material`, `kMaterialOn`); they get it in place of surface detail. The map
+    is bound at t4, which only soft particles use otherwise (never the same draw).
+  - **How** (`kMaterialHlsl`, in the draw's pixel shader): the pixel's place in the camera's axes comes from its `w`
+    and the projection's scale (`DrawConstants::matcam`, worked out in `PostFxApply` with the sun on screen); its facing
+    from that place's slopes; the map's tangents from the texture coordinates' slopes (a cotangent frame, with its sign
+    kept, so mirrored mappings bump the right way). The game's own lighting is kept and scaled by how much more or less
+    sun and sky the bumped normal takes than the flat one (0.5 to 1.7, no sun in the game's baked shadows). Added on
+    top: the sun's GGX highlight sized by roughness and the sky's reflection (the fog colour, brighter upward), both
+    tinted by the surface colour on metal. Fog fades it all.
+  - **Effect lights:** while they light the frame, the material mapped draws also write `kMaterialOut`: a
+    `R32G32B32A32_UINT` target (RTV `kMaterialRtv`, cleared at the frame's first such draw) with the bumped world
+    normal (octahedral), roughness, metallic and depth. `FxApply` reads it at t4 and, where the depth still matches
+    (nothing drawn over it later), lights the bumped normal, with a GGX highlight from each fire, flash and tracer.
+  - **Making maps:** pbrtools' `--redskies` mode reads the pack's PNGs (or the dumps) and writes `<name>_rs.png`
+    beside them in a folder of its own. Material detection is by CLIP alone, as the names are hashes.
 - **Smoke lighting** (`smoke_lighting`): alpha-blended particles (`SRCALPHA`/`INVSRCALPHA`, `PixelKey::smoke`) get a
   lit side and a shadowed side from their alpha's screen gradient (`ddx_fine`) against the sun, tinted by the sun's
   colour, with a forward-scattering glow when the camera faces the sun. Bright, fiery pixels are left alone.

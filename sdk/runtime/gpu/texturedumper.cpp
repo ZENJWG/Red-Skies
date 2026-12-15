@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include <cwctype>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -53,10 +54,15 @@ constexpr DWORD kPackChanges = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE
 
 using Clock = std::chrono::steady_clock;
 
+// a material map (<name>_rs: R normal x, G normal y up, B roughness, A metallic) is listed under its texture's key
+// mixed with this, so it loads, preloads and uploads as any pack image does
+constexpr uint64_t kMaterialSalt = 0x5265645369657321ull;
+
 // the settings as Update latched them, the render thread's
 struct Latched {
     bool replacing = false;  // textures\replacement\ (custom_textures)
     bool dumping = false;
+    bool sorted = false;     // texture_dump_sorted: into a folder by what the game draws with it
     uint32_t format = 0;
     bool preload_all = false;  // preload_textures: no budget, every image decoded at the listing
     bool operator==(const Latched&) const = default;
@@ -186,23 +192,79 @@ std::string Utf8(const fs::path& p) {
     return std::string(s.begin(), s.end());
 }
 
-// the images under dir by the key in their names; a key already listed keeps its earlier file
+// a name's ending after its last _, lower case: rs for a material map
+std::wstring Ending(const std::wstring& stem) {
+    size_t at = stem.rfind(L'_');
+    std::wstring e = at == std::wstring::npos ? std::wstring() : stem.substr(at + 1);
+    for (wchar_t& c : e) c = towlower(c);
+    return e;
+}
+
+bool MaterialMap(const fs::path& p) { return Ending(p.stem().wstring()) == L"rs"; }
+
+size_t g_material_maps = 0;  // of g.files
+
+// the images under dir by the key in their names; a key already listed keeps its earlier file, unless that is a
+// PNG and this its DDS. A material map
+// (<name>_rs) goes under its key mixed with kMaterialSalt; a map made for another game (_ps), a height map (_hs), a
+// copy of a source (_src) and the separate maps a tool keeps for editing (in _maps) are no texture of their own
 size_t ListImages(const fs::path& dir) {
     size_t added = 0;
     std::error_code ec;
     fs::recursive_directory_iterator it(dir, ec);
     for (; !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
         const fs::path& p = it->path();
+        if (it->is_directory(ec) && _wcsicmp(p.filename().c_str(), L"_maps") == 0) {
+            it.disable_recursion_pending();
+            continue;
+        }
         bool image = _wcsicmp(p.extension().c_str(), L".dds") == 0 || _wcsicmp(p.extension().c_str(), L".png") == 0;
-        uint64_t key = image ? KeyInName(p.stem().wstring()) : 0;
-        if (key) added += g.files.emplace(key, p).second;
+        if (!image) continue;
+        std::wstring end = Ending(p.stem().wstring());
+        if (end == L"ps" || end == L"hs" || end == L"src") continue;
+        uint64_t key = KeyInName(p.stem().wstring());
+        if (!key) continue;
+        bool material = end == L"rs";
+        auto [at, fresh] = g.files.emplace(material ? key ^ kMaterialSalt : key, p);
+        // a compressed copy (.dds, such as pbrtools' --bc7) beats its PNG, which stays for editing
+        if (!fresh && _wcsicmp(p.extension().c_str(), L".dds") == 0 &&
+            _wcsicmp(at->second.extension().c_str(), L".png") == 0)
+            at->second = p;
+        added += fresh;
+        g_material_maps += fresh && material;
     }
     return added;
 }
 
 void ListPack(const fs::path& dir) {
     g.files.clear();
-    LOGR("texture pack: %zu images in %s", ListImages(dir), Utf8(dir).c_str());
+    g_material_maps = 0;
+    size_t n = ListImages(dir);
+    LOGR("texture pack: %zu images in %s, %zu of them material maps (_rs)", n, Utf8(dir).c_str(), g_material_maps);
+}
+
+// a PNG file whose pixels carry alpha (grey or colour with alpha, or a palette with a transparency chunk)
+bool PngHasAlpha(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    uint8_t head[64] = {};
+    in.read(reinterpret_cast<char*>(head), sizeof(head));
+    if (in.gcount() < 26) return true;
+    uint8_t type = head[25];
+    if (type == 4 || type == 6) return true;
+    if (type != 3) return false;
+    // a palette: alpha only with a tRNS chunk, which comes before the image data
+    in.clear();
+    in.seekg(8);
+    for (int i = 0; i < 64 && in; i++) {
+        uint8_t h[8];
+        in.read(reinterpret_cast<char*>(h), 8);
+        if (in.gcount() < 8) break;
+        uint32_t len = (uint32_t(h[0]) << 24) | (uint32_t(h[1]) << 16) | (uint32_t(h[2]) << 8) | h[3];
+        if (!std::memcmp(h + 4, "tRNS", 4)) return true;
+        if (!std::memcmp(h + 4, "IDAT", 4)) return false;
+        in.seekg(std::streamoff(len) + 4, std::ios::cur);
+    }
+    return false;
 }
 
 // DDS files
@@ -508,6 +570,11 @@ void Load(uint64_t key, const fs::path& path, uint32_t revision, bool preload = 
     bool ok = dds ? ReadDds(path, img) : ReadPng(path, img);
     // a BC texture's top level is whole blocks
     if (ok && !Uncompressed(img.format) && ((img.width | img.height) & 3)) ok = false;
+    // a material map without alpha has no metal: its alpha 0, not the opaque 1 the decoder gives (a BC1 file's is
+    // read as 0 by its view, D3D12Backend::BindMaterialMap)
+    if (ok && !dds && MaterialMap(path) && !PngHasAlpha(path))
+        for (Level& lv : img.levels)
+            for (size_t i = 3; i < lv.px.size(); i += 4) lv.px[i] = 0;
     if (ok) {
         AddMipmaps(img);
     } else {
@@ -540,7 +607,7 @@ Image Decode(const TextureDesc& d, const uint8_t* guest, const uint32_t* palette
 // the settings into g.set; false when none changed
 bool LatchSettings() {
     const app::Settings& s = app::Get();
-    Latched now{s.custom_textures, s.dump_textures, s.texture_dump_format, s.preload_textures};
+    Latched now{s.custom_textures, s.dump_textures, s.texture_dump_sorted, s.texture_dump_format, s.preload_textures};
     if (now == g.set) return false;
     g_preload_all.store(now.preload_all, std::memory_order_relaxed);
     g.set = now;
@@ -554,7 +621,11 @@ bool LatchSettings() {
         std::error_code ec;
         fs::create_directories(g.dump_dir, ec);
         fs::create_directories(g.pack_dir, ec);  // ready for the edited images
-        LOGR("texture dump: %s into %s", now.format == kDumpDds ? "DDS" : "PNG", Utf8(g.dump_dir).c_str());
+        if (now.sorted)
+            for (DumpKind k : {DumpKind::World, DumpKind::Particles, DumpKind::Hud, DumpKind::Menus})
+                fs::create_directories(g.dump_dir / DumpFolder(k), ec);
+        LOGR("texture dump: %s into %s%s", now.format == kDumpDds ? "DDS" : "PNG", Utf8(g.dump_dir).c_str(),
+             now.sorted ? ", sorted into particles, hud, menus and world" : "");
     }
     // a texture dumped in the other format is dumped again
     std::lock_guard l(g.lock);
@@ -645,6 +716,13 @@ bool TakeDecoded(uint64_t& key, Image& out) {
 }
 
 size_t PackFiles() { return g.files.size(); }
+size_t MaterialMaps() { return g.set.replacing ? g_material_maps : 0; }
+
+uint64_t MaterialKey(uint64_t key) {
+    if (!key || !g.set.replacing || !g_material_maps) return 0;
+    uint64_t k = key ^ kMaterialSalt;
+    return g.files.count(k) ? k : 0;
+}
 size_t PackDecoding() { return g_decoding.load(std::memory_order_relaxed); }
 
 bool Replacing() { return g.set.replacing && !g.files.empty(); }
@@ -730,6 +808,32 @@ bool ScaleBgra(const std::vector<uint8_t>& in, uint32_t w, uint32_t h, std::vect
     return SUCCEEDED(hr);
 }
 
+DumpKind g_dump_kind = DumpKind::World;  // the render thread's
+std::mutex g_record_lock;                // categories.txt, appended by the workers
+
+void SetDumpKind(DumpKind kind) { g_dump_kind = kind; }
+
+const char* DumpFolder(DumpKind kind) {
+    switch (kind) {
+        case DumpKind::Particles: return "particles";
+        case DumpKind::Hud: return "hud";
+        case DumpKind::Menus: return "menus";
+        default: return "world";
+    }
+}
+
+// where a dumped texture goes: its kind's folder when sorted, noted in the record for the launcher's dump
+fs::path DumpPath(const std::string& name, const char*& folder) {
+    folder = g.set.sorted ? DumpFolder(g_dump_kind) : nullptr;
+    return folder ? g.dump_dir / folder / name : g.dump_dir / name;
+}
+
+void Record(const fs::path& dir, const std::string& name, const char* folder) {
+    if (!folder) return;
+    std::lock_guard l(g_record_lock);
+    std::ofstream(dir / kDumpRecord, std::ios::app) << name << "\t" << folder << "\n";
+}
+
 void Dump(uint64_t key, const TextureDesc& d, const uint8_t* guest, const uint32_t* palette) {
     if (!key || !g.set.dumping || d.linear || g.files.count(key)) return;
     {
@@ -737,13 +841,16 @@ void Dump(uint64_t key, const TextureDesc& d, const uint8_t* guest, const uint32
         if (!g.dumped.insert(key).second) return;
     }
     bool dds = g.set.format == kDumpDds;
-    fs::path path = g.dump_dir / DumpName(key, d, dds ? "dds" : "png");
-    Post([path, dds, img = Decode(d, guest, palette)] {
+    const char* folder = nullptr;
+    std::string name = DumpName(key, d, dds ? "dds" : "png");
+    fs::path path = DumpPath(name, folder);
+    Post([path, dds, dir = g.dump_dir, name = DumpName(key, d, "png"), folder, img = Decode(d, guest, palette)] {
         if (dds) {
             WriteDds(path, img);
         } else {
             WritePng(path, img);
         }
+        Record(dir, name, folder);
     });
 }
 
@@ -762,10 +869,15 @@ void DumpScreen(const TextureDesc& d, const uint8_t* guest, const uint32_t* pale
     }
     TextureDesc one = d;
     one.levels = 1;
-    fs::path path = g.dump_dir / DumpName(key, d, "png");
-    Post([path, img = Decode(one, guest, palette)] {
+    const char* folder = nullptr;
+    std::string name = DumpName(key, d, "png");
+    fs::path path = DumpPath(name, folder);
+    Post([path, dir = g.dump_dir, name, folder, img = Decode(one, guest, palette)] {
         std::error_code ec;
-        if (!fs::exists(path, ec)) WritePng(path, img);
+        if (!fs::exists(path, ec)) {
+            WritePng(path, img);
+            Record(dir, name, folder);
+        }
     });
 }
 

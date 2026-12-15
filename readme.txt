@@ -20,6 +20,16 @@ Zeneric's texture pack (844 MB): Texture Pack download: https://drive.google.com
 Unzip it into the folder with RedSkies.exe, so the images land in textures\replacement, and keep Texture pack
 On (the default). With RecompLauncher, click Logs on the game's page and go up one folder to find it.
 
+Material maps (optional)
+------------------------
+A material map is a <texture>_rs.png beside the texture pack's image it belongs to (the same name with _rs at the
+end), anywhere under textures\replacement:
+  R  normal X        G  normal Y (up, as OpenGL)        B  roughness        A  metallic (leave out for none)
+pbrtools makes them from the pack:
+  pbr_batch.bat "<Red Skies>\textures\replacement" "<Red Skies>\textures\replacement\_rs" --redskies
+Settings (modern graphics page, Surfaces and weather): Material maps (PBR) On, Material bumps and Material shine
+(0 to 200%). Texture pack must be On. Textures without a map keep Surface detail.
+
 What this fork adds
 -------------------
 
@@ -36,6 +46,7 @@ Graphics
 - Faster sky, fog and god rays: the light that is the same for the whole screen is worked out once a frame.
 - Effect lights with halos through fog, soft particles, explosion sparks, embers and lingering smoke, shockwaves,
   a boost effect, contrails and wingtip vapour, light shafts, a colour grade for each region and camera effects.
+- Smoke, fire and explosions react to the planes flying through them: pushed aside and swirled in their wake.
 - Glossy planes, caustics and sun glitter on the water, and trees that sway in the wind.
 - Smoother play: new shaders are made on worker threads, every pipeline is kept on disk between runs and levels,
   and the texture pack loads onto the GPU a little each frame, so new effects, areas and levels don't stall the
@@ -67,8 +78,14 @@ Textures and videos
 - Texture packs: images in textures\replacement replace the game's textures at any resolution. Loading starts at
   game start, in the background.
 - Optional preload: the whole pack loads at start and stays in memory until you quit.
+- Material maps (PBR): a texture pack can carry a material map for any texture (<name>_rs.png: normal, roughness
+  and metallic in one image). Those textures get real bumps lit by the sun, the sky and every fire, explosion and
+  tracer, a sun highlight sized by how rough they are, and metal that reflects. pbrtools makes them from the pack
+  (see "Material maps" below).
 - Replacement cutscenes: an MP4 in movies\replacement plays in place of the original, with its own sound. 60 fps
   (frame interpolated) versions play smoothly too.
+- Sorted texture dumps (on by default): textures go into particles, hud, menus and world folders by what the game
+  draws with them; the launcher's whole-disc dump sorts the rest by their original names.
 - Dump textures and videos (in the launcher): writes every texture as a PNG, and every cutscene either raw (.bik) or
   as lossless MP4. The launcher shows the dump's estimated size and the free disk space first.
 

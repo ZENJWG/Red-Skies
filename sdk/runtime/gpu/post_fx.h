@@ -44,13 +44,16 @@ struct GlowLight {
     float pos[3];  // its place in the world
     float col[3];  // linear light, times its strength now (0 hidden)
     float size;    // across, in world units, before the game's scaling for distance
+    uint8_t kind = 0;  // 0 a lamp the game tests for being hidden (its occlusion query), 1 any other glow (beacons,
+                       // blinking and running lights)
 };
-void AddGlowLight(const GlowLight& g);
-void TakeGlowLights(std::vector<GlowLight>& out);  // those added since the last take (out is replaced)
-bool GlowLightsPending();
-// while set the game draws a glow: its draw is not gathered again as an additive effect
-void SetGlowDrawing(bool on);
-bool GlowDrawing();
+// a glow's light and the draws of its sprite, through the renderer's queue in order with the draws (the game's thread
+// runs ahead of them): mode 1 its sprite's draws follow until mode 2, mode 3 the next draw is its sprite; light null
+// for a glow that gives none (its draw is still its sprite)
+void StreamGlow(uint32_t mode, const GlowLight* light);
+// for the log: a glow the game drew (kind as GlowLight's), lit or not, and those since the last take
+void NoteGlowSeen(int kind);
+void TakeGlowSeen(uint32_t out[2]);
 
 class Contrails {
 public:
@@ -58,10 +61,16 @@ public:
     static constexpr float kLife = 1.6f;       // seconds a trail point lives
 
     // cloud: the clouds' density at each unit (ModernSky::DensityAt), below 0 when not known; null: none known.
-    // Vapour trails only in clouds, and for a moment after leaving one
-    void Update(const Craft* c, size_t n, double now, float dt, const float* cloud);
-    // wingtip vapour in hard turns out of the clouds too: humid 0 (dry, clear) to 1 (grey, damp air); below 0 off
+    // Vapour trails only in clouds, and for a moment after leaving one.
+    // damp (with the wingtip vapour on): at each unit 2 floats, the terrain mist around it (0 to 1) and how near
+    // the sea it flies (0 to 1); null: none. smoke: the frame's smoke and dust puffs, x y z radius each
+    void Update(const Craft* c, size_t n, double now, float dt, const float* cloud, const float* damp = nullptr,
+                const float* smoke = nullptr, size_t smokes = 0);
+    // wingtip vapour (with the contrails): the wingtips trail it in damp air too, through smoke and mist, and low
+    // over the sea as water vapour; humid 0 (dry, clear) to 1 (grey, damp air) thickens it; below 0 off
     void SetTurnVapour(float humid) { turn_vapour_ = humid; }
+    int InDamp() const { return in_damp_; }
+    int OverSea() const { return over_sea_; }
     int InCloud() const { return in_cloud_; }
     float turn_vapour_ = -1.0f;
     // the pass's tubes, nearest and densest first: p0 r0 | p1 r1 | alpha0 alpha1 age0 age1
@@ -83,6 +92,7 @@ private:
         float p[3];
         double t;
         float a;
+        float water = 0;  // water vapour (low over the sea) rather than a cloud's
     };
     struct Track {
         float pos[3] = {}, vel[3] = {}, acc[3] = {};
@@ -92,6 +102,7 @@ private:
         float bank_wing[3] = {};  // the wings from the flight (across the lift), smoothed; zero until known
         float wait = 0;           // seconds since its place last changed (the game moves it on its own frames)
         float wet = 0;            // in a cloud: 1, easing off after it leaves (the air it carries out)
+        float water = 0;          // how much of that is the sea's spray and damp, easing as wet does
         double last_emit = 0;
         std::vector<Point> tips[2];
     };
@@ -100,6 +111,8 @@ private:
     double now_ = 0;
     bool with_axes_ = false;  // a unit this frame had its own axes
     int in_cloud_ = 0;        // units in a cloud this frame
+    int in_damp_ = 0;         // units in smoke or mist this frame
+    int over_sea_ = 0;        // units low over the sea this frame
     float fastest_ = 0, highest_g_ = 0;
     int emitting_ = 0;
 };

@@ -38,6 +38,10 @@ struct Settings {
     bool async_shaders = true;      // effects' new shaders and pipelines made on workers, the effect drawn once ready
     bool dump_textures = false;      // each texture once into textures\dumps\ beside the exe, as it is drawn
     uint32_t texture_dump_format = 0;  // 0 PNG, 1 DDS
+    // dumped textures sorted by what the game draws with them, into textures\dumps\particles, hud, menus and world
+    // (a texture by its first draw); the launcher's dump of the disc sorts those the game drew before, the rest into
+    // unsorted. Off: all in textures\dumps
+    bool texture_dump_sorted = true;
     bool rt_shadows = true;           // ray traced sun shadows (DXR 1.1); F4 toggles them in game
     uint32_t rt_shadow_strength = 45;  // how much a ray traced shadow darkens, 0 to 100%
     bool rt_soft_shadows = true;       // penumbras from the sun's disc: sharp at contact, softer with distance
@@ -68,6 +72,11 @@ struct Settings {
     bool smoke_lighting = true;         // smoke and dust shaded by the sun: lit edges, darker cores, glowing against it
     bool surface_detail = true;         // relief from the textures themselves, lit from the sun's side
     uint32_t surface_detail_strength = 50;  // 0 to 200%
+    // material maps (PBR): a texture pack's <name>_rs images (normal, roughness, metallic) light the textures they
+    // are made for: their bumps by the sun and sky, the sun's highlight on smooth and metal parts, metal's reflection
+    bool material_maps = true;
+    uint32_t material_bumps = 100;      // the maps' normals, 0 to 200%
+    uint32_t material_shine = 100;      // the sun's highlight and the reflections, 0 to 200%
     std::string film_look = "off";      // colour grading: "off", "technicolor", "newsreel", "noir", "vivid"
     uint32_t film_grain = 0;            // 0 to 100%
     uint32_t vignette = 0;              // darker corners, 0 to 100%
@@ -81,7 +90,8 @@ struct Settings {
     bool glossy_planes = true;          // shiny surfaces reflect more at grazing angles (with ray traced reflections)
     bool water_caustics = true;         // modern water: rippling light on the seabed in the shallows, a sharper sun glitter
     uint32_t foliage_sway = 100;        // trees and bushes sway in the wind, 0 to 200%
-    bool vapour_trails = true;          // wingtip vapour in hard turns, in any sky (contrails)
+    uint32_t effect_wake = 100;         // smoke, fire and explosions stirred by the planes flying through, 0 to 200%
+    bool vapour_trails = true;          // wingtip vapour in smoke, mist and low over the sea (contrails)
     uint32_t light_shafts = 100;        // sunlight in shafts through the haze below the clouds, 0 to 200%
     bool depth_of_field = false;         // close-ups (the hangar, cutscenes): the background softly out of focus
     std::string rain = "auto";          // "auto" (stormy, overcast skies), "on", "off": wet surfaces and falling rain

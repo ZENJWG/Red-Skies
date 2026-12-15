@@ -43,7 +43,7 @@ constexpr uint32_t kHeaderRing = 1u << 20;  // guest memory for header copies; a
 
 enum class WaitFor : uint8_t { ReadBack, Resource, Fence, Flush, Copy, Frame, Count };
 
-enum class Op : uint8_t { State, Draw, Clear, Copy, Present, Sync, RecordLate, Flush, Gamma, ClearReport, GetReport };
+enum class Op : uint8_t { State, Draw, Clear, Copy, Present, Sync, RecordLate, Flush, Gamma, ClearReport, GetReport, Glow };
 
 struct Cmd {
     Op op;
@@ -224,6 +224,15 @@ public:
     }
 
     void ClearReport() override { cur_->cmds.push_back(Cmd{Op::ClearReport}); }
+    void GlowMark(uint32_t mode, const float* light) override {
+        Cmd c{Op::Glow};
+        c.a = mode;
+        if (light) {
+            c.data = Put(light, 8 * sizeof(float));
+            c.size = 8 * sizeof(float);
+        }
+        cur_->cmds.push_back(c);
+    }
     void GetReport(uint32_t report) override {
         Cmd c{Op::GetReport};
         c.a = report;
@@ -423,6 +432,7 @@ private:
         uint64_t ns = Ns(t);
         g_perf_wait_ns += ns;
         g_perf_wait_kind_ns[size_t(kind)] += ns;
+        g_ft_title_wait_ns[size_t(kind)] += ns;
         if (why) {
             g_perf_waits++;
             if (diag::Perf()) LOG_FIRST(32, "render thread: the title waited %.2f ms for a %s", ns / 1e6, why);
@@ -438,7 +448,11 @@ private:
             Batch* b;
             {
                 std::unique_lock lock(m_);
-                cv_.wait(lock, [&] { return stop_ || !queue_.empty(); });
+                if (queue_.empty() && !stop_) {  // idle: the game has not handed over its next commands yet
+                    auto idle = Clock::now();
+                    cv_.wait(lock, [&] { return stop_ || !queue_.empty(); });
+                    g_ft_idle_ns += Ns(idle);
+                }
                 if (queue_.empty()) break;
                 b = queue_.front();
                 queue_.pop_front();
@@ -486,6 +500,7 @@ private:
             case Op::Gamma: inner_->SetGamma(data); break;
             case Op::ClearReport: inner_->ClearReport(); break;
             case Op::GetReport: inner_->GetReport(c.a); break;
+            case Op::Glow: inner_->GlowMark(c.a, c.size ? reinterpret_cast<const float*>(data) : nullptr); break;
         }
     }
 

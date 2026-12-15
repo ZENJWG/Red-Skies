@@ -78,6 +78,7 @@ void Load() {
     s.preload_textures = t["preload_textures"].value_or(s.preload_textures);
     s.async_shaders = t["async_shaders"].value_or(s.async_shaders);
     s.dump_textures = t["dump_textures"].value_or(s.dump_textures);
+    s.texture_dump_sorted = t["texture_dump_sorted"].value_or(s.texture_dump_sorted);
     s.texture_dump_format = std::min(t["texture_dump_format"].value_or(s.texture_dump_format), 1u);
     s.shader_compiler = t["shader_compiler"].value_or(s.shader_compiler);
     s.rt_shadows = t["rt_shadows"].value_or(s.rt_shadows);
@@ -121,6 +122,9 @@ void Load() {
     s.smoke_lighting = t["smoke_lighting"].value_or(s.smoke_lighting);
     s.surface_detail = t["surface_detail"].value_or(s.surface_detail);
     s.surface_detail_strength = std::min(t["surface_detail_strength"].value_or(s.surface_detail_strength), 200u);
+    s.material_maps = t["material_maps"].value_or(s.material_maps);
+    s.material_bumps = std::min(t["material_bumps"].value_or(s.material_bumps), 200u);
+    s.material_shine = std::min(t["material_shine"].value_or(s.material_shine), 200u);
     s.film_look = t["film_look"].value_or(s.film_look);
     s.region_grade = t["region_grade"].value_or(s.region_grade);
     s.region_grade_strength = std::min(t["region_grade_strength"].value_or(s.region_grade_strength), 100u);
@@ -132,6 +136,7 @@ void Load() {
     s.glossy_planes = t["glossy_planes"].value_or(s.glossy_planes);
     s.water_caustics = t["water_caustics"].value_or(s.water_caustics);
     s.foliage_sway = std::min(t["foliage_sway"].value_or(s.foliage_sway), 200u);
+    s.effect_wake = std::min(t["effect_wake"].value_or(s.effect_wake), 200u);
     s.vapour_trails = t["vapour_trails"].value_or(s.vapour_trails);
     s.light_shafts = std::min(t["light_shafts"].value_or(s.light_shafts), 200u);
     if (s.film_look != "technicolor" && s.film_look != "newsreel" && s.film_look != "noir" && s.film_look != "vivid")
@@ -233,6 +238,7 @@ toml::table Table() {
                   {"preload_textures", s.preload_textures},
                   {"async_shaders", s.async_shaders},
                   {"dump_textures", s.dump_textures},
+                  {"texture_dump_sorted", s.texture_dump_sorted},
                   {"texture_dump_format", int64_t(s.texture_dump_format)},
                   {"shader_compiler", s.shader_compiler},
                   {"rt_shadows", s.rt_shadows},
@@ -280,6 +286,9 @@ toml::table Table() {
                   {"smoke_lighting", s.smoke_lighting},
                   {"surface_detail", s.surface_detail},
                   {"surface_detail_strength", s.surface_detail_strength},
+                  {"material_maps", s.material_maps},
+                  {"material_bumps", s.material_bumps},
+                  {"material_shine", s.material_shine},
                   {"film_look", s.film_look},
                   {"film_grain", s.film_grain},
                   {"vignette", s.vignette},
@@ -293,6 +302,7 @@ toml::table Table() {
                   {"glossy_planes", s.glossy_planes},
                   {"water_caustics", s.water_caustics},
                   {"foliage_sway", int64_t(s.foliage_sway)},
+                  {"effect_wake", int64_t(s.effect_wake)},
                   {"vapour_trails", s.vapour_trails},
                   {"light_shafts", int64_t(s.light_shafts)},
                   {"depth_of_field", s.depth_of_field},

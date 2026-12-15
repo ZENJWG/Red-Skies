@@ -33,6 +33,11 @@ constexpr uint32_t kSoftAlpha = 1, kSoftColour = 2;
 // soft multiplying effects (shadows, scorch and darkening sprites): the colour eased to the blend's neutral, 1 (or 0.5
 // for the 2x multiply), which leaves the target as it was
 constexpr uint32_t kSoftMul = 4, kSoftMul2 = 8;
+// a light's glow (corona): drawn without the depth test, as if pulled toward the camera by its radius (-zparams.w)
+// and faded softly where a surface comes in front of that, instead of cut by the wing or wall it sits on
+constexpr uint32_t kSoftGlow = 16;
+// PixelKey::material: lit by its material map; and its material written to SV_Target1 for the effect lights
+constexpr uint32_t kMaterialOn = 1, kMaterialOut = 2;
 
 struct PixelKey {
     uint32_t programmable = 0;
@@ -62,6 +67,10 @@ struct PixelKey {
     // surface detail: an opaque world draw given relief from stage 0's texture, its brightness read as height and
     // lit from the sun's side on screen
     uint32_t relief = 0;
+    // material map (PBR): an opaque world draw whose stage 0 texture has a texture pack material map, bound at t4
+    // (R normal x, G normal y up, B roughness, A metallic), lit by the sun and sky in its place (DrawConstants::matcam).
+    // kMaterialOut: SV_Target1 (uint4) gets the bumped normal, roughness, metallic and depth for the effect lights
+    uint32_t material = 0;
     bool operator==(const PixelKey& o) const;
 };
 
@@ -128,6 +137,9 @@ inline const ShaderHooks* g_shader_hooks = nullptr;
 inline bool g_reversed_depth = false;  // the renderer stores depth reversed: shadow compares turn r with it
 
 // the constant buffer layout both stages share, register b1
+// the planes' wakes for the blended effects (DrawConstants::wake): a header row, then 3 rows a segment
+constexpr uint32_t kWakeSegs = 24, kWakeRows = 1 + 3 * kWakeSegs;
+
 struct DrawConstants {
     float surf[4];      // target width, height, 1 / depth scale, 0
     float fog[4];       // start, end, density, mode
@@ -155,6 +167,14 @@ struct DrawConstants {
     float sunfx[4];      // the sun's direction on screen (x right, y down), surface detail strength, smoke strength
     float sunfx2[4];     // the sun's colour (linear), how much the camera looks toward it (-1 to 1)
     float sway[4];       // foliage sway: amplitude (world units, 0 off), time, clip x per world unit
+    // material maps (PixelKey::material), the camera's: [0] 1 / projection x and y scale, 2 / target width and height;
+    // [1] toward the sun in the camera's axes (x right, y up, z ahead), bump strength; [2] the world's up in them,
+    // shine strength; [3] [4] [5] the camera's right, up and ahead in the world (w: 1 while the effect lights read)
+    float matcam[6][4];
+    // the planes' wakes, for a blended effect's vertices (smoke, fire, explosions, dust; 0 segments for anything
+    // else): [0] the eye, the count; then each segment: its start and radius; its length (start to end) and outward
+    // push; its swirl (radians) and drag along it. matcam is set with them (the camera's axes)
+    float wake[kWakeRows][4];
 };
 
 }  // namespace gpu

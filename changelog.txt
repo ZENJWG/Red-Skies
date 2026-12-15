@@ -1,6 +1,92 @@
 Red Skies changelog
 ==================
 
+1.22.0 (changes since 1.21.0)
+-----------------------------
+
+Planes stir the effects
+- New: smoke, fire, explosions, dust and spray react to the planes flying through them. Each plane leaves a wake of
+  stirred air along its path that pushes the effects aside, swirls them around its path (one way on each side, like
+  wingtip vortices) and drags them a little along with it. The wake widens and weakens over about three seconds and
+  the effects settle back. Faster planes stir more. Every plane does it, not only yours.
+- Launcher: "Wake through effects" sets how strong it is, 0 (off) to 200%. Setting: effect_wake.
+- The log says every 600 frames how many planes are followed and how many effect draws were moved.
+
+Material maps (PBR)
+- New: a texture pack can carry material maps, one image per texture (<name>_rs.png beside it: normal, roughness and
+  metallic packed in one, the way Proper Shaders packs them for GTA SA). Textures with one get real bumps lit by the
+  sun and the sky, a sun highlight sized by how rough they are, metal that reflects the sky in its own colour, and
+  the same bumps and highlights from every fire, explosion, muzzle flash and tracer. The game's own lighting and
+  shadows stay; the maps add to them.
+- The sun's highlight and the sky's reflection follow the bumps, not each triangle's facing, so low-poly rocks and
+  hills no longer show their facets as pale triangles; rough surfaces get the sky's reflection at its true, faint
+  strength at grazing angles.
+- Low-poly rocks and hills no longer show a patchwork of darker and lighter triangles, near or far: a generated map
+  has broad slopes across whole regions as well as its fine bumps, and each triangle turned its region's slope its
+  own way, by how its texture runs. Only the fine bumps are used now (the map less its own blur around each point),
+  and they fade out with distance as the detail goes, leaving the game's own lighting far away.
+  The bumps lean the same on every triangle however its texture is stretched, fade by distance alike on all of
+  them, and lighten and darken evenly both ways, so no triangle comes out lighter or darker on average.
+- Nothing in the material maps' light depends on each triangle's own facing any more: the bumps' light, the sky's
+  reflection and the sun's highlight follow only how the bumps lean, which comes to nothing over a whole triangle.
+  Rocks and hills had shown their triangles as lighter and darker patches, as the bumps shortened the normal toward
+  each face and the reflections followed each face's angle. Metal keeps its brightness from an even sky reflection.
+- pbrtools makes them: its new --redskies mode reads the texture pack (or the dumps) and writes the _rs maps.
+- Compressed texture pack images: when a .dds sits beside a PNG of the same name, the game always loads the .dds.
+  pbrtools' --bc7 writes a BC7 .dds beside each map (a quarter of the memory of the PNG, mipmaps included), and
+  --compress turns a whole texture pack's PNGs into BC7 (--compress-only textures leaves the _rs maps alone).
+- Settings (modern graphics page, Surfaces and weather): Material maps (PBR) (On), Material bumps and Material shine
+  (0 to 200%). Textures without a map keep Surface detail.
+
+Light from the game's glows
+- Every glow the game draws now lights what is around it: besides the lamps it tests for being hidden, the planes'
+  running and blinking lights, beacons and the other glows drawn without that test, which had given no light at all.
+  A blinking light lights its wing and the ground under it only while it is on.
+- A running or blinking light lights in its own colour and only close around it: it was also taken as a separate white
+  effect light reaching far enough to light planes flying nearby.
+- A glow's light takes the colour the glow is drawn in: a green or red running light lights green or red, not
+  white (its colour is often in its picture, with the game's own colour for it white). The game's glows now reach
+  the renderer in order with its draws, so each glow's sprite is told apart from the effects drawn around it.
+- A glow no longer looks cut off by the wing, wall or lamp post it sits on: it is drawn as if pulled toward the
+  camera by half its size and fades softly where something comes in front of it, instead of a hard line.
+- The log counts the game's glows of each kind and how many of them are lighting.
+- The alive camera's log line says, for the last 15 s, how many frames were in flight, had the main view, were
+  measured and had the game's time still, to find why it saw no movement in a flight.
+
+Wingtip vapour and halos
+- Wingtip vapour now needs damp air: through smoke, dust and the terrain's mist it trails like it does in a cloud (more
+  in hard turns), and low over the sea it is water vapour, finer, whiter and quicker to go. In a dry, clear sky hard
+  turns no longer pull vapour off the wingtips.
+- Light halos around fire, explosions and tracers are a tight glow around the flame instead of a wide bloom over
+  the smoke and sky around it, softly held under white, and fainter by day.
+
+Smoother play
+- Fewer stutters when a new area's surfaces first appear: a surface whose material map (or surface detail) is not
+  ready yet is drawn plain for those few frames while its shader and pipeline are made in the background, instead of
+  the frame waiting for them.
+- Shaders and pipelines finished in the background are taken in at once, not only when the draw that asked for them
+  comes back.
+- Frame pacing in the log: every 10 s the average frame time, the worst 1% and the worst frame, and how many hitches;
+  each hitch is logged with where its time went (the game's own work, compiling, texture pack uploads, the present,
+  Reflex, waiting for the GPU, drawing) and the video memory in use, in place of the old "long frame" lines.
+- A shorter hitch as a level first comes up: the upscaler (DLSS, FSR, XeSS) is made during the menus and the
+  level's loading, while the renderer mostly waits for the game, instead of in the first frame of the world, where it
+  took about 120 ms. Frame generation still starts with the world. Hitch lines name any one-off set up and its time.
+- Leaving a real-time cutscene (or any camera cut: a respawn, a switched view) no longer shows a second of a dark,
+  warped or torn picture: the upscaler and frame generation start their history over at a cut instead of blending
+  the last view into the new one. The log notes each cut.
+- A hitch line names the passes that took its time (the ray traced scene, the modern sky and water, the camera
+  effects, textures made and so on), to find what a stutter at the start of a level goes to.
+
+Texture dumps
+- New: Sort dumped textures (launcher, Graphics, On by default). Textures saved while you play go into four folders
+  in textures\dumps by what the game draws with them: particles (smoke, fire, sparks, glows), hud (the flight's 2D),
+  menus (menus, text and other 2D) and world (the textures on 3D models). Each texture goes by its first use.
+- The launcher's dump of the whole disc sorts every texture too: by what the game has been seen drawing it as (from
+  textures\dumps\categories.txt, which the in-game dump keeps), else by its original name (smoke, fire, sparks,
+  tracers and the like to particles, hud_ to hud, ui_ and menu_ to menus, the rest to world). Textures dumped before
+  into one folder are moved into theirs. Off: one folder as before.
+
 1.21.0 (changes since 1.20.0)
 -----------------------------
 

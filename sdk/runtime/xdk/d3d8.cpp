@@ -19,6 +19,7 @@
 #include "app/app.h"
 #include "core/diag.h"
 #include "gpu/backend.h"
+#include "gpu/post_fx.h"
 #include "gpu/shaders.h"
 #include "gpu/simple_dirty.h"
 #include "gpu/texture.h"
@@ -1576,3 +1577,17 @@ HLE_STDCALL(D3DDevice_End, 0) {
     SetDev(XDK_CDevice_Flags, Dev(XDK_CDevice_Flags) & ~0x1800u);
     return 0;
 }
+
+// a light glow's mark, through the renderer's queue in order with the draws (gpu/post_fx.h)
+namespace gpu {
+void StreamGlow(uint32_t mode, const GlowLight* light) {
+    if (!::d3d::g_backend) return;
+    float l[8] = {};
+    if (light) {
+        for (int c = 0; c < 3; c++) l[c] = light->pos[c], l[3 + c] = light->col[c];
+        l[6] = light->size;
+        l[7] = float(light->kind & 1) + 2.0f;
+    }
+    ::d3d::g_backend->GlowMark(mode, light ? l : nullptr);
+}
+}  // namespace gpu

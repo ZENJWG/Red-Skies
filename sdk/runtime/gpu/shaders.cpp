@@ -60,7 +60,42 @@ const char* kCommonTail = R"(    float4 spread[4];
     float4 sunfx;
     float4 sunfx2;
     float4 sway;
+    float4 matc[6];
+    float4 wake[73];
 };
+// the planes' wakes (DrawConstants::wake) at a blended effect's vertex: how far it moves across the screen, in clip
+// units. Its place in the world from its clip place and the camera (matc), then each segment of disturbed air near it:
+// pushed out from the plane's path, swirled around it (one way each side, like the wingtip vortices) and drawn along
+// it, each falling off with distance as a soft tube that widens with age. Across the screen only: its depth is kept
+static float2 WakeShift(float4 q) {
+    uint n = min((uint)wake[0].w, 24u);
+    if (n == 0 || q.w <= 0.5) return 0;
+    float3 ax = matc[3].xyz, ay = matc[4].xyz, az = matc[5].xyz;
+    float3 p = wake[0].xyz + ax * (q.x * matc[0].x) + ay * (q.y * matc[0].y) + az * q.w;
+    float3 sum = 0;
+    float wsum = 0;
+    [loop] for (uint i = 0; i < n; i++) {
+        float4 a = wake[1 + 3 * i], b = wake[2 + 3 * i], e = wake[3 + 3 * i];
+        float l2 = max(dot(b.xyz, b.xyz), 1e-4);
+        float t = saturate(dot(p - a.xyz, b.xyz) / l2);
+        float3 r = p - (a.xyz + b.xyz * t);
+        float f = exp(-dot(r, r) / max(a.w * a.w, 1e-2));
+        if (f < 0.01) continue;
+        float3 dir = b.xyz * rsqrt(l2);
+        float3 rr = r - dir * dot(r, dir);
+        float dp = length(rr);
+        float3 rn = rr / max(dp, 1e-3);
+        float3 side = cross(dir, float3(0, 1, 0));
+        side = dot(side, side) > 1e-4 ? normalize(side) : float3(1, 0, 0);
+        float th = e.x * clamp(dot(rn, side) * 3, -1, 1) * f;
+        float3 u = rn * b.w * smoothstep(0, a.w * 0.15, dp) + (rr * cos(th) + cross(dir, rr) * sin(th) - rr) + dir * e.y;
+        sum += u * f * f;
+        wsum += f;
+    }
+    if (wsum <= 0) return 0;
+    float3 d = sum / max(wsum, 1e-3);
+    return float2(dot(d, ax) / max(matc[0].x, 1e-6), dot(d, ay) / max(matc[0].y, 1e-6));
+}
 )";
 
 const ShaderHooks& Hooks() {
@@ -244,6 +279,7 @@ const char* kVsEpilogue = R"(
         float scale = c[58].z * surf.z;
         wz = scale * dot(clip_wv, clip_wr - clip_zr) + q.w * (1 - scale - c[59].z * surf.z);
     }
+    q.xy += WakeShift(q);  // a blended effect stirred by a plane's wake
     // foliage sway (sway.x the amplitude in world units, 0 for anything not a tree or bush; y the time; z clip x
     // per world unit): each leaf card moved side to side by slow gusts and a quicker flutter, its phase from its own
     // place so neighbours move apart
@@ -581,6 +617,126 @@ struct EnvOut {
     float4 c : SV_Target0;
     uint4 info : SV_Target1;
 };
+)";
+
+// PixelKey::material: the texture pack's material map (t4) lights the surface in the camera's axes, its place from
+// the pixel's depth (w) and the projection's scale, its facing from the place's slopes, the map's tangents from the
+// texture coordinates' slopes (a cotangent frame, so any mapping, mirrored too). The game's own lighting is kept and
+// scaled by how much more or less light the bumped normal takes than the flat one from the sun and the sky; on top,
+// the sun's highlight (GGX, its size by the roughness) and the sky's reflection, metal tinted by its colour. Fog fades
+// it all
+const char* kMaterialHlsl = R"(Texture2D mat_map : register(t4);
+struct MatOut {
+    float4 c : SV_Target0;
+    uint4 m : SV_Target1;
+};
+uint matoct(float3 d) {
+    d /= max(abs(d.x) + abs(d.y) + abs(d.z), 1e-20);
+    float2 o = d.y >= 0 ? d.xz : (1 - abs(d.zx)) * float2(d.x >= 0 ? 1 : -1, d.z >= 0 ? 1 : -1);
+    uint2 q = uint2(round(saturate(o * 0.5 + 0.5) * 65535));
+    return q.x | (q.y << 16);
+}
+// the world's normal (octahedral), roughness and metallic (16 bits each), the depth to tell this pixel from what is
+// drawn over it later, and 1: a material was written
+uint4 matpack(float3 n, float r, float m, float z) {
+    uint2 q = uint2(round(saturate(float2(r, m)) * 65535));
+    return uint4(matoct(n), q.x | (q.y << 16), asuint(z), 1);
+}
+// the sun's GGX highlight on a normal, before Fresnel and colour
+float matggx(float3 n, float3 L, float3 V, float3 H, float rough) {
+    float nl = saturate(dot(n, L)), nv = saturate(dot(n, V)) + 1e-3;
+    float a = max(rough * rough, 0.012), a2 = a * a;
+    float nh = saturate(dot(n, H));
+    float dd = nh * nh * (a2 - 1) + 1;
+    float k = (rough + 1) * (rough + 1) / 8;
+    return min(a2 / (3.14159 * dd * dd) / (4 * (nv * (1 - k) + k) * (nl * (1 - k) + k)), 60.0) * nl;
+}
+// the sky's reflection off a rough surface (Karis' fit of the split-sum's scale and bias)
+float3 matenv(float3 F0, float rough, float nv) {
+    float4 r = rough * float4(-1, -0.0275, -0.572, 0.022) + float4(1, 0.0425, 1.04, -0.04);
+    float a = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
+    float2 ab = float2(-1.04, 1.04) * a + r.zw;
+    return F0 * ab.x + ab.y;
+}
+float3 material(float3 col, float2 uv, float4 pos, float fade, SamplerState s0, out float3 nw,
+                out float rough, out float metal) {
+    float4 pm = mat_map.Sample(s0, uv);
+    rough = clamp(pm.b, 0.05, 1.0);
+    metal = saturate(pm.a);
+    nw = matc[4].xyz;
+    if (matc[0].x <= 0) return col;
+    float w = max(pos.w, 1e-4);
+    float2 ndc = float2(pos.x * matc[0].z - 1, 1 - pos.y * matc[0].w);
+    float3 P = float3(ndc * w * matc[0].xy, w);
+    float3 dp1 = ddx(P), dp2 = ddy(P);
+    float3 N = cross(dp1, dp2);
+    float nl2 = dot(N, N);
+    if (nl2 < 1e-24) return col;
+    N *= rsqrt(nl2);
+    float3 V = normalize(-P);
+    if (dot(N, V) < 0) N = -N;
+    // the gradients of u and v along the surface, the sign kept (normalising by the larger loses which way round)
+    float2 du1 = ddx(uv), du2 = ddy(uv);
+    float3 c2 = cross(dp2, N), c1 = cross(N, dp1);
+    float3 T = c2 * du1.x + c1 * du2.x;
+    float3 B = c2 * du1.y + c1 * du2.y;
+    float sg = dot(cross(dp1, dp2), N) < 0 ? -1.0 : 1.0;
+    float3 Np = N;
+    if (dot(T, T) > 1e-30 && dot(B, B) > 1e-30) {
+        // an orthonormal frame: the same bump tilts the same on every triangle, however stretched or skewed its
+        // texture (scaled by the larger of the two before, a stretched triangle's bumps leaned less one way)
+        float3 Tn = normalize(T * sg);
+        float hand = dot(cross(Tn, B * sg), N) < 0 ? -1.0 : 1.0;
+        float3 Bn = cross(N, Tn) * hand;
+        // only the fine bumps: the map less its own blur around this texel (4 mips down, about 16 texels across). A
+        // generated map carries broad slopes over whole regions as well, and each triangle of a low-poly rock turns
+        // its region's slope its own way (its texture direction), which lit whole triangles lighter or darker, near
+        // and far. The bumps fade out with distance (the same on every triangle: by each one's mip, a triangle whose
+        // texture is stretched kept its bumps beside one whose texture is squeezed, which had lost them), so far
+        // surfaces keep the game's light
+        float lod = mat_map.CalculateLevelOfDetail(s0, uv);
+        float2 mean = mat_map.SampleLevel(s0, uv, lod + 4).rg;
+        float keep = 1 - smoothstep(150.0, 600.0, w);
+        float2 nxy = (pm.rg - mean) * 2 * matc[1].w * keep;
+        float nl = length(nxy);
+        if (nl > 0.6) nxy *= 0.6 / nl;  // no bump past about 37 degrees
+        float nz = sqrt(saturate(1 - dot(nxy, nxy)));
+        // OpenGL's green: up the image, against the console's v
+        Np = normalize(nxy.x * Tn - nxy.y * Bn + nz * N);
+    }
+    float3 L = matc[1].xyz, U = matc[2].xyz;
+    // N is the triangle's own flat facing (the game's smooth normals never reach this shader), so nothing here may
+    // depend on it: any term that did lit a low-poly rock triangle by triangle, as the bumps shortened the normal toward
+    // the face (darker the more a face met the sun), or a reflection or highlight followed each face's own angle. The
+    // light follows the bumps' tilt along the surface alone, which averages to nothing over every triangle
+    float3 tilt = Np - N * dot(Np, N);
+    float lit = smoothstep(0.03, 0.2, dot(col, float3(0.299, 0.587, 0.114)));  // a baked shadow: no sun there
+    // the game's light, more where a bump leans to the sun or the sky and less where it leans away
+    // held evenly both ways (tanh): limits of 0.6 and 1.5 cut more of the dark side, so a triangle whose bumps swung
+    // more (its face edge on to the sun) came out darker on average
+    float sh = (0.8 * lit * dot(tilt, L) + 0.175 * dot(tilt, U)) / 1.3;
+    float3 o = col * (1 + 0.4 * tanh(sh / 0.4));
+    // metal: little of its own colour lit, the rest what it reflects
+    float3 base = saturate(col);
+    float3 F0 = lerp(0.04, base, metal);
+    o *= 1 - 0.55 * metal;
+    float shine = matc[2].w;
+    // the sky's reflection at a typical angle, the same on every triangle, brighter on bumps leaning up; the fog's
+    // colour (the sky at the horizon), blurred away by roughness
+    float wsky = lerp(0.35 * (1 - rough) * (1 - rough), 1.0, metal);
+    float3 env = fogcolor.rgb * 0.95 * matenv(F0, rough, 0.6) * saturate(1 + 0.6 * dot(tilt, U));
+    o += env * wsky * shine;
+    // the sun's highlight off the bumps: their tilt on a surface taken as facing the eye, less that flat surface's
+    // own highlight, so only the bumps glint
+    float3 H = normalize(L + V);
+    float3 F = F0 + (1 - F0) * pow(1 - saturate(dot(H, V)), 5);
+    float3 Nv = normalize(tilt + V * sqrt(saturate(1 - dot(tilt, tilt))));
+    float g = max(matggx(Nv, L, V, H, rough) - matggx(V, L, V, H, rough), 0);
+    o += g * F * sunfx2.rgb * lit * shine;
+    // the effect lights' normal, in the world
+    nw = normalize(Np.x * matc[3].xyz + Np.y * matc[4].xyz + Np.z * matc[5].xyz);
+    return lerp(col, saturate(o), fade);
+}
 )";
 
 // fixed function texture stage arguments, D3DTA
@@ -1054,6 +1210,7 @@ std::string FixedVertexHlsl(uint16_t regs, bool pretransformed, uint64_t decode,
     if (pretransformed) return s + kVsEpilogue;
     s += R"(
     VOut o;
+    cp.xy += WakeShift(cp);  // a blended effect stirred by a plane's wake, as kVsEpilogue's
     if (sway.x != 0) {  // foliage sway, as kVsEpilogue's
         float3 sp0 = SWAY_POS.xyz;
         float ph = dot(sp0, float3(0.11, 0.05, 0.09));
@@ -1093,7 +1250,10 @@ std::string PixelHlsl(const PixelKey& k) {
     }
     if (k.env) s += kEnvHlsl;
     if (k.soft) s += "Texture2D<float> soft_depth : register(t4);\n";
-    s += k.env ? "EnvOut main(VOut i, bool front : SV_IsFrontFace) {\n" : "float4 main(VOut i, bool front : SV_IsFrontFace) : SV_Target {\n";
+    if (k.material) s += kMaterialHlsl;
+    s += k.env ? "EnvOut main(VOut i, bool front : SV_IsFrontFace) {\n"
+         : (k.material & kMaterialOut) ? "MatOut main(VOut i, bool front : SV_IsFrontFace) {\n"
+                                       : "float4 main(VOut i, bool front : SV_IsFrontFace) : SV_Target {\n";
     s += "    float4 tc0 = i.tc0, tc1 = i.tc1, tc2 = i.tc2, tc3 = i.tc3;\n";
     s += k.two_sided ? "    float4 v0 = front ? i.d0 : i.b0, v1 = front ? i.d1 : i.b1;\n" : "    float4 v0 = i.d0, v1 = i.d1;\n";
     s += "    if (misc.w == 0) v1 = float4(0, 0, 0, 1);\n";
@@ -1223,8 +1383,11 @@ std::string PixelHlsl(const PixelKey& k) {
                 "    float depth = clamp(wf * 0.02, 2.0, 40.0) * (zparams.w > 0 ? zparams.w : 1.0);\n"
                 "    float dens = " + dens + ";\n"
                 "    float deep = depth * (0.35 + 0.65 * sqrt(dens));\n"
-                "    float fade = sd <= 0 ? 1 : saturate((ws - wf) / deep);\n"
-                "    fade = fade * fade * (3 - 2 * fade);\n"
+                "    float fade = sd <= 0 ? 1 : saturate((ws - wf) / deep);\n";
+        if (k.soft & kSoftGlow)
+            body += "    float gr = max(-zparams.w, 0.5);\n"
+                    "    fade = sd <= 0 ? 1 : saturate((ws - wf + gr) / gr);\n";
+        body += "    fade = fade * fade * (3 - 2 * fade);\n"
                 "    fade *= saturate((wf - 1.0) / max(deep, 2.0));\n";
         if (k.soft & kSoftAlpha) body += "    outc.a *= fade;\n";
         if (k.soft & kSoftColour) body += "    outc.rgb *= fade;\n";
@@ -1251,6 +1414,11 @@ std::string PixelHlsl(const PixelKey& k) {
                 "    outc.rgb = saturate(outc.rgb * lerp(1, shade, saturate(fogin.a)));\n"
                 "}\n";
     }
+    if (k.material) {
+        std::string uv = TexUv(k.tex[0], 0, (k.proj & 1) ? "tc0.xy / tc0.w" : "tc0.xy");
+        body += "float3 mat_n; float mat_r, mat_m;\n"
+                "outc.rgb = material(outc.rgb, " + uv + ", i.pos, saturate(fogin.a), smp0, mat_n, mat_r, mat_m);\n";
+    }
     if (k.smoke) {
         // smoke lighting: the slope of the effect's own alpha is its outline's facing on screen. The side toward the
         // sun lit, the dense core darker, the thin parts glowing when the camera looks toward the sun. Fire (bright
@@ -1273,7 +1441,9 @@ std::string PixelHlsl(const PixelKey& k) {
                 "}\n";
     }
     body += Hooks().Output();
-    if (k.env)
+    if (k.material & kMaterialOut)
+        body += "MatOut mo;\nmo.c = outc;\nmo.m = matpack(mat_n, mat_r, mat_m, i.pos.z);\nreturn mo;\n}\n";
+    else if (k.env)
         body += "EnvOut eo;\neo.c = outc;\n"
                 "eo.info = uint4(envoct(env_dir), envpack(env_w * 0.5)" +
                 std::string(k.env & kEnvModulate ? (k.env & kEnvModulate2x ? " | 0xC0000000u" : " | 0x40000000u") : "") +
