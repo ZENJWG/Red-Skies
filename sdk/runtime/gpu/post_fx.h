@@ -58,16 +58,15 @@ void TakeGlowSeen(uint32_t out[2]);
 class Contrails {
 public:
     static constexpr uint32_t kSegments = 96;  // to the pass, 3 float4 each
-    static constexpr float kLife = 1.6f;       // seconds a trail point lives
+    static constexpr float kLife = 0.75f;       // seconds a trail point lives
 
     // cloud: the clouds' density at each unit (ModernSky::DensityAt), below 0 when not known; null: none known.
     // Vapour trails only in clouds, and for a moment after leaving one.
-    // damp (with the wingtip vapour on): at each unit 2 floats, the terrain mist around it (0 to 1) and how near
-    // the sea it flies (0 to 1); null: none. smoke: the frame's smoke and dust puffs, x y z radius each
+    // damp (with the wingtip vapour on): at each unit 2 floats, the terrain mist around it (0 to 1) and
+    // a reserved zero; null: none. smoke: the frame's smoke proxies, x y z radius each
     void Update(const Craft* c, size_t n, double now, float dt, const float* cloud, const float* damp = nullptr,
                 const float* smoke = nullptr, size_t smokes = 0);
-    // wingtip vapour (with the contrails): the wingtips trail it in damp air too, through smoke and mist, and low
-    // over the sea as water vapour; humid 0 (dry, clear) to 1 (grey, damp air) thickens it; below 0 off
+    // Wingtip vapour adds local smoke and terrain mist; below 0 off. Sea height never enables vapour.
     void SetTurnVapour(float humid) { turn_vapour_ = humid; }
     int InDamp() const { return in_damp_; }
     int OverSea() const { return over_sea_; }

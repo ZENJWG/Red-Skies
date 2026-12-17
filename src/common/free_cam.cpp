@@ -20,6 +20,7 @@
 // sounds), so the world around the free camera is the one drawn. When it stops, the plane's view is put back.
 #include "free_cam.h"
 #include "alive_cam.h"
+#include "campaign.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -85,8 +86,6 @@ std::vector<kbm::Action> Defaults() {
 std::vector<kbm::Action> g_actions = Defaults();
 
 std::atomic<Menu> g_menu{Menu::Closed};
-std::atomic<bool> g_off_panel{false};
-std::atomic<bool> g_wanted{false};
 std::atomic<bool> g_paused{false};   // the menu's pause taken
 std::atomic<bool> g_flying{false};
 std::atomic<bool> g_look_held{false};
@@ -107,15 +106,8 @@ bool Front() {
     return w && GetForegroundWindow() == w;
 }
 
-// keys the open menu uses itself: not the camera's while it is open
-bool MenuKey(int vk) {
-    return vk == VK_UP || vk == VK_DOWN || vk == VK_LEFT || vk == VK_RIGHT || vk == VK_RETURN || vk == VK_ESCAPE ||
-           vk == VK_LBUTTON || vk == VK_INSERT;
-}
-
-bool Down(int a, Menu m) {
+bool Down(int a) {
     for (int vk : g_actions[size_t(a)].keys) {
-        if (m == Menu::Open && MenuKey(vk)) continue;
         if (GetAsyncKeyState(vk) & 0x8000) return true;
     }
     return false;
@@ -227,21 +219,24 @@ float Stick(int16_t v) {
 
 // one frame of flight: dt seconds
 void Fly(float dt) {
-    Menu m = g_menu.load();
+    // Keep writing the same pose behind the menu. Discard glide and mouse
+    // motion so minimizing again resumes exactly where the camera stopped.
+    if (g_menu.load() != Menu::Minimized) {
+        g_vel = {};
+        g_mdx = g_mdy = 0;
+        g_look_held = false;
+        return;
+    }
     bool front = Front();
-    bool keys = front && m != Menu::Closed;
-    auto down = [&](int a) { return keys && Down(a, m); };
-
-    // the mouse: held look key (the menu open: with the cursor off its panel), or always while minimized
-    bool look_key = down(kMouseLook) && (m == Menu::Minimized || g_off_panel.load());
-    bool look = front && (look_key || (m == Menu::Minimized && g_mouse_always));
+    auto down = [&](int a) { return front && Down(a); };
+    bool look = front && (down(kMouseLook) || g_mouse_always);
     g_look_held = look;
     int mdx = g_mdx.exchange(0), mdy = g_mdy.exchange(0);
     if (!look) mdx = mdy = 0;
 
     // the controller, minimized only (the open menu reads it)
     input::Pad pad{};
-    if (m == Menu::Minimized && front) {
+    if (front) {
         int64_t now = NowMs();
         for (int i = 0; i < 4; i++)
             if (g_pads[i].connected && now - g_pad_ms[i] < 250) {
@@ -303,18 +298,21 @@ void Fly(float dt) {
 }  // namespace
 
 void SetMenu(Menu m) {
+    // The launcher sends Open every frame, including after a restore.
+    if (m == Menu::Open && Wanted()) m = Menu::Held;
     g_menu = m;
-    g_wanted = m == Menu::Minimized;  // the menu minimized flies the camera; restored or closed lands it
     if (m != Menu::Minimized) g_look_held = false;
 }
-void SetMouseOffPanel(bool off) { g_off_panel = off; }
-bool Wanted() { return g_wanted; }
+bool Wanted() {
+    const Menu m = g_menu.load();
+    return m == Menu::Minimized || m == Menu::Held;
+}
 bool Paused() { return g_paused; }
 bool Flying() { return g_flying; }
 bool LookHeld() { return g_look_held; }
 
 const char* Status() {
-    if (!g_wanted) return nullptr;
+    if (!Wanted()) return nullptr;
     if (!g_paused) return "Only in a mission";
     if (!g_flying) return "Starting...";
     return nullptr;
@@ -376,7 +374,7 @@ void MouseWheel(int delta) {
 }
 
 void MouseMotion(int dx, int dy) {
-    if (g_menu.load(std::memory_order_relaxed) == Menu::Closed) return;
+    if (g_menu.load(std::memory_order_relaxed) != Menu::Minimized) return;
     g_mdx += dx;
     g_mdy += dy;
 }
@@ -435,9 +433,9 @@ void StartFlight() {
 }
 
 const char* HeldAction() {
-    Menu m = g_menu.load();
+    if (g_menu.load() != Menu::Minimized) return "none";
     for (int a = 0; a < kActionCount; a++)
-        if (Down(a, m)) return g_actions[size_t(a)].label;
+        if (Down(a)) return g_actions[size_t(a)].label;
     return "none";
 }
 
@@ -465,7 +463,7 @@ void UpdateDiagnostic(uint8_t* base, uint32_t game, bool mission) {
 void FreeCam_Frame(X86Context& ctx, uint8_t* base) {
     const uint32_t game = ctx.esi;
     if (!game) return;
-    const bool want = g_menu.load() != Menu::Closed && (g_pause_menu || g_wanted.load());
+    const bool want = g_menu.load() != Menu::Closed && (g_pause_menu || Wanted());
     if (want && !g_paused) {
         uint32_t before = R32(base, game + kGamePauseCount);
         CallThis(ctx, kPause, game, {});
@@ -479,13 +477,17 @@ void FreeCam_Frame(X86Context& ctx, uint8_t* base) {
         g_game = 0;
     }
 
+    // Run mission travel on the game thread after releasing the overlay's pause.
+    if (g_menu.load() == Menu::Closed && !g_paused && campaign::pending.load())
+        campaign::Frame(ctx, base, game);
+
     // the views drawn since the last frame
     std::memcpy(g_seen_last, g_seen, sizeof g_seen);
     g_nseen_last = g_nseen;
     g_nseen = 0;
     g_moved_this_frame = false;
 
-    const bool fly = g_wanted.load() && g_paused.load();
+    const bool fly = Wanted() && g_paused.load();
     if (fly && g_nflown == 0) StartFlight();
     if (!fly && g_nflown > 0 && ++g_idle_frames > 30) {  // a camera not drawn again (the mission ended): let it go
         g_nflown = 0;
@@ -500,25 +502,25 @@ void FreeCam_Frame(X86Context& ctx, uint8_t* base) {
     const bool mission = InMission(ctx, base, game);
     const uint32_t others = R32(base, game + kGamePauseCount) - (g_paused ? 1u : 0u);
     const bool flight = mission && others == 0;
-    alive_cam::Frame(base, flight && !g_wanted.load() && g_nflown == 0);
-    gpu::g_hide_hud.store(!g_show_hud && flight, std::memory_order_relaxed);
+    alive_cam::Frame(base, flight && !Wanted() && g_nflown == 0);
+    gpu::g_hide_hud.store((!g_show_hud || Wanted()) && flight, std::memory_order_relaxed);
     gpu::g_hud_scaling.store(flight, std::memory_order_relaxed);
     gpu::g_flight.store(flight, std::memory_order_relaxed);
-    if (g_wanted.load()) UpdateDiagnostic(base, game, mission);
+    if (Wanted()) UpdateDiagnostic(base, game, mission);
 
     // the log: each change of the menu, and once a second while the camera is wanted
     static Menu last_menu = Menu::Closed;
     static bool last_paused = false;
     Menu menu = g_menu.load();
     if (menu != last_menu || g_paused.load() != last_paused) {
-        static const char* kNames[] = {"closed", "open", "minimized"};
+        static const char* kNames[] = {"closed", "open", "minimized", "open (camera held)"};
         LOGR("free camera: menu %s, game pause count %u (the menu's pause %s), mission %s", kNames[int(menu)],
              R32(base, game + kGamePauseCount), g_paused.load() ? "taken" : "not taken", mission ? "yes" : "no/unchecked");
         last_menu = menu;
         last_paused = g_paused.load();
     }
     static auto next_log = std::chrono::steady_clock::now();
-    if (g_wanted.load() && std::chrono::steady_clock::now() >= next_log) {
+    if (Wanted() && std::chrono::steady_clock::now() >= next_log) {
         next_log = std::chrono::steady_clock::now() + std::chrono::seconds(1);
         LOGR("free camera: %s | camera hook calls %llu, moves %llu, view writes %llu, position %.1f %.1f %.1f",
              Diagnostic().c_str(), static_cast<unsigned long long>(g_cam_calls),
@@ -550,7 +552,7 @@ void FreeCam_Camera(X86Context& ctx, uint8_t* base) {
     while (i < g_nflown && !(g_flown[i].cam == cam && g_flown[i].vp == vp)) i++;
     if (i == g_nflown) return;
 
-    const bool fly = g_wanted.load() && g_paused.load();
+    const bool fly = Wanted() && g_paused.load();
     if (!fly) {  // this view back where the game had it
         Write(base, vp + 0x04, g_flown[i].eye);
         Write(base, vp + 0x10, g_flown[i].at);

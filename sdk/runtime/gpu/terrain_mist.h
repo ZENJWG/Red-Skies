@@ -30,8 +30,8 @@ struct ShoreField {
     float cell = 6;                  // world units a cell
     uint32_t triangles = 0;
     uint32_t land = 0, seabed = 0, empty = 0;  // cells over the sea level, under it, with nothing drawn
-    // kN x kN x 2, rows along z: the ground's height (the highest point over the cell; where nothing is, a gentle
-    // slope down from the nearest land, to 60 under the sea level), and the distance to the nearest land over the sea level, in world units
+    // kN x kN x 4, rows along z: R = bed height, G = distance to any land/obstacle,
+    // B = distance to substantial land only, A = authored geometry (1) or inferred bed (0).
     std::vector<float> rg;
 };
 ShoreField BuildShoreField(const std::vector<float>& tris, float cx, float cz, float sea_level, float cell = 6.0f);

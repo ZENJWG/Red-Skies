@@ -1,6 +1,67 @@
 Red Skies changelog
 ==================
 
+1.23.0 (changes since 1.22.1)
+-----------------------------
+
+- Added optional mesh and texture + PBR pack installation from Google Drive in the
+  launcher, with progress, cancellation during download and local archive import.
+  RecompLauncher setup has two independent opt-in pack options. Matching asset
+  keys are updated, unrelated files retained, and successful installs enabled.
+- Started compiling queued world shaders ahead of the opening cutscene.
+  Moved initial DLSS, frame generation and DXR setup into loading.
+- Reset interpolation history as cinematic bars disappear to address a flash
+  when gameplay resumes. Wide HUD strips now preserve scene motion.
+- Addressed distant terrain flicker by matching mesh depth to the ray-tracing
+  camera. Fog and mist read reversed depth directly with the current camera jitter.
+  Sea Haven cliffs use smoother mip transitions and skip foliage and particle effects.
+- Kept matching replacement meshes active at all distances. Added optional native
+  LOD aliases, mesh optimization tools and caching for repeated geometry.
+- Updated ray-traced shadows, ambient occlusion and indirect lighting to follow
+  replacement geometry. Added shadow coverage counters to the renderer log.
+- Added effects quality profiles, adaptive budgets and separate reuse of opaque
+  and cutout ray-tracing geometry. Expanded CPU and GPU timing diagnostics.
+- Added aircraft water wakes and airflow through local smoke, clouds and mist.
+  Wingtip vapour now depends on local moisture.
+- Updated HDR10 calibration, DLSS render sizing and foliage motion. Prioritized
+  replacement loading screens before their first draw.
+- Centered real-time cinematics in 4:3 with synchronized side bars. Reset temporal
+  history on camera cuts and prewarm cinematic rendering resources.
+- Updated the Windows icon and added a resource verification tool.
+- Fixed a source of clipped highlights around the sun. The sky and light shafts
+  now use the same point on the painted dome to check sun visibility.
+- Matched volumetric clouds, high clouds and local cloud banks to each mission's
+  sky palette. Preserved the painted sky's brightness and reduced extra glare
+  over dark areas. New profiles use 100% sky dome strength.
+- Restoring the menu from free camera holds the current view. Minimize to keep
+  exploring or close the menu to return to your plane.
+- Reduced setup work on the first mission frame by preparing graphics pipelines
+  during renderer initialization and opening the audio device in parallel.
+- Reduced cloud highlights in daylight and at night. Modern sky now ray marches
+  cloud puffs and the Sea Haven storm layer on the original moving geometry.
+- Adjusted RT shadow depth sampling and bias at steep edges. Sea Haven cliff
+  surfaces now cast solid shadows where texture alpha previously cut holes.
+- Removed the custom startup loading screen and preloading option. The game follows
+  its original startup sequence and loads replacement textures on demand.
+- Added Campaign missions to the in-game Cheats tab. Pick any of 20 single-player
+  scenes by name and region, then resume to start it once. Clear selection cancels it.
+  Mission travel marks achievements Casual for the session.
+- Addressed possible causes of the Windows 10 freezes reported in #1 and #2.
+  Rejected game pipelines retry with FXC. Pipeline and presentation failures now
+  record the HRESULT and device status. Updated frame generation during scene changes.
+- Reworked the ocean with directional wind and swell, terrain-driven shallow water,
+  and persistent foam that follows the current. Shore data can be built without DXR.
+- Minimized free camera hides the overlays except for the winged Red Skies badge.
+  Insert restores the menu. Press it again to close.
+- Added provider limits for 2x to 6x frame generation and an optional installer
+  for dlssg_for_sm86. FSR frame generation remains at 2x.
+- Included the mesh pack loader, authoring tools and guide. Added the video to README.
+- Updated the optional mesh generators for all 20 campaign scenes and five multiplayer
+  map bundles. Sea Haven gains fractured ridges and boulders, Arixo gains sandstone
+  ledges, Lost City gains cave and rubble detail, and Chicago gains beveled window trim.
+- Reserved terrain draw keys across model aliases to prevent duplicate replacements.
+  Added an offline mesh validator and an option to retain unrelated indexed meshes.
+
 1.22.1 (changes since 1.22.0)
 -----------------------------
 

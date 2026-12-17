@@ -10,7 +10,7 @@ namespace {
 constexpr float kMaxObject = 90.0f;   // larger: a level piece, not a plane or a boat
 constexpr float kMinObject = 1.5f;    // smaller: a bullet, a rocket
 constexpr float kMergeGap = 10.0f;    // boxes this close are one object
-constexpr float kNearSea = 60.0f;     // what is higher than this above the sea is no concern of the spray
+constexpr float kNearSea = 18.0f;     // what is higher than this above the sea is no concern of the spray
 constexpr uint32_t kTrailPoints = 48;
 
 float Len2(float x, float z) { return std::sqrt(x * x + z * z); }
@@ -20,15 +20,21 @@ float Len2(float x, float z) { return std::sqrt(x * x + z * z); }
 void Spray::AddDraw(const float lo[3], const float hi[3]) {
     float size = std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]});
     if (!(size >= kMinObject * 0.25f && size <= kMaxObject)) return;
-    if (lo[1] - sea_ > kNearSea) return;
+    if (lo[1] - sea_ > kNearSea || hi[1] < sea_ - 1.0f) return;
+    if (boxes_.size() >= 512) return; // bound the quadratic clustering workload
     Box b;
     for (int i = 0; i < 3; i++) b.lo[i] = lo[i], b.hi[i] = hi[i];
     boxes_.push_back(b);
 }
 
 void Spray::EndFrame(double seconds, float dt, float sea_level, float strength) {
+    if (seconds < now_ || seconds - now_ > 1.0) {
+        objects_.clear();
+        orphans_.clear();
+    }
     now_ = seconds;
     sea_ = sea_level;
+    if (!(strength > 0.0f)) { boxes_.clear(); objects_.clear(); orphans_.clear(); strongest_ = 0; return; }
     // this frame's boxes as objects: near boxes (parts of one plane) together
     struct Cluster {
         float lo[3], hi[3];
@@ -135,11 +141,15 @@ void Spray::EndFrame(double seconds, float dt, float sea_level, float strength) 
         if (!o.seen) continue;
         float speed = Len2(o.vel[0], o.vel[2]);
         float clearance = std::max(o.lo[1] - sea_, 0.0f);
-        // the reach of the downwash and the bow wave grows with the object: a plane kicks spray up from a few wingspans
-        // above the sea (it had needed to all but touch it), more the lower it goes, full at the water
-        float reach = std::clamp(2.0f * o.size + 20.0f, 25.0f, 70.0f);
+        // Near-surface spray only. Large airborne objects must not gain an excessive reach from their size.
+        float reach = std::clamp(0.6f * o.size + 3.0f, 4.0f, 16.0f);
         float close = std::clamp(1.0f - clearance / reach, 0.0f, 1.0f);
-        float fast = std::clamp((speed - 6.0f) / 50.0f, 0.0f, 1.0f);
+        // Airborne spray requires aircraft-like speed; slow boats need water contact.
+        float fast = std::clamp((speed - 25.0f) / 35.0f, 0.0f, 1.0f);
+        if (speed > 400.0f) fast = 0.0f; // draw/LOD identity jump, not movement
+        // Boats can displace substantial water at speeds much lower than aircraft.
+        float surface = std::clamp(1.0f - clearance / 1.5f, 0.0f, 1.0f);
+        if (speed <= 400.0f) fast = std::max(fast, surface * std::clamp((speed - 1.5f) / 14.0f, 0.0f, 0.65f));
         float s = std::pow(close, 1.25f) * fast * strength;
         if (o.lo[1] < sea_ - 0.5f * (o.hi[1] - o.lo[1])) s = 0;  // under the sea: the camera's ghost, a reflection
         strongest_ = std::max(strongest_, s);
@@ -178,14 +188,14 @@ size_t Spray::Trails() const {
     return n;
 }
 
-void Spray::Pieces(std::vector<Piece>& out, float now) const {
+void Spray::Pieces(std::vector<Piece>& out, double now) const {
     auto add = [&](const std::vector<Point>& t) {
         for (size_t i = 1; i < t.size(); i++) {
             const Point& a = t[i - 1];
             const Point& b = t[i];
             if (a.strength < 0.01f && b.strength < 0.01f) continue;
             if (Len2(b.x - a.x, b.z - a.z) > 60.0f) continue;  // a jump (respawn, camera cut): no plume across it
-            float age = float(now - b.t);
+            float age = std::max(0.0f, float(now - b.t));
             float w = 0.5f * (a.strength + b.strength) * (1.0f - age / kLife);
             if (w > 0) out.push_back({&a, &b, w});
         }
@@ -197,7 +207,7 @@ void Spray::Pieces(std::vector<Piece>& out, float now) const {
 
 uint32_t Spray::Segments(float* out) const {
     std::vector<Piece> pieces;
-    Pieces(pieces, float(0));
+    Pieces(pieces, now_);
     uint32_t n = 0;
     for (const Piece& p : pieces) {
         if (n >= kSegments) break;
@@ -215,15 +225,15 @@ uint32_t Spray::Segments(float* out) const {
 
 uint32_t Spray::Wakes(float* out) const {
     std::vector<Piece> pieces;
-    Pieces(pieces, 0);
+    Pieces(pieces, now_);
     uint32_t n = 0;
     for (const Piece& p : pieces) {
         if (n >= kWakes) break;
         // the water is stirred where the object was near it: foam fades with height faster than the spray does
-        float clear = std::min(p.a->clearance, p.b->clearance);
+        float clear = std::max(p.a->clearance, p.b->clearance);
         float size = 0.5f * (p.a->size + p.b->size);
-        float touch = std::clamp(1.0f - clear / (0.4f * size + 3.0f), 0.0f, 1.0f);
-        float s = 0.5f * (p.a->strength + p.b->strength) * (0.35f + 0.65f * touch);
+        float touch = std::clamp(1.0f - clear / std::clamp(0.2f * size + 1.0f, 1.5f, 5.0f), 0.0f, 1.0f);
+        float s = 0.5f * (p.a->strength + p.b->strength) * touch * touch;
         if (s < 0.02f) continue;
         float* f = out + n * 8;
         f[0] = p.a->x, f[1] = p.a->z, f[2] = p.b->x, f[3] = p.b->z;

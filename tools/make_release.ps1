@@ -70,6 +70,7 @@ foreach ($item in "xbe_recomp.exe", "clang.exe", "lld-link.exe", "LLVM-LICENSE.t
     Copy-Item (Join-Path $compiler $item) (Join-Path $stage "compiler") -Recurse
 }
 Copy-Item (Join-Path $root "release\README.txt") $stage
+Copy-Item (Join-Path $root "release\Install-SM86.ps1") $stage
 Copy-Item (Join-Path $root "changelog.txt") $stage
 # the subtitles, read from subtitles\ beside RedSkies.exe (the .txt files; the .json are the editable source)
 $subs = Join-Path $root "subtitles"

@@ -28,6 +28,9 @@ __pycache__/
 
 # ---- From the XboxXBERecomp game template ----
 *.zip
+*.7z
+*.rsp
+*.rsm
 *.pdb
 *.exe
 *.obj
@@ -39,3 +42,14 @@ settings.toml
 .vscode/
 .idea/
 .local
+
+# Local replacement packs and runtime shader cache (not source assets)
+/meshes/
+/textures/
+/movies/
+shadercache/
+
+# Generated native LOD tables contain local game vertex channels.
+*.rla
+NativeLodAliases.csv
+NativeLodInventory.csv

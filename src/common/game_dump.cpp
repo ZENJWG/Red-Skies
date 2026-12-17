@@ -1,3 +1,4 @@
+#include "asset_packs.h"
 #include "game_dump.h"
 
 #ifndef NOMINMAX
@@ -647,7 +648,8 @@ int DumpMovies() { return app::Get().dump_video_format == 1 ? DumpMoviesMp4() : 
 
 bool Wanted() {
     const wchar_t* cmd = GetCommandLineW();
-    return std::wcsstr(cmd, L"--dump-game") || std::wcsstr(cmd, L"--prepare");
+    return std::wcsstr(cmd, L"--dump-game") || std::wcsstr(cmd, L"--prepare") ||
+           std::wcsstr(cmd, L"--install-mesh-pack") || std::wcsstr(cmd, L"--install-texture-pack");
 }
 
 bool Done() {
@@ -659,11 +661,47 @@ bool Done() {
 int Run() {
     // the log also writes to stderr: the step's output is only its own lines (the log file keeps them all)
     std::freopen("NUL", "w", stderr);
-    // RecompLauncher's setup step: nothing to prepare, the game builds its code at its first start
-    if (!std::wcsstr(GetCommandLineW(), L"--dump-game")) {
-        SayProgress(1, "Nothing to prepare");
+    // RecompLauncher setup options are explicitly opt-in, independent of a game dump.
+    const wchar_t* cmd = GetCommandLineW();
+    bool mesh = std::wcsstr(cmd, L"--install-mesh-pack") != nullptr;
+    bool texture = std::wcsstr(cmd, L"--install-texture-pack") != nullptr;
+    bool dump = std::wcsstr(cmd, L"--dump-game") != nullptr;
+    const int jobs = int(mesh) + int(texture) + int(dump);
+    int job = 0;
+    auto install = [&](asset_packs::Pack pack) {
+        using namespace asset_packs;
+        g_base = double(job++) / jobs; g_span = 1.0 / jobs;
+        const char* name = pack == Pack::Meshes ? "Mesh pack" : "Textures + PBR";
+        if (AlreadyInstalled(pack)) { SayProgress(1, "%s already installed", name); return true; }
+        if (!Start(pack)) { Say("%s: %s", name, Status().message.c_str()); return false; }
+        while (Busy()) {
+            auto st = Status();
+            double f = st.phase == Phase::Downloading ? (st.total ? 0.75 * double(st.received) / double(st.total) : 0.0)
+                       : st.phase == Phase::Checking ? 0.76 : st.phase == Phase::Extracting ? 0.80 : 0.95;
+            SayProgress(f, "%s: %s", name, st.message.c_str());
+            Sleep(250);
+        }
+        Join();
+        auto st = Status();
+        if (st.phase != Phase::Done) { Say("%s: %s", name, st.message.c_str()); return false; }
+        Pack installed;
+        if (TakeInstalled(installed)) {
+            if (installed == Pack::Meshes) app::Get().custom_meshes = true;
+            else { app::Get().custom_textures = true; app::Get().material_maps = true; }
+            app::Save();
+        }
+        SayProgress(1, "%s: %s", name, st.message.c_str());
+        return true;
+    };
+    if (mesh && !install(asset_packs::Pack::Meshes)) return 1;
+    if (texture && !install(asset_packs::Pack::Textures)) return 1;
+    if (!dump) {
+        g_base = 0; g_span = 1;
+        SayProgress(1, jobs ? "Optional packs ready" : "Nothing to prepare");
         return 0;
     }
+    const double dump_base = double(job) / jobs, dump_span = 1.0 / jobs;
+    g_base = dump_base; g_span = dump_span;
     std::error_code ec;
     if (std::wcsstr(GetCommandLineW(), L"--prepare")) {
         // RecompLauncher runs its setup step again after every new release: a finished dump stays as it is
@@ -680,10 +718,10 @@ int Run() {
     HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);  // WIC, for the PNG files
     fs::remove(DoneFile(), ec);
     // the textures take a minute or two, the videos most of the time: the bar is split by that
-    g_base = 0, g_span = 0.15;
+    g_base = dump_base, g_span = dump_span * 0.15;
     int rc = DumpTextures();
     if (rc == 0) {
-        g_base = 0.15, g_span = 0.85;
+        g_base = dump_base + dump_span * 0.15, g_span = dump_span * 0.85;
         rc = DumpMovies();
     }
     if (rc == 0) {

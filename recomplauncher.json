@@ -7,387 +7,8094 @@
     {
       "id": "game",
       "label": "Your Crimson Skies: High Road to Revenge disc for the original Xbox, USA retail (MS-033): its disc image (.iso, a full dump or an xiso), or the folder with its extracted files and default.xbe.",
-      "formats": [{ "type": "file", "extensions": ["iso"] }, { "type": "folder" }],
-      "check": { "file": "AX_Boss.bin", "xdvdfs": "AX_Boss.bin" }
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "iso"
+          ]
+        },
+        {
+          "type": "folder"
+        }
+      ],
+      "check": {
+        "file": "AX_Boss.bin",
+        "xdvdfs": "AX_Boss.bin"
+      }
     }
   ],
   "start": {
-    "program": ["RedSkies.exe"],
-    "args": ["--no-launcher", "--game={input:game}"]
+    "program": [
+      "RedSkies.exe"
+    ],
+    "args": [
+      "--no-launcher",
+      "--game={input:game}"
+    ]
   },
   "prepare": {
-    "program": ["RedSkies.exe"],
-    "args": ["--prepare", "--no-launcher", "--game={input:game}"],
-    "label": "Dump textures and videos",
+    "program": [
+      "RedSkies.exe"
+    ],
+    "args": [
+      "--prepare",
+      "--no-launcher",
+      "--game={input:game}"
+    ],
+    "label": "Prepare game (optional asset packs and asset dump)",
     "options": [
       {
         "id": "dump_game",
         "label": "Dump textures and videos",
-        "note": "Writes every texture in the game's level files as a PNG into textures\\dumps, and every cutscene as an MP4 into movies\\dumps, after downloading FFmpeg (119 MB) once. Edited copies under the same names in textures\\replacement and movies\\replacement are used instead.",
-        "args": ["--dump-game"],
+        "note": "Optional: dumps textures as PNG and cutscenes as raw Bink or lossless MP4, according to the video dump format. MP4 downloads FFmpeg (119 MB) once and needs substantial disk space. Matching replacement textures and MP4 movies can be used in game.",
+        "args": [
+          "--dump-game"
+        ],
+        "default": false
+      },
+      {
+        "id": "install_mesh_pack",
+        "label": "Download mesh replacement pack",
+        "note": "Optional: downloads Zeneric’s mesh replacements and installs them beside RedSkies.exe. Requires extra disk space.",
+        "args": [
+          "--install-mesh-pack"
+        ],
+        "default": false
+      },
+      {
+        "id": "install_texture_pack",
+        "label": "Download texture + PBR replacement pack",
+        "note": "Optional: downloads Zeneric’s textures and material maps. Requires extra disk space.",
+        "args": [
+          "--install-texture-pack"
+        ],
         "default": false
       }
     ]
   },
   "system": {
-    "windows": { "version": "10", "graphics": { "d3d12": "11_0" } }
+    "windows": {
+      "version": "10",
+      "graphics": {
+        "d3d12": "11_0"
+      }
+    }
   },
-  "saves": ["{install}/hdd/E/UDATA"],
+  "saves": [
+    "{install}/hdd/E/UDATA"
+  ],
   "config": [
-    { "id": "main", "format": "toml", "file": [{ "path": "{install}/settings.toml" }] }
+    {
+      "id": "main",
+      "format": "toml",
+      "file": [
+        {
+          "path": "{install}/settings.toml"
+        }
+      ]
+    }
   ],
   "folders": {
-    "saves": [{ "path": "{install}/hdd/E/UDATA" }],
-    "logs": [{ "path": "{install}/logs" }],
-    "screenshots": [{ "path": "{install}/screenshots" }]
+    "saves": [
+      {
+        "path": "{install}/hdd/E/UDATA"
+      }
+    ],
+    "logs": [
+      {
+        "path": "{install}/logs"
+      }
+    ],
+    "screenshots": [
+      {
+        "path": "{install}/screenshots"
+      }
+    ]
   },
   "actions": [
-    { "id": "saves", "label": "Saves", "help": "Your campaign saves and the game's own options.", "open": "saves" },
-    { "id": "logs", "label": "Logs", "help": "The log of each run, for bug reports.", "open": "logs" },
-    { "id": "screenshots", "label": "Screenshots", "help": "Pictures you took with F12 in the game.", "open": "screenshots" }
+    {
+      "id": "saves",
+      "label": "Saves",
+      "help": "Your campaign saves and the game's own options.",
+      "open": "saves"
+    },
+    {
+      "id": "logs",
+      "label": "Logs",
+      "help": "The log of each run, for bug reports.",
+      "open": "logs"
+    },
+    {
+      "id": "screenshots",
+      "label": "Screenshots",
+      "help": "Pictures you took with F12 in the game.",
+      "open": "screenshots"
+    }
   ],
-  "groups": [{ "id": "Cheats", "advanced": true }],
+  "groups": [
+    {
+      "id": "Free camera",
+      "advanced": true
+    },
+    {
+      "id": "Asset tools",
+      "advanced": true
+    },
+    {
+      "id": "Cheats",
+      "advanced": true
+    }
+  ],
   "settings": [
     {
-      "id": "display_mode", "label": "Display mode", "group": "Display",
+      "id": "display_mode",
+      "label": "Display mode",
+      "group": "Display",
       "help": "Borderless fills your screen and switches apps quickly. Fullscreen takes the screen over. Windowed uses Resolution as the window size.",
       "choices": [
-        { "label": "Borderless", "set": { "display_mode": "\"borderless\"" } },
-        { "label": "Fullscreen", "set": { "display_mode": "\"fullscreen\"" } },
-        { "label": "Windowed", "set": { "display_mode": "\"windowed\"" } }
+        {
+          "label": "Borderless",
+          "set": {
+            "display_mode": "\"borderless\""
+          }
+        },
+        {
+          "label": "Fullscreen",
+          "set": {
+            "display_mode": "\"fullscreen\""
+          }
+        },
+        {
+          "label": "Windowed",
+          "set": {
+            "display_mode": "\"windowed\""
+          }
+        }
       ],
-      "defaults": { "display_mode": "\"borderless\"" }
+      "defaults": {
+        "display_mode": "\"borderless\""
+      }
     },
     {
-      "id": "resolution", "label": "Resolution", "group": "Display",
+      "id": "resolution",
+      "label": "Resolution",
+      "group": "Display",
       "help": "The output size. Desktop uses your screen's own. Wide and ultrawide sizes widen the 3D view to fit.",
       "choices": [
-        { "label": "Desktop", "set": { "width": "0", "height": "0" } },
-        { "label": "1280 x 720", "set": { "width": "1280", "height": "720" } },
-        { "label": "1600 x 900", "set": { "width": "1600", "height": "900" } },
-        { "label": "1920 x 1080", "set": { "width": "1920", "height": "1080" } },
-        { "label": "2560 x 1080", "set": { "width": "2560", "height": "1080" } },
-        { "label": "2560 x 1440", "set": { "width": "2560", "height": "1440" } },
-        { "label": "3440 x 1440", "set": { "width": "3440", "height": "1440" } },
-        { "label": "3840 x 1600", "set": { "width": "3840", "height": "1600" } },
-        { "label": "3840 x 2160", "set": { "width": "3840", "height": "2160" } },
-        { "label": "5120 x 1440", "set": { "width": "5120", "height": "1440" } }
+        {
+          "label": "Desktop",
+          "set": {
+            "width": "0",
+            "height": "0"
+          }
+        },
+        {
+          "label": "1280 x 720",
+          "set": {
+            "width": "1280",
+            "height": "720"
+          }
+        },
+        {
+          "label": "1600 x 900",
+          "set": {
+            "width": "1600",
+            "height": "900"
+          }
+        },
+        {
+          "label": "1920 x 1080",
+          "set": {
+            "width": "1920",
+            "height": "1080"
+          }
+        },
+        {
+          "label": "2560 x 1080",
+          "set": {
+            "width": "2560",
+            "height": "1080"
+          }
+        },
+        {
+          "label": "2560 x 1440",
+          "set": {
+            "width": "2560",
+            "height": "1440"
+          }
+        },
+        {
+          "label": "3440 x 1440",
+          "set": {
+            "width": "3440",
+            "height": "1440"
+          }
+        },
+        {
+          "label": "3840 x 1600",
+          "set": {
+            "width": "3840",
+            "height": "1600"
+          }
+        },
+        {
+          "label": "3840 x 2160",
+          "set": {
+            "width": "3840",
+            "height": "2160"
+          }
+        },
+        {
+          "label": "5120 x 1440",
+          "set": {
+            "width": "5120",
+            "height": "1440"
+          }
+        }
       ],
-      "defaults": { "width": "0", "height": "0" }
+      "defaults": {
+        "width": "0",
+        "height": "0"
+      }
     },
     {
-      "id": "original_aspect", "label": "Aspect ratio", "group": "Display",
+      "id": "original_aspect",
+      "label": "Aspect ratio",
+      "group": "Display",
       "help": "Fill the screen uses your screen's shape. Original 4:3 shows the game as on a 4:3 TV, with bars at the sides.",
       "choices": [
-        { "label": "Fill the screen", "set": { "original_aspect": "false" } },
-        { "label": "Original 4:3", "set": { "original_aspect": "true" } }
+        {
+          "label": "Fill the screen",
+          "set": {
+            "original_aspect": "false"
+          }
+        },
+        {
+          "label": "Original 4:3",
+          "set": {
+            "original_aspect": "true"
+          }
+        }
       ],
-      "defaults": { "original_aspect": "false" }
+      "defaults": {
+        "original_aspect": "false"
+      }
     },
     {
-      "id": "render_percent", "label": "Render resolution", "group": "Display",
-      "help": "Of the output's height. Above 100% draws bigger and averages down (supersampling): sharper, and harder on the graphics card.",
+      "id": "render_percent",
+      "label": "Render resolution",
+      "group": "Display",
+      "help": "Internal resolution relative to output when temporal upscaling is off. Above 100% supersamples.",
       "choices": [
-        { "label": "50%", "set": { "render_percent": "50" } },
-        { "label": "75%", "set": { "render_percent": "75" } },
-        { "label": "100% (native)", "set": { "render_percent": "100" } },
-        { "label": "150%", "set": { "render_percent": "150" } },
-        { "label": "200%", "set": { "render_percent": "200" } },
-        { "label": "300%", "set": { "render_percent": "300" } }
+        {
+          "label": "50%",
+          "set": {
+            "render_percent": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "render_percent": "75"
+          }
+        },
+        {
+          "label": "100% (native)",
+          "set": {
+            "render_percent": "100"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "render_percent": "150"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "render_percent": "200"
+          }
+        },
+        {
+          "label": "300%",
+          "set": {
+            "render_percent": "300"
+          }
+        }
       ],
-      "defaults": { "render_percent": "100" }
+      "defaults": {
+        "render_percent": "75"
+      }
     },
     {
-      "id": "game_fps", "label": "Frame rate", "group": "Display",
-      "help": "30 is the original. Set it to your screen's refresh rate: the game's speed stays right at any of them.",
+      "id": "game_fps",
+      "label": "Frame rate",
+      "group": "Display",
+      "help": "Original gameplay target is 30 FPS. Higher values increase the native game frame rate; this is separate from frame generation.",
       "choices": [
-        { "label": "30 (original)", "set": { "game_fps": "30" } },
-        { "label": "60", "set": { "game_fps": "60" } },
-        { "label": "120", "set": { "game_fps": "120" } },
-        { "label": "144", "set": { "game_fps": "144" } },
-        { "label": "165", "set": { "game_fps": "165" } },
-        { "label": "240", "set": { "game_fps": "240" } }
+        {
+          "label": "30 (original)",
+          "set": {
+            "game_fps": "30"
+          }
+        },
+        {
+          "label": "60",
+          "set": {
+            "game_fps": "60"
+          }
+        },
+        {
+          "label": "120",
+          "set": {
+            "game_fps": "120"
+          }
+        },
+        {
+          "label": "144",
+          "set": {
+            "game_fps": "144"
+          }
+        },
+        {
+          "label": "165",
+          "set": {
+            "game_fps": "165"
+          }
+        },
+        {
+          "label": "240",
+          "set": {
+            "game_fps": "240"
+          }
+        }
       ],
-      "defaults": { "game_fps": "240" }
+      "defaults": {
+        "game_fps": "240"
+      }
     },
     {
-      "id": "vsync", "label": "V-Sync", "group": "Display",
+      "id": "vsync",
+      "label": "V-Sync",
+      "group": "Display",
       "help": "Waits for the screen's refresh, so the picture doesn't tear.",
       "choices": [
-        { "label": "On", "set": { "vsync": "true" } },
-        { "label": "Off", "set": { "vsync": "false" } }
+        {
+          "label": "On",
+          "set": {
+            "vsync": "true"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "vsync": "false"
+          }
+        }
       ],
-      "defaults": { "vsync": "true" }
+      "defaults": {
+        "vsync": "true"
+      }
     },
     {
-      "id": "anti_aliasing", "label": "Anti-aliasing", "group": "Graphics",
-      "help": "Temporal anti-aliasing at full resolution from your graphics card's maker: NVIDIA DLAA, AMD FSR Native AA or Intel XeSS Native AA. Auto picks yours.",
-      "choices": [
-        { "label": "Auto (best for your GPU)", "set": { "upscaler": "auto", "upscaler_quality": "native" } },
-        { "label": "NVIDIA DLAA", "set": { "upscaler": "dlss", "upscaler_quality": "native" } },
-        { "label": "AMD FSR Native AA", "set": { "upscaler": "fsr", "upscaler_quality": "native" } },
-        { "label": "Intel XeSS Native AA", "set": { "upscaler": "xess", "upscaler_quality": "native" } },
-        { "label": "Off", "set": { "upscaler": "off" } }
-      ],
-      "defaults": { "upscaler": "auto", "upscaler_quality": "native" }
-    },
-    {
-      "id": "sharpening", "label": "Sharpening", "group": "Graphics",
-      "help": "AMD RCAS sharpening of the final picture, on top of any upscaler.",
-      "choices": [
-        { "label": "Off", "set": { "sharpening": "0" } },
-        { "label": "25%", "set": { "sharpening": "25" } },
-        { "label": "50%", "set": { "sharpening": "50" } },
-        { "label": "75%", "set": { "sharpening": "75" } },
-        { "label": "100%", "set": { "sharpening": "100" } }
-      ],
-      "defaults": { "sharpening": "25" }
-    },
-    {
-      "id": "anisotropic_filtering", "label": "Texture filtering", "group": "Graphics",
-      "help": "Keeps the ground and water sharp at shallow angles.",
-      "choices": [
-        { "label": "Game default", "set": { "anisotropic_filtering": "0" } },
-        { "label": "2x", "set": { "anisotropic_filtering": "2" } },
-        { "label": "4x", "set": { "anisotropic_filtering": "4" } },
-        { "label": "8x", "set": { "anisotropic_filtering": "8" } },
-        { "label": "16x", "set": { "anisotropic_filtering": "16" } }
-      ],
-      "defaults": { "anisotropic_filtering": "16" }
-    },
-    {
-      "id": "upscale_videos", "label": "Video upscaling", "group": "Graphics",
-      "help": "Cutscenes and stills: smoother upscaling and deinterlacing instead of a plain stretch.",
-      "choices": [
-        { "label": "On", "set": { "upscale_videos": "true" } },
-        { "label": "Off", "set": { "upscale_videos": "false" } }
-      ],
-      "defaults": { "upscale_videos": "true" }
-    },
-    {
-      "id": "dump_video_codec", "label": "Dump video codec", "group": "Graphics",
-      "help": "What Dump textures and videos writes the cutscenes as. HEVC and AV1 are about half the size; Windows plays them with its HEVC or AV1 Video Extension from the Microsoft Store.",
-      "choices": [
-        { "label": "H.264", "set": { "dump_video_codec": "0" } },
-        { "label": "HEVC (H.265)", "set": { "dump_video_codec": "1" } },
-        { "label": "AV1", "set": { "dump_video_codec": "2" } }
-      ],
-      "defaults": { "dump_video_codec": "1" }
-    },
-    {
-      "id": "draw_distance", "label": "Draw distance", "group": "Graphics",
-      "help": "How far the world is drawn, with its fog pushed back as far. 100% is the original; far settings cost frame rate.",
-      "choices": [
-        { "label": "100% (original)", "set": { "draw_distance": "100" } },
-        { "label": "150%", "set": { "draw_distance": "150" } },
-        { "label": "200%", "set": { "draw_distance": "200" } },
-        { "label": "250%", "set": { "draw_distance": "250" } },
-        { "label": "300%", "set": { "draw_distance": "300" } },
-        { "label": "400%", "set": { "draw_distance": "400" } },
-        { "label": "500%", "set": { "draw_distance": "500" } }
-      ],
-      "defaults": { "draw_distance": "500" }
-    },
-    {
-      "id": "fov", "label": "Field of view", "group": "Graphics",
-      "help": "Of the original view. Wider can help with motion sickness.",
-      "choices": [
-        { "label": "80%", "set": { "fov": "80" } },
-        { "label": "90%", "set": { "fov": "90" } },
-        { "label": "100% (original)", "set": { "fov": "100" } },
-        { "label": "110%", "set": { "fov": "110" } },
-        { "label": "120%", "set": { "fov": "120" } },
-        { "label": "130%", "set": { "fov": "130" } }
-      ],
-      "defaults": { "fov": "110" }
-    },
-    {
-      "id": "fit_hud", "label": "HUD", "group": "Graphics",
-      "help": "Fit keeps the HUD and menus in their original shape, centered, on a wide screen. Stretch draws them across the width.",
-      "choices": [
-        { "label": "Fit", "set": { "fit_hud": "true" } },
-        { "label": "Stretch", "set": { "fit_hud": "false" } }
-      ],
-      "defaults": { "fit_hud": "true" }
-    },
-    {
-      "id": "texture_pack", "label": "Texture pack", "group": "Graphics",
-      "help": "Images in textures\\replacement beside the game replace the game's own, at any resolution. Save also writes each of the game's textures to textures\\dumps, named the way a replacement must be, to edit or upscale.",
-      "choices": [
-        { "label": "Off", "set": { "custom_textures": "false", "dump_textures": "false" } },
-        { "label": "On", "set": { "custom_textures": "true", "dump_textures": "false" } },
-        { "label": "On, save the game's textures", "set": { "custom_textures": "true", "dump_textures": "true" } }
-      ],
-      "defaults": { "custom_textures": "true", "dump_textures": "false" }
-    },
-    {
-      "id": "camera_sway", "label": "Camera sway", "group": "Graphics",
-      "help": "The camera's turbulence sway. Lower it, or turn it off, if the motion makes you feel sick.",
-      "choices": [
-        { "label": "Off", "set": { "camera_sway": "0" } },
-        { "label": "25%", "set": { "camera_sway": "25" } },
-        { "label": "50%", "set": { "camera_sway": "50" } },
-        { "label": "75%", "set": { "camera_sway": "75" } },
-        { "label": "100% (original)", "set": { "camera_sway": "100" } }
-      ],
-      "defaults": { "camera_sway": "100" }
-    },
-    {
-      "id": "show_fps", "label": "FPS counter", "group": "Graphics",
+      "id": "show_fps",
+      "label": "FPS counter",
+      "group": "Display",
       "help": "The frame rate in a corner of the game. F2 shows or hides it while you play.",
       "choices": [
-        { "label": "Off", "set": { "show_fps": "false" } },
-        { "label": "On", "set": { "show_fps": "true" } }
+        {
+          "label": "Off",
+          "set": {
+            "show_fps": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "show_fps": "true"
+          }
+        }
       ],
-      "defaults": { "show_fps": "false" }
+      "defaults": {
+        "show_fps": "true"
+      }
     },
     {
-      "id": "input_device", "label": "Input device", "group": "Controls",
+      "id": "fps_cap",
+      "label": "Render FPS cap",
+      "group": "Display",
+      "help": "Separate renderer limit. A numeric cap below the game FPS may be raised by the game.",
+      "choices": [
+        {
+          "label": "Unlimited",
+          "set": {
+            "fps_cap": "0"
+          }
+        },
+        {
+          "label": "Display refresh",
+          "set": {
+            "fps_cap": "1"
+          }
+        },
+        {
+          "label": "30",
+          "set": {
+            "fps_cap": "30"
+          }
+        },
+        {
+          "label": "60",
+          "set": {
+            "fps_cap": "60"
+          }
+        },
+        {
+          "label": "90",
+          "set": {
+            "fps_cap": "90"
+          }
+        },
+        {
+          "label": "120",
+          "set": {
+            "fps_cap": "120"
+          }
+        },
+        {
+          "label": "144",
+          "set": {
+            "fps_cap": "144"
+          }
+        },
+        {
+          "label": "165",
+          "set": {
+            "fps_cap": "165"
+          }
+        },
+        {
+          "label": "240",
+          "set": {
+            "fps_cap": "240"
+          }
+        }
+      ],
+      "defaults": {
+        "fps_cap": "240"
+      },
+      "advanced": true
+    },
+    {
+      "id": "show_hud",
+      "label": "Show HUD",
+      "group": "Display",
+      "help": "Show the mission HUD.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "show_hud": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "show_hud": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "show_hud": "true"
+      }
+    },
+    {
+      "id": "hud_scale",
+      "label": "HUD size",
+      "group": "Display",
+      "help": "Scale HUD elements without changing their shape.",
+      "choices": [
+        {
+          "label": "50%",
+          "set": {
+            "hud_scale": "50"
+          }
+        },
+        {
+          "label": "60%",
+          "set": {
+            "hud_scale": "60"
+          }
+        },
+        {
+          "label": "70%",
+          "set": {
+            "hud_scale": "70"
+          }
+        },
+        {
+          "label": "80%",
+          "set": {
+            "hud_scale": "80"
+          }
+        },
+        {
+          "label": "90%",
+          "set": {
+            "hud_scale": "90"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "hud_scale": "100"
+          }
+        },
+        {
+          "label": "110%",
+          "set": {
+            "hud_scale": "110"
+          }
+        },
+        {
+          "label": "120%",
+          "set": {
+            "hud_scale": "120"
+          }
+        },
+        {
+          "label": "130%",
+          "set": {
+            "hud_scale": "130"
+          }
+        },
+        {
+          "label": "140%",
+          "set": {
+            "hud_scale": "140"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "hud_scale": "150"
+          }
+        },
+        {
+          "label": "160%",
+          "set": {
+            "hud_scale": "160"
+          }
+        },
+        {
+          "label": "170%",
+          "set": {
+            "hud_scale": "170"
+          }
+        },
+        {
+          "label": "180%",
+          "set": {
+            "hud_scale": "180"
+          }
+        },
+        {
+          "label": "190%",
+          "set": {
+            "hud_scale": "190"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "hud_scale": "200"
+          }
+        }
+      ],
+      "defaults": {
+        "hud_scale": "80"
+      }
+    },
+    {
+      "id": "overlay_scale",
+      "label": "FPS counter / overlay size",
+      "group": "Display",
+      "help": "Scale FPS counter and on-screen notifications.",
+      "choices": [
+        {
+          "label": "50%",
+          "set": {
+            "overlay_scale": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "overlay_scale": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "overlay_scale": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "overlay_scale": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "overlay_scale": "150"
+          }
+        },
+        {
+          "label": "175%",
+          "set": {
+            "overlay_scale": "175"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "overlay_scale": "200"
+          }
+        },
+        {
+          "label": "225%",
+          "set": {
+            "overlay_scale": "225"
+          }
+        },
+        {
+          "label": "250%",
+          "set": {
+            "overlay_scale": "250"
+          }
+        },
+        {
+          "label": "275%",
+          "set": {
+            "overlay_scale": "275"
+          }
+        },
+        {
+          "label": "300%",
+          "set": {
+            "overlay_scale": "300"
+          }
+        }
+      ],
+      "defaults": {
+        "overlay_scale": "75"
+      }
+    },
+    {
+      "id": "sharpening",
+      "label": "Sharpening",
+      "group": "Graphics",
+      "help": "AMD RCAS sharpening of the final picture, on top of any upscaler.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "sharpening": "0"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "sharpening": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "sharpening": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "sharpening": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "sharpening": "100"
+          }
+        }
+      ],
+      "defaults": {
+        "sharpening": "0"
+      }
+    },
+    {
+      "id": "anisotropic_filtering",
+      "label": "Texture filtering",
+      "group": "Graphics",
+      "help": "Keeps the ground and water sharp at shallow angles.",
+      "choices": [
+        {
+          "label": "Game default",
+          "set": {
+            "anisotropic_filtering": "0"
+          }
+        },
+        {
+          "label": "2x",
+          "set": {
+            "anisotropic_filtering": "2"
+          }
+        },
+        {
+          "label": "4x",
+          "set": {
+            "anisotropic_filtering": "4"
+          }
+        },
+        {
+          "label": "8x",
+          "set": {
+            "anisotropic_filtering": "8"
+          }
+        },
+        {
+          "label": "16x",
+          "set": {
+            "anisotropic_filtering": "16"
+          }
+        }
+      ],
+      "defaults": {
+        "anisotropic_filtering": "16"
+      }
+    },
+    {
+      "id": "upscale_videos",
+      "label": "Video upscaling",
+      "group": "Graphics",
+      "help": "Cutscenes and stills: smoother upscaling and deinterlacing instead of a plain stretch.",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "upscale_videos": "true"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "upscale_videos": "false"
+          }
+        }
+      ],
+      "defaults": {
+        "upscale_videos": "true"
+      }
+    },
+    {
+      "id": "draw_distance",
+      "label": "Draw distance",
+      "group": "Graphics",
+      "help": "How far the world is drawn, with its fog pushed back as far. 100% is the original; far settings cost frame rate.",
+      "choices": [
+        {
+          "label": "100% (original)",
+          "set": {
+            "draw_distance": "100"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "draw_distance": "150"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "draw_distance": "200"
+          }
+        },
+        {
+          "label": "250%",
+          "set": {
+            "draw_distance": "250"
+          }
+        },
+        {
+          "label": "300%",
+          "set": {
+            "draw_distance": "300"
+          }
+        },
+        {
+          "label": "400%",
+          "set": {
+            "draw_distance": "400"
+          }
+        },
+        {
+          "label": "500%",
+          "set": {
+            "draw_distance": "500"
+          }
+        }
+      ],
+      "defaults": {
+        "draw_distance": "500"
+      }
+    },
+    {
+      "id": "fov",
+      "label": "Field of view",
+      "group": "Graphics",
+      "help": "Of the original view. Wider can help with motion sickness.",
+      "choices": [
+        {
+          "label": "80%",
+          "set": {
+            "fov": "80"
+          }
+        },
+        {
+          "label": "90%",
+          "set": {
+            "fov": "90"
+          }
+        },
+        {
+          "label": "100% (original)",
+          "set": {
+            "fov": "100"
+          }
+        },
+        {
+          "label": "110%",
+          "set": {
+            "fov": "110"
+          }
+        },
+        {
+          "label": "120%",
+          "set": {
+            "fov": "120"
+          }
+        },
+        {
+          "label": "130%",
+          "set": {
+            "fov": "130"
+          }
+        }
+      ],
+      "defaults": {
+        "fov": "110"
+      }
+    },
+    {
+      "id": "fit_hud",
+      "label": "HUD",
+      "group": "Graphics",
+      "help": "Fit keeps the HUD and menus in their original shape, centered, on a wide screen. Stretch draws them across the width.",
+      "choices": [
+        {
+          "label": "Fit",
+          "set": {
+            "fit_hud": "true"
+          }
+        },
+        {
+          "label": "Stretch",
+          "set": {
+            "fit_hud": "false"
+          }
+        }
+      ],
+      "defaults": {
+        "fit_hud": "true"
+      }
+    },
+    {
+      "id": "upscaler",
+      "label": "Upscaler",
+      "group": "Upscaling and frame generation",
+      "help": "Temporal upscaling of the 3D world. Auto picks your graphics card maker's own: DLSS, FSR or XeSS.",
+      "choices": [
+        {
+          "label": "Auto",
+          "set": {
+            "upscaler": "\"auto\""
+          }
+        },
+        {
+          "label": "NVIDIA DLSS",
+          "set": {
+            "upscaler": "\"dlss\""
+          }
+        },
+        {
+          "label": "AMD FSR",
+          "set": {
+            "upscaler": "\"fsr\""
+          }
+        },
+        {
+          "label": "Intel XeSS",
+          "set": {
+            "upscaler": "\"xess\""
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "upscaler": "\"off\""
+          }
+        }
+      ],
+      "defaults": {
+        "upscaler": "\"auto\""
+      }
+    },
+    {
+      "id": "upscaler_quality",
+      "label": "Upscaler quality",
+      "group": "Upscaling and frame generation",
+      "help": "Native uses full-resolution temporal AA; other modes use lower internal resolutions.",
+      "choices": [
+        {
+          "label": "Native (DLAA)",
+          "set": {
+            "upscaler_quality": "\"native\""
+          }
+        },
+        {
+          "label": "Quality",
+          "set": {
+            "upscaler_quality": "\"quality\""
+          }
+        },
+        {
+          "label": "Balanced",
+          "set": {
+            "upscaler_quality": "\"balanced\""
+          }
+        },
+        {
+          "label": "Performance",
+          "set": {
+            "upscaler_quality": "\"performance\""
+          }
+        },
+        {
+          "label": "Ultra performance",
+          "set": {
+            "upscaler_quality": "\"ultra_performance\""
+          }
+        }
+      ],
+      "defaults": {
+        "upscaler_quality": "\"quality\""
+      }
+    },
+    {
+      "id": "upscaler_sharpness",
+      "label": "Upscaler sharpness",
+      "group": "Upscaling and frame generation",
+      "help": "FSR's sharpening (RCAS).",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "upscaler_sharpness": "0"
+          }
+        },
+        {
+          "label": "10%",
+          "set": {
+            "upscaler_sharpness": "10"
+          }
+        },
+        {
+          "label": "20%",
+          "set": {
+            "upscaler_sharpness": "20"
+          }
+        },
+        {
+          "label": "30%",
+          "set": {
+            "upscaler_sharpness": "30"
+          }
+        },
+        {
+          "label": "40%",
+          "set": {
+            "upscaler_sharpness": "40"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "upscaler_sharpness": "50"
+          }
+        },
+        {
+          "label": "60%",
+          "set": {
+            "upscaler_sharpness": "60"
+          }
+        },
+        {
+          "label": "70%",
+          "set": {
+            "upscaler_sharpness": "70"
+          }
+        },
+        {
+          "label": "80%",
+          "set": {
+            "upscaler_sharpness": "80"
+          }
+        },
+        {
+          "label": "90%",
+          "set": {
+            "upscaler_sharpness": "90"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "upscaler_sharpness": "100"
+          }
+        }
+      ],
+      "defaults": {
+        "upscaler_sharpness": "10"
+      },
+      "advanced": true
+    },
+    {
+      "id": "frame_generation",
+      "label": "Frame generation",
+      "group": "Upscaling and frame generation",
+      "help": "Needs an upscaler. The generator limits the multiplier to what it supports. FSR uses 2x. Read at start. Requires a compatible GPU and upscaler; restart the game after changing it.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "frame_generation": "\"off\""
+          }
+        },
+        {
+          "label": "Auto (2x)",
+          "set": {
+            "frame_generation": "\"auto\""
+          }
+        },
+        {
+          "label": "2x",
+          "set": {
+            "frame_generation": "\"2x\""
+          }
+        },
+        {
+          "label": "3x",
+          "set": {
+            "frame_generation": "\"3x\""
+          }
+        },
+        {
+          "label": "4x",
+          "set": {
+            "frame_generation": "\"4x\""
+          }
+        },
+        {
+          "label": "5x",
+          "set": {
+            "frame_generation": "\"5x\""
+          }
+        },
+        {
+          "label": "6x",
+          "set": {
+            "frame_generation": "\"6x\""
+          }
+        }
+      ],
+      "defaults": {
+        "frame_generation": "\"auto\""
+      }
+    },
+    {
+      "id": "frame_generator",
+      "label": "Frame generator",
+      "group": "Upscaling and frame generation",
+      "help": "Auto uses DLSS-G where supported (including the optional SM86 package), XeSS-FG on Intel or FSR. Read at start.",
+      "choices": [
+        {
+          "label": "Auto",
+          "set": {
+            "frame_generator": "\"auto\""
+          }
+        },
+        {
+          "label": "NVIDIA DLSS-G",
+          "set": {
+            "frame_generator": "\"dlss\""
+          }
+        },
+        {
+          "label": "AMD FSR",
+          "set": {
+            "frame_generator": "\"fsr\""
+          }
+        },
+        {
+          "label": "Intel XeSS-FG",
+          "set": {
+            "frame_generator": "\"xess\""
+          }
+        }
+      ],
+      "defaults": {
+        "frame_generator": "\"auto\""
+      }
+    },
+    {
+      "id": "rt_shadows",
+      "label": "Sun shadows",
+      "group": "Ray tracing",
+      "help": "Ray traced sun shadows from the world, trees included, and from the clouds. F4 in game.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "rt_shadows": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "rt_shadows": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "rt_shadows": "true"
+      }
+    },
+    {
+      "id": "rt_shadow_strength",
+      "label": "Sun shadow strength",
+      "group": "Ray tracing",
+      "help": "How dark a ray traced shadow is.",
+      "choices": [
+        {
+          "label": "0%",
+          "set": {
+            "rt_shadow_strength": "0"
+          }
+        },
+        {
+          "label": "5%",
+          "set": {
+            "rt_shadow_strength": "5"
+          }
+        },
+        {
+          "label": "10%",
+          "set": {
+            "rt_shadow_strength": "10"
+          }
+        },
+        {
+          "label": "15%",
+          "set": {
+            "rt_shadow_strength": "15"
+          }
+        },
+        {
+          "label": "20%",
+          "set": {
+            "rt_shadow_strength": "20"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "rt_shadow_strength": "25"
+          }
+        },
+        {
+          "label": "30%",
+          "set": {
+            "rt_shadow_strength": "30"
+          }
+        },
+        {
+          "label": "35%",
+          "set": {
+            "rt_shadow_strength": "35"
+          }
+        },
+        {
+          "label": "40%",
+          "set": {
+            "rt_shadow_strength": "40"
+          }
+        },
+        {
+          "label": "45%",
+          "set": {
+            "rt_shadow_strength": "45"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "rt_shadow_strength": "50"
+          }
+        },
+        {
+          "label": "55%",
+          "set": {
+            "rt_shadow_strength": "55"
+          }
+        },
+        {
+          "label": "60%",
+          "set": {
+            "rt_shadow_strength": "60"
+          }
+        },
+        {
+          "label": "65%",
+          "set": {
+            "rt_shadow_strength": "65"
+          }
+        },
+        {
+          "label": "70%",
+          "set": {
+            "rt_shadow_strength": "70"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "rt_shadow_strength": "75"
+          }
+        },
+        {
+          "label": "80%",
+          "set": {
+            "rt_shadow_strength": "80"
+          }
+        },
+        {
+          "label": "85%",
+          "set": {
+            "rt_shadow_strength": "85"
+          }
+        },
+        {
+          "label": "90%",
+          "set": {
+            "rt_shadow_strength": "90"
+          }
+        },
+        {
+          "label": "95%",
+          "set": {
+            "rt_shadow_strength": "95"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "rt_shadow_strength": "100"
+          }
+        }
+      ],
+      "defaults": {
+        "rt_shadow_strength": "45"
+      },
+      "advanced": true
+    },
+    {
+      "id": "rt_soft_shadows",
+      "label": "Soft sun shadows",
+      "group": "Ray tracing",
+      "help": "Shadows soften with distance as the sun's disc makes them in real life: sharp where an object touches the ground, blurrier the higher it is. Off: one sharp edge everywhere.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "rt_soft_shadows": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "rt_soft_shadows": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "rt_soft_shadows": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "rt_shadow_sun_size",
+      "label": "Sun size for shadows",
+      "group": "Ray tracing",
+      "help": "100% is the real sun (0.53 degrees across). Larger gives softer shadows, like hazy light.",
+      "choices": [
+        {
+          "label": "25%",
+          "set": {
+            "rt_shadow_sun_size": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "rt_shadow_sun_size": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "rt_shadow_sun_size": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "rt_shadow_sun_size": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "rt_shadow_sun_size": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "rt_shadow_sun_size": "150"
+          }
+        },
+        {
+          "label": "175%",
+          "set": {
+            "rt_shadow_sun_size": "175"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "rt_shadow_sun_size": "200"
+          }
+        },
+        {
+          "label": "225%",
+          "set": {
+            "rt_shadow_sun_size": "225"
+          }
+        },
+        {
+          "label": "250%",
+          "set": {
+            "rt_shadow_sun_size": "250"
+          }
+        },
+        {
+          "label": "275%",
+          "set": {
+            "rt_shadow_sun_size": "275"
+          }
+        },
+        {
+          "label": "300%",
+          "set": {
+            "rt_shadow_sun_size": "300"
+          }
+        },
+        {
+          "label": "325%",
+          "set": {
+            "rt_shadow_sun_size": "325"
+          }
+        },
+        {
+          "label": "350%",
+          "set": {
+            "rt_shadow_sun_size": "350"
+          }
+        },
+        {
+          "label": "375%",
+          "set": {
+            "rt_shadow_sun_size": "375"
+          }
+        },
+        {
+          "label": "400%",
+          "set": {
+            "rt_shadow_sun_size": "400"
+          }
+        }
+      ],
+      "defaults": {
+        "rt_shadow_sun_size": "100"
+      },
+      "advanced": true
+    },
+    {
+      "id": "rt_ao",
+      "label": "Ambient occlusion",
+      "group": "Ray tracing",
+      "help": "Ray traced contact shadows in creases and under objects.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "rt_ao": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "rt_ao": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "rt_ao": "true"
+      }
+    },
+    {
+      "id": "rt_ao_strength",
+      "label": "Ambient occlusion strength",
+      "group": "Ray tracing",
+      "help": "Adjust ambient occlusion strength.",
+      "choices": [
+        {
+          "label": "0%",
+          "set": {
+            "rt_ao_strength": "0"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "rt_ao_strength": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "rt_ao_strength": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "rt_ao_strength": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "rt_ao_strength": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "rt_ao_strength": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "rt_ao_strength": "150"
+          }
+        },
+        {
+          "label": "175%",
+          "set": {
+            "rt_ao_strength": "175"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "rt_ao_strength": "200"
+          }
+        },
+        {
+          "label": "225%",
+          "set": {
+            "rt_ao_strength": "225"
+          }
+        },
+        {
+          "label": "250%",
+          "set": {
+            "rt_ao_strength": "250"
+          }
+        },
+        {
+          "label": "275%",
+          "set": {
+            "rt_ao_strength": "275"
+          }
+        },
+        {
+          "label": "300%",
+          "set": {
+            "rt_ao_strength": "300"
+          }
+        }
+      ],
+      "defaults": {
+        "rt_ao_strength": "100"
+      },
+      "advanced": true
+    },
+    {
+      "id": "rt_gi",
+      "label": "Global illumination",
+      "group": "Ray tracing",
+      "help": "Ray traced bounce light: sunlit ground and walls light what is around them.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "rt_gi": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "rt_gi": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "rt_gi": "true"
+      }
+    },
+    {
+      "id": "rt_gi_strength",
+      "label": "Global illumination strength",
+      "group": "Ray tracing",
+      "help": "Adjust global illumination strength.",
+      "choices": [
+        {
+          "label": "0%",
+          "set": {
+            "rt_gi_strength": "0"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "rt_gi_strength": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "rt_gi_strength": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "rt_gi_strength": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "rt_gi_strength": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "rt_gi_strength": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "rt_gi_strength": "150"
+          }
+        },
+        {
+          "label": "175%",
+          "set": {
+            "rt_gi_strength": "175"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "rt_gi_strength": "200"
+          }
+        },
+        {
+          "label": "225%",
+          "set": {
+            "rt_gi_strength": "225"
+          }
+        },
+        {
+          "label": "250%",
+          "set": {
+            "rt_gi_strength": "250"
+          }
+        },
+        {
+          "label": "275%",
+          "set": {
+            "rt_gi_strength": "275"
+          }
+        },
+        {
+          "label": "300%",
+          "set": {
+            "rt_gi_strength": "300"
+          }
+        }
+      ],
+      "defaults": {
+        "rt_gi_strength": "100"
+      },
+      "advanced": true
+    },
+    {
+      "id": "rt_reflections",
+      "label": "Reflections",
+      "group": "Ray tracing",
+      "help": "Ray traced: the world reflected in the modern water and in shiny planes and metal, in place of the game's fake environment-map shine.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "rt_reflections": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "rt_reflections": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "rt_reflections": "true"
+      }
+    },
+    {
+      "id": "cloud_shadows",
+      "label": "Cloud shadows",
+      "group": "Ray tracing",
+      "help": "The modern sky's clouds shadow the world.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "cloud_shadows": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "cloud_shadows": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "cloud_shadows": "true"
+      }
+    },
+    {
+      "id": "glossy_planes",
+      "label": "Glossy planes",
+      "group": "Ray tracing",
+      "help": "With reflections: planes, metal and paint reflect more at grazing angles and less face on, as real gloss does.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "glossy_planes": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "glossy_planes": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "glossy_planes": "true"
+      }
+    },
+    {
+      "id": "modern_sky",
+      "label": "Modern sky",
+      "group": "Sky and fog",
+      "help": "A physically based sky with volumetric clouds over the game's sky. F6 in game.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "modern_sky": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "modern_sky": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "modern_sky": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "weather",
+      "label": "Weather",
+      "group": "Sky and fog",
+      "help": "Auto: each level's own sky sets the clouds, colours and wind. Fixed: the settings below.",
+      "choices": [
+        {
+          "label": "Each level's own",
+          "set": {
+            "weather": "\"auto\""
+          }
+        },
+        {
+          "label": "Fixed",
+          "set": {
+            "weather": "\"fixed\""
+          }
+        }
+      ],
+      "defaults": {
+        "weather": "\"auto\""
+      },
+      "advanced": true
+    },
+    {
+      "id": "cloud_coverage",
+      "label": "Cloud coverage",
+      "group": "Sky and fog",
+      "help": "How much of the sky is under cloud.",
+      "choices": [
+        {
+          "label": "0%",
+          "set": {
+            "cloud_coverage": "0"
+          }
+        },
+        {
+          "label": "5%",
+          "set": {
+            "cloud_coverage": "5"
+          }
+        },
+        {
+          "label": "10%",
+          "set": {
+            "cloud_coverage": "10"
+          }
+        },
+        {
+          "label": "15%",
+          "set": {
+            "cloud_coverage": "15"
+          }
+        },
+        {
+          "label": "20%",
+          "set": {
+            "cloud_coverage": "20"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "cloud_coverage": "25"
+          }
+        },
+        {
+          "label": "30%",
+          "set": {
+            "cloud_coverage": "30"
+          }
+        },
+        {
+          "label": "35%",
+          "set": {
+            "cloud_coverage": "35"
+          }
+        },
+        {
+          "label": "40%",
+          "set": {
+            "cloud_coverage": "40"
+          }
+        },
+        {
+          "label": "45%",
+          "set": {
+            "cloud_coverage": "45"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "cloud_coverage": "50"
+          }
+        },
+        {
+          "label": "55%",
+          "set": {
+            "cloud_coverage": "55"
+          }
+        },
+        {
+          "label": "60%",
+          "set": {
+            "cloud_coverage": "60"
+          }
+        },
+        {
+          "label": "65%",
+          "set": {
+            "cloud_coverage": "65"
+          }
+        },
+        {
+          "label": "70%",
+          "set": {
+            "cloud_coverage": "70"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "cloud_coverage": "75"
+          }
+        },
+        {
+          "label": "80%",
+          "set": {
+            "cloud_coverage": "80"
+          }
+        },
+        {
+          "label": "85%",
+          "set": {
+            "cloud_coverage": "85"
+          }
+        },
+        {
+          "label": "90%",
+          "set": {
+            "cloud_coverage": "90"
+          }
+        },
+        {
+          "label": "95%",
+          "set": {
+            "cloud_coverage": "95"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "cloud_coverage": "100"
+          }
+        }
+      ],
+      "defaults": {
+        "cloud_coverage": "60"
+      },
+      "advanced": true
+    },
+    {
+      "id": "cirrus_coverage",
+      "label": "High clouds",
+      "group": "Sky and fog",
+      "help": "The cirrus and altocumulus above the main clouds.",
+      "choices": [
+        {
+          "label": "0%",
+          "set": {
+            "cirrus_coverage": "0"
+          }
+        },
+        {
+          "label": "5%",
+          "set": {
+            "cirrus_coverage": "5"
+          }
+        },
+        {
+          "label": "10%",
+          "set": {
+            "cirrus_coverage": "10"
+          }
+        },
+        {
+          "label": "15%",
+          "set": {
+            "cirrus_coverage": "15"
+          }
+        },
+        {
+          "label": "20%",
+          "set": {
+            "cirrus_coverage": "20"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "cirrus_coverage": "25"
+          }
+        },
+        {
+          "label": "30%",
+          "set": {
+            "cirrus_coverage": "30"
+          }
+        },
+        {
+          "label": "35%",
+          "set": {
+            "cirrus_coverage": "35"
+          }
+        },
+        {
+          "label": "40%",
+          "set": {
+            "cirrus_coverage": "40"
+          }
+        },
+        {
+          "label": "45%",
+          "set": {
+            "cirrus_coverage": "45"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "cirrus_coverage": "50"
+          }
+        },
+        {
+          "label": "55%",
+          "set": {
+            "cirrus_coverage": "55"
+          }
+        },
+        {
+          "label": "60%",
+          "set": {
+            "cirrus_coverage": "60"
+          }
+        },
+        {
+          "label": "65%",
+          "set": {
+            "cirrus_coverage": "65"
+          }
+        },
+        {
+          "label": "70%",
+          "set": {
+            "cirrus_coverage": "70"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "cirrus_coverage": "75"
+          }
+        },
+        {
+          "label": "80%",
+          "set": {
+            "cirrus_coverage": "80"
+          }
+        },
+        {
+          "label": "85%",
+          "set": {
+            "cirrus_coverage": "85"
+          }
+        },
+        {
+          "label": "90%",
+          "set": {
+            "cirrus_coverage": "90"
+          }
+        },
+        {
+          "label": "95%",
+          "set": {
+            "cirrus_coverage": "95"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "cirrus_coverage": "100"
+          }
+        }
+      ],
+      "defaults": {
+        "cirrus_coverage": "40"
+      },
+      "advanced": true
+    },
+    {
+      "id": "sky_dome",
+      "label": "Sky dome",
+      "group": "Sky and fog",
+      "help": "With the modern sky: each level's own painted sky from the game (your texture pack's copy when there is one), laid on the sky as the game lays it, with the modern clouds tinted to match its painted clouds.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "sky_dome": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "sky_dome": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "sky_dome": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "sky_dome_strength",
+      "label": "Sky dome strength",
+      "group": "Sky and fog",
+      "help": "How much of the level's painted sky shows over the modern atmosphere, and how far the modern clouds take on its colours.",
+      "choices": [
+        {
+          "label": "0%",
+          "set": {
+            "sky_dome_strength": "0"
+          }
+        },
+        {
+          "label": "10%",
+          "set": {
+            "sky_dome_strength": "10"
+          }
+        },
+        {
+          "label": "20%",
+          "set": {
+            "sky_dome_strength": "20"
+          }
+        },
+        {
+          "label": "30%",
+          "set": {
+            "sky_dome_strength": "30"
+          }
+        },
+        {
+          "label": "40%",
+          "set": {
+            "sky_dome_strength": "40"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "sky_dome_strength": "50"
+          }
+        },
+        {
+          "label": "60%",
+          "set": {
+            "sky_dome_strength": "60"
+          }
+        },
+        {
+          "label": "70%",
+          "set": {
+            "sky_dome_strength": "70"
+          }
+        },
+        {
+          "label": "80%",
+          "set": {
+            "sky_dome_strength": "80"
+          }
+        },
+        {
+          "label": "90%",
+          "set": {
+            "sky_dome_strength": "90"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "sky_dome_strength": "100"
+          }
+        }
+      ],
+      "defaults": {
+        "sky_dome_strength": "70"
+      },
+      "advanced": true
+    },
+    {
+      "id": "cloud_bottom",
+      "label": "Cloud base",
+      "group": "Sky and fog",
+      "help": "The height of the cloud layer's base, about metres.",
+      "choices": [
+        {
+          "label": "500",
+          "set": {
+            "cloud_bottom": "500"
+          }
+        },
+        {
+          "label": "750",
+          "set": {
+            "cloud_bottom": "750"
+          }
+        },
+        {
+          "label": "1000",
+          "set": {
+            "cloud_bottom": "1000"
+          }
+        },
+        {
+          "label": "1250",
+          "set": {
+            "cloud_bottom": "1250"
+          }
+        },
+        {
+          "label": "1500",
+          "set": {
+            "cloud_bottom": "1500"
+          }
+        },
+        {
+          "label": "1750",
+          "set": {
+            "cloud_bottom": "1750"
+          }
+        },
+        {
+          "label": "2000",
+          "set": {
+            "cloud_bottom": "2000"
+          }
+        },
+        {
+          "label": "2250",
+          "set": {
+            "cloud_bottom": "2250"
+          }
+        },
+        {
+          "label": "2500",
+          "set": {
+            "cloud_bottom": "2500"
+          }
+        },
+        {
+          "label": "2750",
+          "set": {
+            "cloud_bottom": "2750"
+          }
+        },
+        {
+          "label": "3000",
+          "set": {
+            "cloud_bottom": "3000"
+          }
+        },
+        {
+          "label": "3250",
+          "set": {
+            "cloud_bottom": "3250"
+          }
+        },
+        {
+          "label": "3500",
+          "set": {
+            "cloud_bottom": "3500"
+          }
+        },
+        {
+          "label": "3750",
+          "set": {
+            "cloud_bottom": "3750"
+          }
+        },
+        {
+          "label": "4000",
+          "set": {
+            "cloud_bottom": "4000"
+          }
+        }
+      ],
+      "defaults": {
+        "cloud_bottom": "1500"
+      },
+      "advanced": true
+    },
+    {
+      "id": "fast_clouds",
+      "label": "Faster clouds",
+      "group": "Sky and fog",
+      "help": "Traces half of the sky's pixels each frame in a checkerboard and carries the rest over from the last frame: the sky and clouds cost about half the GPU time, for a little softness on fast moving cloud edges.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "fast_clouds": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "fast_clouds": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "fast_clouds": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "cloud_top",
+      "label": "Cloud top",
+      "group": "Sky and fog",
+      "help": "The height of the tallest clouds' tops.",
+      "choices": [
+        {
+          "label": "2000",
+          "set": {
+            "cloud_top": "2000"
+          }
+        },
+        {
+          "label": "2500",
+          "set": {
+            "cloud_top": "2500"
+          }
+        },
+        {
+          "label": "3000",
+          "set": {
+            "cloud_top": "3000"
+          }
+        },
+        {
+          "label": "3500",
+          "set": {
+            "cloud_top": "3500"
+          }
+        },
+        {
+          "label": "4000",
+          "set": {
+            "cloud_top": "4000"
+          }
+        },
+        {
+          "label": "4500",
+          "set": {
+            "cloud_top": "4500"
+          }
+        },
+        {
+          "label": "5000",
+          "set": {
+            "cloud_top": "5000"
+          }
+        },
+        {
+          "label": "5500",
+          "set": {
+            "cloud_top": "5500"
+          }
+        },
+        {
+          "label": "6000",
+          "set": {
+            "cloud_top": "6000"
+          }
+        },
+        {
+          "label": "6500",
+          "set": {
+            "cloud_top": "6500"
+          }
+        },
+        {
+          "label": "7000",
+          "set": {
+            "cloud_top": "7000"
+          }
+        },
+        {
+          "label": "7500",
+          "set": {
+            "cloud_top": "7500"
+          }
+        },
+        {
+          "label": "8000",
+          "set": {
+            "cloud_top": "8000"
+          }
+        },
+        {
+          "label": "8500",
+          "set": {
+            "cloud_top": "8500"
+          }
+        },
+        {
+          "label": "9000",
+          "set": {
+            "cloud_top": "9000"
+          }
+        }
+      ],
+      "defaults": {
+        "cloud_top": "4000"
+      },
+      "advanced": true
+    },
+    {
+      "id": "modern_fog",
+      "label": "Modern fog",
+      "group": "Sky and fog",
+      "help": "With the modern sky: haze lit like the sky in place of the game's fog.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "modern_fog": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "modern_fog": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "modern_fog": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "terrain_mist",
+      "label": "Mountain mist",
+      "group": "Sky and fog",
+      "help": "With the modern sky and ray tracing: banks of mist on mountains, rock stacks and ridges, found from the level's own shape, and fog in the valleys at night and in grey weather. How much follows each level's weather.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "terrain_mist": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "terrain_mist": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "terrain_mist": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "terrain_mist_strength",
+      "label": "Mountain mist strength",
+      "group": "Sky and fog",
+      "help": "Adjust mountain mist strength.",
+      "choices": [
+        {
+          "label": "0%",
+          "set": {
+            "terrain_mist_strength": "0"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "terrain_mist_strength": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "terrain_mist_strength": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "terrain_mist_strength": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "terrain_mist_strength": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "terrain_mist_strength": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "terrain_mist_strength": "150"
+          }
+        },
+        {
+          "label": "175%",
+          "set": {
+            "terrain_mist_strength": "175"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "terrain_mist_strength": "200"
+          }
+        },
+        {
+          "label": "225%",
+          "set": {
+            "terrain_mist_strength": "225"
+          }
+        },
+        {
+          "label": "250%",
+          "set": {
+            "terrain_mist_strength": "250"
+          }
+        },
+        {
+          "label": "275%",
+          "set": {
+            "terrain_mist_strength": "275"
+          }
+        },
+        {
+          "label": "300%",
+          "set": {
+            "terrain_mist_strength": "300"
+          }
+        }
+      ],
+      "defaults": {
+        "terrain_mist_strength": "100"
+      },
+      "advanced": true
+    },
+    {
+      "id": "fog_distance",
+      "label": "Fog distance",
+      "group": "Sky and fog",
+      "help": "How far until the world fades out. Game: the level's own, times the draw distance.",
+      "choices": [
+        {
+          "label": "Game",
+          "set": {
+            "fog_distance": "0"
+          }
+        },
+        {
+          "label": "5000",
+          "set": {
+            "fog_distance": "5000"
+          }
+        },
+        {
+          "label": "10000",
+          "set": {
+            "fog_distance": "10000"
+          }
+        },
+        {
+          "label": "15000",
+          "set": {
+            "fog_distance": "15000"
+          }
+        },
+        {
+          "label": "20000",
+          "set": {
+            "fog_distance": "20000"
+          }
+        },
+        {
+          "label": "30000",
+          "set": {
+            "fog_distance": "30000"
+          }
+        },
+        {
+          "label": "40000",
+          "set": {
+            "fog_distance": "40000"
+          }
+        },
+        {
+          "label": "60000",
+          "set": {
+            "fog_distance": "60000"
+          }
+        },
+        {
+          "label": "80000",
+          "set": {
+            "fog_distance": "80000"
+          }
+        },
+        {
+          "label": "120000",
+          "set": {
+            "fog_distance": "120000"
+          }
+        },
+        {
+          "label": "200000",
+          "set": {
+            "fog_distance": "200000"
+          }
+        }
+      ],
+      "defaults": {
+        "fog_distance": "10000"
+      },
+      "advanced": true
+    },
+    {
+      "id": "light_shafts",
+      "label": "Light shafts",
+      "group": "Sky and fog",
+      "help": "With the modern fog: sunlight falls in shafts through the haze where the clouds open.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "light_shafts": "0"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "light_shafts": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "light_shafts": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "light_shafts": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "light_shafts": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "light_shafts": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "light_shafts": "150"
+          }
+        },
+        {
+          "label": "175%",
+          "set": {
+            "light_shafts": "175"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "light_shafts": "200"
+          }
+        }
+      ],
+      "defaults": {
+        "light_shafts": "100"
+      },
+      "advanced": true
+    },
+    {
+      "id": "horizon_haze",
+      "label": "Horizon haze",
+      "group": "Sky and fog",
+      "help": "With the modern fog: haze over the sky above the horizon, as thick as the fog at the horizon itself and thinning out higher up, so the far sea and land fade into the sky with no line. Higher reaches further up the sky; 0% leaves the sky clear.",
+      "choices": [
+        {
+          "label": "0%",
+          "set": {
+            "horizon_haze": "0"
+          }
+        },
+        {
+          "label": "10%",
+          "set": {
+            "horizon_haze": "10"
+          }
+        },
+        {
+          "label": "20%",
+          "set": {
+            "horizon_haze": "20"
+          }
+        },
+        {
+          "label": "30%",
+          "set": {
+            "horizon_haze": "30"
+          }
+        },
+        {
+          "label": "40%",
+          "set": {
+            "horizon_haze": "40"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "horizon_haze": "50"
+          }
+        },
+        {
+          "label": "60%",
+          "set": {
+            "horizon_haze": "60"
+          }
+        },
+        {
+          "label": "70%",
+          "set": {
+            "horizon_haze": "70"
+          }
+        },
+        {
+          "label": "80%",
+          "set": {
+            "horizon_haze": "80"
+          }
+        },
+        {
+          "label": "90%",
+          "set": {
+            "horizon_haze": "90"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "horizon_haze": "100"
+          }
+        }
+      ],
+      "defaults": {
+        "horizon_haze": "30"
+      },
+      "advanced": true
+    },
+    {
+      "id": "modern_water",
+      "label": "Modern water",
+      "group": "Water and effects",
+      "help": "FFT swells feed a shallow-water simulation around islands. Currents carry foam around obstacles and up beaches. F11 in game.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "modern_water": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "modern_water": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "modern_water": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "water_wind",
+      "label": "Wind",
+      "group": "Water and effects",
+      "help": "The wind over the modern water, in m/s: sets the size of the waves.",
+      "choices": [
+        {
+          "label": "1 m/s",
+          "set": {
+            "water_wind": "1"
+          }
+        },
+        {
+          "label": "2 m/s",
+          "set": {
+            "water_wind": "2"
+          }
+        },
+        {
+          "label": "3 m/s",
+          "set": {
+            "water_wind": "3"
+          }
+        },
+        {
+          "label": "4 m/s",
+          "set": {
+            "water_wind": "4"
+          }
+        },
+        {
+          "label": "5 m/s",
+          "set": {
+            "water_wind": "5"
+          }
+        },
+        {
+          "label": "6 m/s",
+          "set": {
+            "water_wind": "6"
+          }
+        },
+        {
+          "label": "7 m/s",
+          "set": {
+            "water_wind": "7"
+          }
+        },
+        {
+          "label": "8 m/s",
+          "set": {
+            "water_wind": "8"
+          }
+        },
+        {
+          "label": "9 m/s",
+          "set": {
+            "water_wind": "9"
+          }
+        },
+        {
+          "label": "10 m/s",
+          "set": {
+            "water_wind": "10"
+          }
+        },
+        {
+          "label": "11 m/s",
+          "set": {
+            "water_wind": "11"
+          }
+        },
+        {
+          "label": "12 m/s",
+          "set": {
+            "water_wind": "12"
+          }
+        },
+        {
+          "label": "13 m/s",
+          "set": {
+            "water_wind": "13"
+          }
+        },
+        {
+          "label": "14 m/s",
+          "set": {
+            "water_wind": "14"
+          }
+        },
+        {
+          "label": "15 m/s",
+          "set": {
+            "water_wind": "15"
+          }
+        },
+        {
+          "label": "16 m/s",
+          "set": {
+            "water_wind": "16"
+          }
+        },
+        {
+          "label": "17 m/s",
+          "set": {
+            "water_wind": "17"
+          }
+        },
+        {
+          "label": "18 m/s",
+          "set": {
+            "water_wind": "18"
+          }
+        },
+        {
+          "label": "19 m/s",
+          "set": {
+            "water_wind": "19"
+          }
+        },
+        {
+          "label": "20 m/s",
+          "set": {
+            "water_wind": "20"
+          }
+        },
+        {
+          "label": "21 m/s",
+          "set": {
+            "water_wind": "21"
+          }
+        },
+        {
+          "label": "22 m/s",
+          "set": {
+            "water_wind": "22"
+          }
+        },
+        {
+          "label": "23 m/s",
+          "set": {
+            "water_wind": "23"
+          }
+        },
+        {
+          "label": "24 m/s",
+          "set": {
+            "water_wind": "24"
+          }
+        },
+        {
+          "label": "25 m/s",
+          "set": {
+            "water_wind": "25"
+          }
+        },
+        {
+          "label": "26 m/s",
+          "set": {
+            "water_wind": "26"
+          }
+        },
+        {
+          "label": "27 m/s",
+          "set": {
+            "water_wind": "27"
+          }
+        },
+        {
+          "label": "28 m/s",
+          "set": {
+            "water_wind": "28"
+          }
+        },
+        {
+          "label": "29 m/s",
+          "set": {
+            "water_wind": "29"
+          }
+        },
+        {
+          "label": "30 m/s",
+          "set": {
+            "water_wind": "30"
+          }
+        }
+      ],
+      "defaults": {
+        "water_wind": "9"
+      },
+      "advanced": true
+    },
+    {
+      "id": "water_choppiness",
+      "label": "Choppiness",
+      "group": "Water and effects",
+      "help": "How sharp the wave crests are.",
+      "choices": [
+        {
+          "label": "0%",
+          "set": {
+            "water_choppiness": "0"
+          }
+        },
+        {
+          "label": "10%",
+          "set": {
+            "water_choppiness": "10"
+          }
+        },
+        {
+          "label": "20%",
+          "set": {
+            "water_choppiness": "20"
+          }
+        },
+        {
+          "label": "30%",
+          "set": {
+            "water_choppiness": "30"
+          }
+        },
+        {
+          "label": "40%",
+          "set": {
+            "water_choppiness": "40"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "water_choppiness": "50"
+          }
+        },
+        {
+          "label": "60%",
+          "set": {
+            "water_choppiness": "60"
+          }
+        },
+        {
+          "label": "70%",
+          "set": {
+            "water_choppiness": "70"
+          }
+        },
+        {
+          "label": "80%",
+          "set": {
+            "water_choppiness": "80"
+          }
+        },
+        {
+          "label": "90%",
+          "set": {
+            "water_choppiness": "90"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "water_choppiness": "100"
+          }
+        },
+        {
+          "label": "110%",
+          "set": {
+            "water_choppiness": "110"
+          }
+        },
+        {
+          "label": "120%",
+          "set": {
+            "water_choppiness": "120"
+          }
+        },
+        {
+          "label": "130%",
+          "set": {
+            "water_choppiness": "130"
+          }
+        },
+        {
+          "label": "140%",
+          "set": {
+            "water_choppiness": "140"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "water_choppiness": "150"
+          }
+        },
+        {
+          "label": "160%",
+          "set": {
+            "water_choppiness": "160"
+          }
+        },
+        {
+          "label": "170%",
+          "set": {
+            "water_choppiness": "170"
+          }
+        },
+        {
+          "label": "180%",
+          "set": {
+            "water_choppiness": "180"
+          }
+        },
+        {
+          "label": "190%",
+          "set": {
+            "water_choppiness": "190"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "water_choppiness": "200"
+          }
+        }
+      ],
+      "defaults": {
+        "water_choppiness": "100"
+      },
+      "advanced": true
+    },
+    {
+      "id": "water_foam",
+      "label": "Foam",
+      "group": "Water and effects",
+      "help": "Whitecaps and foam along the shore.",
+      "choices": [
+        {
+          "label": "0%",
+          "set": {
+            "water_foam": "0"
+          }
+        },
+        {
+          "label": "10%",
+          "set": {
+            "water_foam": "10"
+          }
+        },
+        {
+          "label": "20%",
+          "set": {
+            "water_foam": "20"
+          }
+        },
+        {
+          "label": "30%",
+          "set": {
+            "water_foam": "30"
+          }
+        },
+        {
+          "label": "40%",
+          "set": {
+            "water_foam": "40"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "water_foam": "50"
+          }
+        },
+        {
+          "label": "60%",
+          "set": {
+            "water_foam": "60"
+          }
+        },
+        {
+          "label": "70%",
+          "set": {
+            "water_foam": "70"
+          }
+        },
+        {
+          "label": "80%",
+          "set": {
+            "water_foam": "80"
+          }
+        },
+        {
+          "label": "90%",
+          "set": {
+            "water_foam": "90"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "water_foam": "100"
+          }
+        }
+      ],
+      "defaults": {
+        "water_foam": "50"
+      },
+      "advanced": true
+    },
+    {
+      "id": "water_caustics",
+      "label": "Caustics",
+      "group": "Water and effects",
+      "help": "Rippling sunlight on the seabed in the shallows, and a sharper glitter of the sun on the waves.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "water_caustics": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "water_caustics": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "water_caustics": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "water_spray",
+      "label": "Spray and wakes",
+      "group": "Water and effects",
+      "help": "Spray and wakes from planes and boats low over the sea.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "water_spray": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "water_spray": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "water_spray": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "aircraft_water_wake",
+      "label": "Aircraft water wakes",
+      "group": "Water and effects",
+      "help": "Surface waves and foam left by nearby fast, low-flying aircraft. Independent of airborne spray; needs modern water.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "aircraft_water_wake": "0"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "aircraft_water_wake": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "aircraft_water_wake": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "aircraft_water_wake": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "aircraft_water_wake": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "aircraft_water_wake": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "aircraft_water_wake": "150"
+          }
+        },
+        {
+          "label": "175%",
+          "set": {
+            "aircraft_water_wake": "175"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "aircraft_water_wake": "200"
+          }
+        }
+      ],
+      "defaults": {
+        "aircraft_water_wake": "100"
+      },
+      "advanced": true
+    },
+    {
+      "id": "aircraft_wake_height",
+      "label": "Flyby wake altitude",
+      "group": "Water and effects",
+      "help": "Maximum height above sea in game units. Disturbance fades gradually with altitude.",
+      "choices": [
+        {
+          "label": "5",
+          "set": {
+            "aircraft_wake_height": "5"
+          }
+        },
+        {
+          "label": "10",
+          "set": {
+            "aircraft_wake_height": "10"
+          }
+        },
+        {
+          "label": "15",
+          "set": {
+            "aircraft_wake_height": "15"
+          }
+        },
+        {
+          "label": "20",
+          "set": {
+            "aircraft_wake_height": "20"
+          }
+        },
+        {
+          "label": "25",
+          "set": {
+            "aircraft_wake_height": "25"
+          }
+        },
+        {
+          "label": "30",
+          "set": {
+            "aircraft_wake_height": "30"
+          }
+        },
+        {
+          "label": "40",
+          "set": {
+            "aircraft_wake_height": "40"
+          }
+        }
+      ],
+      "defaults": {
+        "aircraft_wake_height": "25"
+      },
+      "advanced": true
+    },
+    {
+      "id": "spray_strength",
+      "label": "Sea spray strength",
+      "group": "Water and effects",
+      "help": "How much and how high the sea sprays up when you fly low and fast over it, and how wet it gets the lens.",
+      "choices": [
+        {
+          "label": "0%",
+          "set": {
+            "spray_strength": "0"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "spray_strength": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "spray_strength": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "spray_strength": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "spray_strength": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "spray_strength": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "spray_strength": "150"
+          }
+        },
+        {
+          "label": "175%",
+          "set": {
+            "spray_strength": "175"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "spray_strength": "200"
+          }
+        },
+        {
+          "label": "225%",
+          "set": {
+            "spray_strength": "225"
+          }
+        },
+        {
+          "label": "250%",
+          "set": {
+            "spray_strength": "250"
+          }
+        },
+        {
+          "label": "275%",
+          "set": {
+            "spray_strength": "275"
+          }
+        },
+        {
+          "label": "300%",
+          "set": {
+            "spray_strength": "300"
+          }
+        },
+        {
+          "label": "325%",
+          "set": {
+            "spray_strength": "325"
+          }
+        },
+        {
+          "label": "350%",
+          "set": {
+            "spray_strength": "350"
+          }
+        },
+        {
+          "label": "375%",
+          "set": {
+            "spray_strength": "375"
+          }
+        },
+        {
+          "label": "400%",
+          "set": {
+            "spray_strength": "400"
+          }
+        }
+      ],
+      "defaults": {
+        "spray_strength": "250"
+      },
+      "advanced": true
+    },
+    {
+      "id": "lens_water",
+      "label": "Water on the lens",
+      "group": "Water and effects",
+      "help": "Water running off the camera after spray and rain, in place of the game's droplets.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "lens_water": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "lens_water": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "lens_water": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "lens_water_density",
+      "label": "Lens droplet density",
+      "group": "Water and effects",
+      "help": "How many drops gather and run on the lens when it gets wet. 0% leaves only the splash of a soaking.",
+      "choices": [
+        {
+          "label": "0%",
+          "set": {
+            "lens_water_density": "0"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "lens_water_density": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "lens_water_density": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "lens_water_density": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "lens_water_density": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "lens_water_density": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "lens_water_density": "150"
+          }
+        },
+        {
+          "label": "175%",
+          "set": {
+            "lens_water_density": "175"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "lens_water_density": "200"
+          }
+        },
+        {
+          "label": "225%",
+          "set": {
+            "lens_water_density": "225"
+          }
+        },
+        {
+          "label": "250%",
+          "set": {
+            "lens_water_density": "250"
+          }
+        },
+        {
+          "label": "275%",
+          "set": {
+            "lens_water_density": "275"
+          }
+        },
+        {
+          "label": "300%",
+          "set": {
+            "lens_water_density": "300"
+          }
+        }
+      ],
+      "defaults": {
+        "lens_water_density": "150"
+      },
+      "advanced": true
+    },
+    {
+      "id": "modern_boost",
+      "label": "Modern boost effect",
+      "group": "Water and effects",
+      "help": "Boosting: heat haze behind the plane and a speed blur at full resolution, in place of the game's low resolution shimmer.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "modern_boost": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "modern_boost": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "modern_boost": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "soft_particles",
+      "label": "Soft particles",
+      "group": "Water and effects",
+      "help": "Smoke, fire, explosions, spray, dust and scorch marks are drawn as round puffs with depth instead of flat cards: they fade into the ground, the sea or a plane along their own shape instead of cutting a hard edge, and fade as the camera flies into them.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "soft_particles": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "soft_particles": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "soft_particles": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "soft_particle_depth",
+      "label": "Soft particle depth",
+      "group": "Water and effects",
+      "help": "How deep each puff is: higher melts effects further into what they touch.",
+      "choices": [
+        {
+          "label": "25%",
+          "set": {
+            "soft_particle_depth": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "soft_particle_depth": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "soft_particle_depth": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "soft_particle_depth": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "soft_particle_depth": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "soft_particle_depth": "150"
+          }
+        },
+        {
+          "label": "175%",
+          "set": {
+            "soft_particle_depth": "175"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "soft_particle_depth": "200"
+          }
+        },
+        {
+          "label": "225%",
+          "set": {
+            "soft_particle_depth": "225"
+          }
+        },
+        {
+          "label": "250%",
+          "set": {
+            "soft_particle_depth": "250"
+          }
+        },
+        {
+          "label": "275%",
+          "set": {
+            "soft_particle_depth": "275"
+          }
+        },
+        {
+          "label": "300%",
+          "set": {
+            "soft_particle_depth": "300"
+          }
+        },
+        {
+          "label": "325%",
+          "set": {
+            "soft_particle_depth": "325"
+          }
+        },
+        {
+          "label": "350%",
+          "set": {
+            "soft_particle_depth": "350"
+          }
+        },
+        {
+          "label": "375%",
+          "set": {
+            "soft_particle_depth": "375"
+          }
+        },
+        {
+          "label": "400%",
+          "set": {
+            "soft_particle_depth": "400"
+          }
+        }
+      ],
+      "defaults": {
+        "soft_particle_depth": "100"
+      },
+      "advanced": true
+    },
+    {
+      "id": "effect_lights",
+      "label": "Effect lights",
+      "group": "Water and effects",
+      "help": "Fire, explosions, tracers and muzzle flashes light the world around them.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "effect_lights": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "effect_lights": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "effect_lights": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "effect_light_strength",
+      "label": "Effect light strength",
+      "group": "Water and effects",
+      "help": "Adjust effect light strength.",
+      "choices": [
+        {
+          "label": "0%",
+          "set": {
+            "effect_light_strength": "0"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "effect_light_strength": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "effect_light_strength": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "effect_light_strength": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "effect_light_strength": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "effect_light_strength": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "effect_light_strength": "150"
+          }
+        },
+        {
+          "label": "175%",
+          "set": {
+            "effect_light_strength": "175"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "effect_light_strength": "200"
+          }
+        },
+        {
+          "label": "225%",
+          "set": {
+            "effect_light_strength": "225"
+          }
+        },
+        {
+          "label": "250%",
+          "set": {
+            "effect_light_strength": "250"
+          }
+        },
+        {
+          "label": "275%",
+          "set": {
+            "effect_light_strength": "275"
+          }
+        },
+        {
+          "label": "300%",
+          "set": {
+            "effect_light_strength": "300"
+          }
+        }
+      ],
+      "defaults": {
+        "effect_light_strength": "100"
+      },
+      "advanced": true
+    },
+    {
+      "id": "light_halos",
+      "label": "Light halos",
+      "group": "Water and effects",
+      "help": "With effect lights: lamps, searchlights and fires glow through fog and haze, most at night.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "light_halos": "0"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "light_halos": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "light_halos": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "light_halos": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "light_halos": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "light_halos": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "light_halos": "150"
+          }
+        },
+        {
+          "label": "175%",
+          "set": {
+            "light_halos": "175"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "light_halos": "200"
+          }
+        }
+      ],
+      "defaults": {
+        "light_halos": "100"
+      },
+      "advanced": true
+    },
+    {
+      "id": "shockwaves",
+      "label": "Explosion shockwaves",
+      "group": "Water and effects",
+      "help": "With effect lights: an explosion sends out a ring of bent air.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "shockwaves": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "shockwaves": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "shockwaves": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "explosion_debris",
+      "label": "Explosion debris",
+      "group": "Water and effects",
+      "help": "With effect lights: explosions throw sparks and embers and leave smoke that lingers in the wind; burning wrecks smoke.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "explosion_debris": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "explosion_debris": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "explosion_debris": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "debris_amount",
+      "label": "Debris amount",
+      "group": "Water and effects",
+      "help": "How many sparks, embers and smoke puffs each explosion and fire gives.",
+      "choices": [
+        {
+          "label": "25%",
+          "set": {
+            "debris_amount": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "debris_amount": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "debris_amount": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "debris_amount": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "debris_amount": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "debris_amount": "150"
+          }
+        },
+        {
+          "label": "175%",
+          "set": {
+            "debris_amount": "175"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "debris_amount": "200"
+          }
+        }
+      ],
+      "defaults": {
+        "debris_amount": "100"
+      },
+      "advanced": true
+    },
+    {
+      "id": "motion_blur",
+      "label": "Motion blur",
+      "group": "Post-processing",
+      "help": "The world blurs with the camera's speed and turns. The plane you follow stays sharp.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "motion_blur": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "motion_blur": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "motion_blur": "false"
+      },
+      "advanced": true
+    },
+    {
+      "id": "motion_blur_strength",
+      "label": "Motion blur strength",
+      "group": "Post-processing",
+      "help": "Adjust motion blur strength.",
+      "choices": [
+        {
+          "label": "0%",
+          "set": {
+            "motion_blur_strength": "0"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "motion_blur_strength": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "motion_blur_strength": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "motion_blur_strength": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "motion_blur_strength": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "motion_blur_strength": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "motion_blur_strength": "150"
+          }
+        },
+        {
+          "label": "175%",
+          "set": {
+            "motion_blur_strength": "175"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "motion_blur_strength": "200"
+          }
+        }
+      ],
+      "defaults": {
+        "motion_blur_strength": "25"
+      },
+      "advanced": true
+    },
+    {
+      "id": "bloom",
+      "label": "Bloom",
+      "group": "Post-processing",
+      "help": "Bright light glows: the sun, explosions, fire, tracers and the boost flame.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "bloom": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "bloom": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "bloom": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "bloom_strength",
+      "label": "Bloom strength",
+      "group": "Post-processing",
+      "help": "Adjust bloom strength.",
+      "choices": [
+        {
+          "label": "0%",
+          "set": {
+            "bloom_strength": "0"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "bloom_strength": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "bloom_strength": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "bloom_strength": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "bloom_strength": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "bloom_strength": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "bloom_strength": "150"
+          }
+        },
+        {
+          "label": "175%",
+          "set": {
+            "bloom_strength": "175"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "bloom_strength": "200"
+          }
+        }
+      ],
+      "defaults": {
+        "bloom_strength": "50"
+      },
+      "advanced": true
+    },
+    {
+      "id": "lens_flare",
+      "label": "Lens flare",
+      "group": "Post-processing",
+      "help": "The sun flares in the lens with ghosts and a halo when it is in view, dimmed when clouds or the ground cover it.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "lens_flare": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "lens_flare": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "lens_flare": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "auto_exposure",
+      "label": "Auto exposure",
+      "group": "Post-processing",
+      "help": "The eye adapts: dark canyons and cloud brighten a little, bright sky is toned down.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "auto_exposure": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "auto_exposure": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "auto_exposure": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "god_rays",
+      "label": "God rays",
+      "group": "Post-processing",
+      "help": "Shafts of sunlight through gaps in the clouds, smoke and terrain.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "god_rays": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "god_rays": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "god_rays": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "god_rays_strength",
+      "label": "God rays strength",
+      "group": "Post-processing",
+      "help": "Adjust god rays strength.",
+      "choices": [
+        {
+          "label": "0%",
+          "set": {
+            "god_rays_strength": "0"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "god_rays_strength": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "god_rays_strength": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "god_rays_strength": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "god_rays_strength": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "god_rays_strength": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "god_rays_strength": "150"
+          }
+        },
+        {
+          "label": "175%",
+          "set": {
+            "god_rays_strength": "175"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "god_rays_strength": "200"
+          }
+        }
+      ],
+      "defaults": {
+        "god_rays_strength": "50"
+      },
+      "advanced": true
+    },
+    {
+      "id": "depth_of_field",
+      "label": "Depth of field",
+      "group": "Post-processing",
+      "help": "Close-ups (the hangar, cutscenes): the background softly out of focus. Never in flight.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "depth_of_field": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "depth_of_field": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "depth_of_field": "false"
+      },
+      "advanced": true
+    },
+    {
+      "id": "film_look",
+      "label": "Film look",
+      "group": "Colour grading",
+      "help": "Colour grading of the whole picture.",
+      "choices": [
+        {
+          "label": "Off (the game's own)",
+          "set": {
+            "film_look": "\"off\""
+          }
+        },
+        {
+          "label": "1930s Technicolor",
+          "set": {
+            "film_look": "\"technicolor\""
+          }
+        },
+        {
+          "label": "Sepia newsreel",
+          "set": {
+            "film_look": "\"newsreel\""
+          }
+        },
+        {
+          "label": "Black and white",
+          "set": {
+            "film_look": "\"noir\""
+          }
+        },
+        {
+          "label": "Vivid",
+          "set": {
+            "film_look": "\"vivid\""
+          }
+        }
+      ],
+      "defaults": {
+        "film_look": "\"off\""
+      },
+      "advanced": true
+    },
+    {
+      "id": "film_grain",
+      "label": "Film grain",
+      "group": "Colour grading",
+      "help": "Adjust film grain.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "film_grain": "0"
+          }
+        },
+        {
+          "label": "10%",
+          "set": {
+            "film_grain": "10"
+          }
+        },
+        {
+          "label": "20%",
+          "set": {
+            "film_grain": "20"
+          }
+        },
+        {
+          "label": "30%",
+          "set": {
+            "film_grain": "30"
+          }
+        },
+        {
+          "label": "40%",
+          "set": {
+            "film_grain": "40"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "film_grain": "50"
+          }
+        },
+        {
+          "label": "60%",
+          "set": {
+            "film_grain": "60"
+          }
+        },
+        {
+          "label": "70%",
+          "set": {
+            "film_grain": "70"
+          }
+        },
+        {
+          "label": "80%",
+          "set": {
+            "film_grain": "80"
+          }
+        },
+        {
+          "label": "90%",
+          "set": {
+            "film_grain": "90"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "film_grain": "100"
+          }
+        }
+      ],
+      "defaults": {
+        "film_grain": "0"
+      },
+      "advanced": true
+    },
+    {
+      "id": "vignette",
+      "label": "Vignette",
+      "group": "Colour grading",
+      "help": "Darker corners, like an old lens.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "vignette": "0"
+          }
+        },
+        {
+          "label": "10%",
+          "set": {
+            "vignette": "10"
+          }
+        },
+        {
+          "label": "20%",
+          "set": {
+            "vignette": "20"
+          }
+        },
+        {
+          "label": "30%",
+          "set": {
+            "vignette": "30"
+          }
+        },
+        {
+          "label": "40%",
+          "set": {
+            "vignette": "40"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "vignette": "50"
+          }
+        },
+        {
+          "label": "60%",
+          "set": {
+            "vignette": "60"
+          }
+        },
+        {
+          "label": "70%",
+          "set": {
+            "vignette": "70"
+          }
+        },
+        {
+          "label": "80%",
+          "set": {
+            "vignette": "80"
+          }
+        },
+        {
+          "label": "90%",
+          "set": {
+            "vignette": "90"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "vignette": "100"
+          }
+        }
+      ],
+      "defaults": {
+        "vignette": "0"
+      },
+      "advanced": true
+    },
+    {
+      "id": "lens_softness",
+      "label": "Lens softness",
+      "group": "Colour grading",
+      "help": "The picture's edges a little soft, like an old lens; the middle stays sharp.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "lens_softness": "0"
+          }
+        },
+        {
+          "label": "10%",
+          "set": {
+            "lens_softness": "10"
+          }
+        },
+        {
+          "label": "20%",
+          "set": {
+            "lens_softness": "20"
+          }
+        },
+        {
+          "label": "30%",
+          "set": {
+            "lens_softness": "30"
+          }
+        },
+        {
+          "label": "40%",
+          "set": {
+            "lens_softness": "40"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "lens_softness": "50"
+          }
+        },
+        {
+          "label": "60%",
+          "set": {
+            "lens_softness": "60"
+          }
+        },
+        {
+          "label": "70%",
+          "set": {
+            "lens_softness": "70"
+          }
+        },
+        {
+          "label": "80%",
+          "set": {
+            "lens_softness": "80"
+          }
+        },
+        {
+          "label": "90%",
+          "set": {
+            "lens_softness": "90"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "lens_softness": "100"
+          }
+        }
+      ],
+      "defaults": {
+        "lens_softness": "20"
+      },
+      "advanced": true
+    },
+    {
+      "id": "region_grade",
+      "label": "Region colour grade",
+      "group": "Colour grading",
+      "help": "Each region its own mood: warm tropical Sea Haven, dusty amber Arixo, cool smoggy Chicago, humid green Lost City. Grey weather mutes it.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "region_grade": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "region_grade": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "region_grade": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "region_grade_strength",
+      "label": "Region grade strength",
+      "group": "Colour grading",
+      "help": "Adjust region grade strength.",
+      "choices": [
+        {
+          "label": "0%",
+          "set": {
+            "region_grade_strength": "0"
+          }
+        },
+        {
+          "label": "10%",
+          "set": {
+            "region_grade_strength": "10"
+          }
+        },
+        {
+          "label": "20%",
+          "set": {
+            "region_grade_strength": "20"
+          }
+        },
+        {
+          "label": "30%",
+          "set": {
+            "region_grade_strength": "30"
+          }
+        },
+        {
+          "label": "40%",
+          "set": {
+            "region_grade_strength": "40"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "region_grade_strength": "50"
+          }
+        },
+        {
+          "label": "60%",
+          "set": {
+            "region_grade_strength": "60"
+          }
+        },
+        {
+          "label": "70%",
+          "set": {
+            "region_grade_strength": "70"
+          }
+        },
+        {
+          "label": "80%",
+          "set": {
+            "region_grade_strength": "80"
+          }
+        },
+        {
+          "label": "90%",
+          "set": {
+            "region_grade_strength": "90"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "region_grade_strength": "100"
+          }
+        }
+      ],
+      "defaults": {
+        "region_grade_strength": "70"
+      },
+      "advanced": true
+    },
+    {
+      "id": "surface_detail",
+      "label": "Surface detail",
+      "group": "Surfaces and weather",
+      "help": "Relief from the textures themselves: rock, ground, buildings and panels catch the sun on one side and shade on the other.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "surface_detail": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "surface_detail": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "surface_detail": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "surface_detail_strength",
+      "label": "Surface detail strength",
+      "group": "Surfaces and weather",
+      "help": "Adjust surface detail strength.",
+      "choices": [
+        {
+          "label": "0%",
+          "set": {
+            "surface_detail_strength": "0"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "surface_detail_strength": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "surface_detail_strength": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "surface_detail_strength": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "surface_detail_strength": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "surface_detail_strength": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "surface_detail_strength": "150"
+          }
+        },
+        {
+          "label": "175%",
+          "set": {
+            "surface_detail_strength": "175"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "surface_detail_strength": "200"
+          }
+        }
+      ],
+      "defaults": {
+        "surface_detail_strength": "50"
+      },
+      "advanced": true
+    },
+    {
+      "id": "material_maps",
+      "label": "Material maps (PBR)",
+      "group": "Surfaces and weather",
+      "help": "With a texture pack that has material maps (<name>_rs images, made with pbrtools): its textures get real bumps lit by the sun and sky, a sun highlight sized by their roughness, and metal that reflects. Textures without one keep Surface detail. Needs Texture pack on.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "material_maps": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "material_maps": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "material_maps": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "material_bumps",
+      "label": "Material bumps",
+      "group": "Surfaces and weather",
+      "help": "Adjust material bumps.",
+      "choices": [
+        {
+          "label": "0%",
+          "set": {
+            "material_bumps": "0"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "material_bumps": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "material_bumps": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "material_bumps": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "material_bumps": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "material_bumps": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "material_bumps": "150"
+          }
+        },
+        {
+          "label": "175%",
+          "set": {
+            "material_bumps": "175"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "material_bumps": "200"
+          }
+        }
+      ],
+      "defaults": {
+        "material_bumps": "100"
+      },
+      "advanced": true
+    },
+    {
+      "id": "material_shine",
+      "label": "Material shine",
+      "group": "Surfaces and weather",
+      "help": "Adjust material shine.",
+      "choices": [
+        {
+          "label": "0%",
+          "set": {
+            "material_shine": "0"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "material_shine": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "material_shine": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "material_shine": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "material_shine": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "material_shine": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "material_shine": "150"
+          }
+        },
+        {
+          "label": "175%",
+          "set": {
+            "material_shine": "175"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "material_shine": "200"
+          }
+        }
+      ],
+      "defaults": {
+        "material_shine": "100"
+      },
+      "advanced": true
+    },
+    {
+      "id": "smoke_lighting",
+      "label": "Smoke lighting",
+      "group": "Surfaces and weather",
+      "help": "Smoke and dust lit by the sun: bright edges on its side, darker cores, glowing when you look toward the sun.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "smoke_lighting": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "smoke_lighting": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "smoke_lighting": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "rain",
+      "label": "Rain",
+      "group": "Surfaces and weather",
+      "help": "Wet, shiny ground and falling rain, and water on the lens. Auto: in stormy, overcast skies.",
+      "choices": [
+        {
+          "label": "Auto (stormy skies)",
+          "set": {
+            "rain": "\"auto\""
+          }
+        },
+        {
+          "label": "Always",
+          "set": {
+            "rain": "\"on\""
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "rain": "\"off\""
+          }
+        }
+      ],
+      "defaults": {
+        "rain": "\"auto\""
+      },
+      "advanced": true
+    },
+    {
+      "id": "exhaust_haze",
+      "label": "Exhaust heat haze",
+      "group": "Surfaces and weather",
+      "help": "The air shimmers behind the planes' engines.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "exhaust_haze": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "exhaust_haze": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "exhaust_haze": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "contrails",
+      "label": "Contrails",
+      "group": "Surfaces and weather",
+      "help": "Vapour trails from the wingtips of planes flying through clouds (needs the modern sky's clouds).",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "contrails": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "contrails": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "contrails": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "vapour_trails",
+      "label": "Wingtip vapour",
+      "group": "Surfaces and weather",
+      "help": "With contrails: subtle wingtip condensation inside smoke and visible terrain mist as well as clouds. No vapour in clear air or merely because a plane is low over water.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "vapour_trails": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "vapour_trails": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "vapour_trails": "false"
+      },
+      "advanced": true
+    },
+    {
+      "id": "foliage_sway",
+      "label": "Foliage sway",
+      "group": "Surfaces and weather",
+      "help": "Animates identified cutout vegetation in the wind. 0% is off; 200% doubles the amplitude, subject to a near-camera safety limit.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "foliage_sway": "0"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "foliage_sway": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "foliage_sway": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "foliage_sway": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "foliage_sway": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "foliage_sway": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "foliage_sway": "150"
+          }
+        },
+        {
+          "label": "175%",
+          "set": {
+            "foliage_sway": "175"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "foliage_sway": "200"
+          }
+        }
+      ],
+      "defaults": {
+        "foliage_sway": "100"
+      },
+      "advanced": true
+    },
+    {
+      "id": "effect_wake",
+      "label": "Wake through effects",
+      "group": "Surfaces and weather",
+      "help": "Nearby moving aircraft and airships stir local clouds, mist, smoke and dust. The air gradually settles.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "effect_wake": "0"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "effect_wake": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "effect_wake": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "effect_wake": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "effect_wake": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "effect_wake": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "effect_wake": "150"
+          }
+        },
+        {
+          "label": "175%",
+          "set": {
+            "effect_wake": "175"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "effect_wake": "200"
+          }
+        }
+      ],
+      "defaults": {
+        "effect_wake": "100"
+      },
+      "advanced": true
+    },
+    {
+      "id": "hdr",
+      "label": "HDR",
+      "group": "HDR",
+      "help": "Auto: HDR10 when Windows Use HDR is on for this display. Off: SDR. See Output status for the actual mode.",
+      "choices": [
+        {
+          "label": "Auto",
+          "set": {
+            "hdr": "\"auto\""
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "hdr": "\"off\""
+          }
+        }
+      ],
+      "defaults": {
+        "hdr": "\"auto\""
+      }
+    },
+    {
+      "id": "hdr_paper_white",
+      "label": "Paper white",
+      "group": "HDR",
+      "help": "Base SDR white brightness, including the settings overlay. Effective paper white cannot exceed peak brightness. Only affects active HDR.",
+      "choices": [
+        {
+          "label": "80 nits",
+          "set": {
+            "hdr_paper_white": "80"
+          }
+        },
+        {
+          "label": "90 nits",
+          "set": {
+            "hdr_paper_white": "90"
+          }
+        },
+        {
+          "label": "100 nits",
+          "set": {
+            "hdr_paper_white": "100"
+          }
+        },
+        {
+          "label": "110 nits",
+          "set": {
+            "hdr_paper_white": "110"
+          }
+        },
+        {
+          "label": "120 nits",
+          "set": {
+            "hdr_paper_white": "120"
+          }
+        },
+        {
+          "label": "130 nits",
+          "set": {
+            "hdr_paper_white": "130"
+          }
+        },
+        {
+          "label": "140 nits",
+          "set": {
+            "hdr_paper_white": "140"
+          }
+        },
+        {
+          "label": "150 nits",
+          "set": {
+            "hdr_paper_white": "150"
+          }
+        },
+        {
+          "label": "160 nits",
+          "set": {
+            "hdr_paper_white": "160"
+          }
+        },
+        {
+          "label": "170 nits",
+          "set": {
+            "hdr_paper_white": "170"
+          }
+        },
+        {
+          "label": "180 nits",
+          "set": {
+            "hdr_paper_white": "180"
+          }
+        },
+        {
+          "label": "190 nits",
+          "set": {
+            "hdr_paper_white": "190"
+          }
+        },
+        {
+          "label": "200 nits",
+          "set": {
+            "hdr_paper_white": "200"
+          }
+        },
+        {
+          "label": "210 nits",
+          "set": {
+            "hdr_paper_white": "210"
+          }
+        },
+        {
+          "label": "220 nits",
+          "set": {
+            "hdr_paper_white": "220"
+          }
+        },
+        {
+          "label": "230 nits",
+          "set": {
+            "hdr_paper_white": "230"
+          }
+        },
+        {
+          "label": "240 nits",
+          "set": {
+            "hdr_paper_white": "240"
+          }
+        },
+        {
+          "label": "250 nits",
+          "set": {
+            "hdr_paper_white": "250"
+          }
+        },
+        {
+          "label": "260 nits",
+          "set": {
+            "hdr_paper_white": "260"
+          }
+        },
+        {
+          "label": "270 nits",
+          "set": {
+            "hdr_paper_white": "270"
+          }
+        },
+        {
+          "label": "280 nits",
+          "set": {
+            "hdr_paper_white": "280"
+          }
+        },
+        {
+          "label": "290 nits",
+          "set": {
+            "hdr_paper_white": "290"
+          }
+        },
+        {
+          "label": "300 nits",
+          "set": {
+            "hdr_paper_white": "300"
+          }
+        },
+        {
+          "label": "310 nits",
+          "set": {
+            "hdr_paper_white": "310"
+          }
+        },
+        {
+          "label": "320 nits",
+          "set": {
+            "hdr_paper_white": "320"
+          }
+        },
+        {
+          "label": "330 nits",
+          "set": {
+            "hdr_paper_white": "330"
+          }
+        },
+        {
+          "label": "340 nits",
+          "set": {
+            "hdr_paper_white": "340"
+          }
+        },
+        {
+          "label": "350 nits",
+          "set": {
+            "hdr_paper_white": "350"
+          }
+        },
+        {
+          "label": "360 nits",
+          "set": {
+            "hdr_paper_white": "360"
+          }
+        },
+        {
+          "label": "370 nits",
+          "set": {
+            "hdr_paper_white": "370"
+          }
+        },
+        {
+          "label": "380 nits",
+          "set": {
+            "hdr_paper_white": "380"
+          }
+        },
+        {
+          "label": "390 nits",
+          "set": {
+            "hdr_paper_white": "390"
+          }
+        },
+        {
+          "label": "400 nits",
+          "set": {
+            "hdr_paper_white": "400"
+          }
+        },
+        {
+          "label": "410 nits",
+          "set": {
+            "hdr_paper_white": "410"
+          }
+        },
+        {
+          "label": "420 nits",
+          "set": {
+            "hdr_paper_white": "420"
+          }
+        },
+        {
+          "label": "430 nits",
+          "set": {
+            "hdr_paper_white": "430"
+          }
+        },
+        {
+          "label": "440 nits",
+          "set": {
+            "hdr_paper_white": "440"
+          }
+        },
+        {
+          "label": "450 nits",
+          "set": {
+            "hdr_paper_white": "450"
+          }
+        },
+        {
+          "label": "460 nits",
+          "set": {
+            "hdr_paper_white": "460"
+          }
+        },
+        {
+          "label": "470 nits",
+          "set": {
+            "hdr_paper_white": "470"
+          }
+        },
+        {
+          "label": "480 nits",
+          "set": {
+            "hdr_paper_white": "480"
+          }
+        },
+        {
+          "label": "490 nits",
+          "set": {
+            "hdr_paper_white": "490"
+          }
+        },
+        {
+          "label": "500 nits",
+          "set": {
+            "hdr_paper_white": "500"
+          }
+        }
+      ],
+      "defaults": {
+        "hdr_paper_white": "300"
+      },
+      "advanced": true
+    },
+    {
+      "id": "hdr_peak",
+      "label": "Peak brightness",
+      "group": "HDR",
+      "help": "Highlight ceiling at 100% Highlights. Display uses the current monitor's reported peak (1000 nits if unavailable). Only affects active HDR.",
+      "choices": [
+        {
+          "label": "Display",
+          "set": {
+            "hdr_peak": "0"
+          }
+        },
+        {
+          "label": "200 nits",
+          "set": {
+            "hdr_peak": "200"
+          }
+        },
+        {
+          "label": "300 nits",
+          "set": {
+            "hdr_peak": "300"
+          }
+        },
+        {
+          "label": "400 nits",
+          "set": {
+            "hdr_peak": "400"
+          }
+        },
+        {
+          "label": "500 nits",
+          "set": {
+            "hdr_peak": "500"
+          }
+        },
+        {
+          "label": "600 nits",
+          "set": {
+            "hdr_peak": "600"
+          }
+        },
+        {
+          "label": "800 nits",
+          "set": {
+            "hdr_peak": "800"
+          }
+        },
+        {
+          "label": "1000 nits",
+          "set": {
+            "hdr_peak": "1000"
+          }
+        },
+        {
+          "label": "1200 nits",
+          "set": {
+            "hdr_peak": "1200"
+          }
+        },
+        {
+          "label": "1500 nits",
+          "set": {
+            "hdr_peak": "1500"
+          }
+        },
+        {
+          "label": "2000 nits",
+          "set": {
+            "hdr_peak": "2000"
+          }
+        },
+        {
+          "label": "3000 nits",
+          "set": {
+            "hdr_peak": "3000"
+          }
+        },
+        {
+          "label": "4000 nits",
+          "set": {
+            "hdr_peak": "4000"
+          }
+        },
+        {
+          "label": "10000 nits",
+          "set": {
+            "hdr_peak": "10000"
+          }
+        }
+      ],
+      "defaults": {
+        "hdr_peak": "0"
+      },
+      "advanced": true
+    },
+    {
+      "id": "hdr_highlights",
+      "label": "Highlights",
+      "group": "HDR",
+      "help": "0%: no highlight expansion; 100%: brightest game pixels reach the selected peak. Does not boost the settings overlay. Only affects active HDR.",
+      "choices": [
+        {
+          "label": "0%",
+          "set": {
+            "hdr_highlights": "0"
+          }
+        },
+        {
+          "label": "5%",
+          "set": {
+            "hdr_highlights": "5"
+          }
+        },
+        {
+          "label": "10%",
+          "set": {
+            "hdr_highlights": "10"
+          }
+        },
+        {
+          "label": "15%",
+          "set": {
+            "hdr_highlights": "15"
+          }
+        },
+        {
+          "label": "20%",
+          "set": {
+            "hdr_highlights": "20"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "hdr_highlights": "25"
+          }
+        },
+        {
+          "label": "30%",
+          "set": {
+            "hdr_highlights": "30"
+          }
+        },
+        {
+          "label": "35%",
+          "set": {
+            "hdr_highlights": "35"
+          }
+        },
+        {
+          "label": "40%",
+          "set": {
+            "hdr_highlights": "40"
+          }
+        },
+        {
+          "label": "45%",
+          "set": {
+            "hdr_highlights": "45"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "hdr_highlights": "50"
+          }
+        },
+        {
+          "label": "55%",
+          "set": {
+            "hdr_highlights": "55"
+          }
+        },
+        {
+          "label": "60%",
+          "set": {
+            "hdr_highlights": "60"
+          }
+        },
+        {
+          "label": "65%",
+          "set": {
+            "hdr_highlights": "65"
+          }
+        },
+        {
+          "label": "70%",
+          "set": {
+            "hdr_highlights": "70"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "hdr_highlights": "75"
+          }
+        },
+        {
+          "label": "80%",
+          "set": {
+            "hdr_highlights": "80"
+          }
+        },
+        {
+          "label": "85%",
+          "set": {
+            "hdr_highlights": "85"
+          }
+        },
+        {
+          "label": "90%",
+          "set": {
+            "hdr_highlights": "90"
+          }
+        },
+        {
+          "label": "95%",
+          "set": {
+            "hdr_highlights": "95"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "hdr_highlights": "100"
+          }
+        }
+      ],
+      "defaults": {
+        "hdr_highlights": "60"
+      },
+      "advanced": true
+    },
+    {
+      "id": "effects_profile",
+      "label": "Effects preset",
+      "group": "Effects quality",
+      "help": "Manual uses the selected values. Balanced and Performance cap expensive effects without changing meshes, textures or DLSS.",
+      "choices": [
+        {
+          "label": "Manual",
+          "set": {
+            "effects_profile": "0"
+          }
+        },
+        {
+          "label": "Balanced",
+          "set": {
+            "effects_profile": "1"
+          }
+        },
+        {
+          "label": "Performance",
+          "set": {
+            "effects_profile": "2"
+          }
+        }
+      ],
+      "defaults": {
+        "effects_profile": "0"
+      },
+      "advanced": true
+    },
+    {
+      "id": "mesh_gpu_cache",
+      "label": "GPU geometry cache",
+      "group": "Effects quality",
+      "help": "Keep immutable generated mesh buffers in GPU-local memory across frames, with a bounded cache. Does not change mesh detail.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "mesh_gpu_cache": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "mesh_gpu_cache": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "mesh_gpu_cache": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "rt_reuse_scene",
+      "label": "Reuse unchanged RT scene",
+      "group": "Effects quality",
+      "help": "Reuse unchanged opaque and cutout acceleration structures independently in the same frame slot; skip the full build when both are unchanged.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "rt_reuse_scene": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "rt_reuse_scene": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "rt_reuse_scene": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "rt_light_divisor",
+      "label": "AO / GI resolution",
+      "group": "Effects quality",
+      "help": "Trace and temporally filter at 1/N of each world dimension. 2 is the original half-resolution; 4 is quarter-resolution.",
+      "choices": [
+        {
+          "label": "1/2",
+          "set": {
+            "rt_light_divisor": "2"
+          }
+        },
+        {
+          "label": "1/3",
+          "set": {
+            "rt_light_divisor": "3"
+          }
+        },
+        {
+          "label": "1/4",
+          "set": {
+            "rt_light_divisor": "4"
+          }
+        }
+      ],
+      "defaults": {
+        "rt_light_divisor": "2"
+      },
+      "advanced": true
+    },
+    {
+      "id": "cloud_divisor",
+      "label": "Cloud resolution",
+      "group": "Effects quality",
+      "help": "Render the sky march at 1/N of each world dimension, with temporal history. 4 saves GPU work.",
+      "choices": [
+        {
+          "label": "1/2",
+          "set": {
+            "cloud_divisor": "2"
+          }
+        },
+        {
+          "label": "1/3",
+          "set": {
+            "cloud_divisor": "3"
+          }
+        },
+        {
+          "label": "1/4",
+          "set": {
+            "cloud_divisor": "4"
+          }
+        }
+      ],
+      "defaults": {
+        "cloud_divisor": "2"
+      },
+      "advanced": true
+    },
+    {
+      "id": "mist_samples",
+      "label": "Terrain mist samples",
+      "group": "Effects quality",
+      "help": "Maximum samples along the terrain mist ray. Does not change horizon fog.",
+      "choices": [
+        {
+          "label": "8",
+          "set": {
+            "mist_samples": "8"
+          }
+        },
+        {
+          "label": "12",
+          "set": {
+            "mist_samples": "12"
+          }
+        },
+        {
+          "label": "16",
+          "set": {
+            "mist_samples": "16"
+          }
+        },
+        {
+          "label": "24",
+          "set": {
+            "mist_samples": "24"
+          }
+        },
+        {
+          "label": "32",
+          "set": {
+            "mist_samples": "32"
+          }
+        }
+      ],
+      "defaults": {
+        "mist_samples": "32"
+      },
+      "advanced": true
+    },
+    {
+      "id": "ocean_hz",
+      "label": "Ocean simulation rate",
+      "group": "Effects quality",
+      "help": "Update FFT waves at this maximum rate; 0 updates each rendered frame. Low rates may show stepped animation.",
+      "choices": [
+        {
+          "label": "Every frame",
+          "set": {
+            "ocean_hz": "0"
+          }
+        },
+        {
+          "label": "30 Hz",
+          "set": {
+            "ocean_hz": "30"
+          }
+        },
+        {
+          "label": "45 Hz",
+          "set": {
+            "ocean_hz": "45"
+          }
+        },
+        {
+          "label": "60 Hz",
+          "set": {
+            "ocean_hz": "60"
+          }
+        },
+        {
+          "label": "90 Hz",
+          "set": {
+            "ocean_hz": "90"
+          }
+        },
+        {
+          "label": "120 Hz",
+          "set": {
+            "ocean_hz": "120"
+          }
+        }
+      ],
+      "defaults": {
+        "ocean_hz": "0"
+      },
+      "advanced": true
+    },
+    {
+      "id": "coast_hz",
+      "label": "Coastal simulation rate",
+      "group": "Effects quality",
+      "help": "Limit shallow-water solver updates independently. Coast changes force a refresh.",
+      "choices": [
+        {
+          "label": "Every frame",
+          "set": {
+            "coast_hz": "0"
+          }
+        },
+        {
+          "label": "20 Hz",
+          "set": {
+            "coast_hz": "20"
+          }
+        },
+        {
+          "label": "30 Hz",
+          "set": {
+            "coast_hz": "30"
+          }
+        },
+        {
+          "label": "45 Hz",
+          "set": {
+            "coast_hz": "45"
+          }
+        },
+        {
+          "label": "60 Hz",
+          "set": {
+            "coast_hz": "60"
+          }
+        }
+      ],
+      "defaults": {
+        "coast_hz": "0"
+      },
+      "advanced": true
+    },
+    {
+      "id": "post_divisor",
+      "label": "Bloom / light rays resolution",
+      "group": "Effects quality",
+      "help": "Scale the bloom, exposure and god-ray pyramid. 4 starts at quarter resolution.",
+      "choices": [
+        {
+          "label": "1/2",
+          "set": {
+            "post_divisor": "2"
+          }
+        },
+        {
+          "label": "1/3",
+          "set": {
+            "post_divisor": "3"
+          }
+        },
+        {
+          "label": "1/4",
+          "set": {
+            "post_divisor": "4"
+          }
+        }
+      ],
+      "defaults": {
+        "post_divisor": "2"
+      },
+      "advanced": true
+    },
+    {
+      "id": "effect_light_budget",
+      "label": "Dynamic light budget",
+      "group": "Effects quality",
+      "help": "Maximum selected explosion and glow lights in the full-screen light pass.",
+      "choices": [
+        {
+          "label": "8",
+          "set": {
+            "effect_light_budget": "8"
+          }
+        },
+        {
+          "label": "16",
+          "set": {
+            "effect_light_budget": "16"
+          }
+        },
+        {
+          "label": "24",
+          "set": {
+            "effect_light_budget": "24"
+          }
+        },
+        {
+          "label": "32",
+          "set": {
+            "effect_light_budget": "32"
+          }
+        },
+        {
+          "label": "48",
+          "set": {
+            "effect_light_budget": "48"
+          }
+        }
+      ],
+      "defaults": {
+        "effect_light_budget": "48"
+      },
+      "advanced": true
+    },
+    {
+      "id": "reflection_quality",
+      "label": "Reflection quality",
+      "group": "Effects quality",
+      "help": "High: original rays and secondary shadow rays. Balanced/Low shorten ray reach, reduce reflection filtering and skip secondary shadow rays on low.",
+      "choices": [
+        {
+          "label": "Low",
+          "set": {
+            "reflection_quality": "0"
+          }
+        },
+        {
+          "label": "Balanced",
+          "set": {
+            "reflection_quality": "1"
+          }
+        },
+        {
+          "label": "High",
+          "set": {
+            "reflection_quality": "2"
+          }
+        }
+      ],
+      "defaults": {
+        "reflection_quality": "2"
+      },
+      "advanced": true
+    },
+    {
+      "id": "adaptive_effects",
+      "label": "Adaptive effects budget",
+      "group": "Effects quality",
+      "help": "Optional: adjust selected effect workload after sustained measured GPU effect cost. Does not change meshes or DLSS. No guaranteed frame-rate target.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "adaptive_effects": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "adaptive_effects": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "adaptive_effects": "false"
+      },
+      "advanced": true
+    },
+    {
+      "id": "effects_gpu_budget",
+      "label": "GPU effects budget",
+      "group": "Effects quality",
+      "help": "Target combined measured RT, sky, water and dynamic-light GPU cost, not total frame time.",
+      "choices": [
+        {
+          "label": "4 ms",
+          "set": {
+            "effects_gpu_budget": "4"
+          }
+        },
+        {
+          "label": "6 ms",
+          "set": {
+            "effects_gpu_budget": "6"
+          }
+        },
+        {
+          "label": "8 ms",
+          "set": {
+            "effects_gpu_budget": "8"
+          }
+        },
+        {
+          "label": "10 ms",
+          "set": {
+            "effects_gpu_budget": "10"
+          }
+        },
+        {
+          "label": "12 ms",
+          "set": {
+            "effects_gpu_budget": "12"
+          }
+        },
+        {
+          "label": "16 ms",
+          "set": {
+            "effects_gpu_budget": "16"
+          }
+        },
+        {
+          "label": "20 ms",
+          "set": {
+            "effects_gpu_budget": "20"
+          }
+        },
+        {
+          "label": "24 ms",
+          "set": {
+            "effects_gpu_budget": "24"
+          }
+        }
+      ],
+      "defaults": {
+        "effects_gpu_budget": "10"
+      },
+      "advanced": true
+    },
+    {
+      "id": "async_shaders",
+      "label": "Asynchronous shader compilation",
+      "group": "Performance",
+      "help": "Compile supported effects and pipelines on workers.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "async_shaders": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "async_shaders": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "async_shaders": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "shader_compiler",
+      "label": "Shader compiler",
+      "group": "Performance",
+      "help": "Auto uses DXC where supported; FXC forces Shader Model 5.",
+      "choices": [
+        {
+          "label": "Auto",
+          "set": {
+            "shader_compiler": "\"auto\""
+          }
+        },
+        {
+          "label": "FXC",
+          "set": {
+            "shader_compiler": "\"fxc\""
+          }
+        }
+      ],
+      "defaults": {
+        "shader_compiler": "\"auto\""
+      },
+      "advanced": true
+    },
+    {
+      "id": "effects_distance",
+      "label": "Aircraft effects distance",
+      "group": "Performance",
+      "help": "Track nearby craft for modern contrails and air wakes. Lower reduces CPU work; distant trails may disappear.",
+      "choices": [
+        {
+          "label": "500",
+          "set": {
+            "effects_distance": "500"
+          }
+        },
+        {
+          "label": "1000",
+          "set": {
+            "effects_distance": "1000"
+          }
+        },
+        {
+          "label": "1500",
+          "set": {
+            "effects_distance": "1500"
+          }
+        },
+        {
+          "label": "2000",
+          "set": {
+            "effects_distance": "2000"
+          }
+        },
+        {
+          "label": "3000",
+          "set": {
+            "effects_distance": "3000"
+          }
+        }
+      ],
+      "defaults": {
+        "effects_distance": "1500"
+      },
+      "advanced": true
+    },
+    {
+      "id": "air_asset_wakes",
+      "label": "Moving scenery airflow",
+      "group": "Performance",
+      "help": "Allow nearby moving rigid assets outside the unit list to stir the air. Off keeps known aircraft and airship units only.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "air_asset_wakes": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "air_asset_wakes": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "air_asset_wakes": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "air_wake_budget",
+      "label": "Atmospheric wake budget",
+      "group": "Performance",
+      "help": "Maximum local wake capsules shared by clouds, fog banks and particles. Lower reduces shader work.",
+      "choices": [
+        {
+          "label": "4",
+          "set": {
+            "air_wake_budget": "4"
+          }
+        },
+        {
+          "label": "8",
+          "set": {
+            "air_wake_budget": "8"
+          }
+        },
+        {
+          "label": "12",
+          "set": {
+            "air_wake_budget": "12"
+          }
+        }
+      ],
+      "defaults": {
+        "air_wake_budget": "8"
+      },
+      "advanced": true
+    },
+    {
+      "id": "effects_segments",
+      "label": "Vapour and spray budget",
+      "group": "Performance",
+      "help": "Maximum visible contrail and water spray segments. Lower reduces full-screen shader work.",
+      "choices": [
+        {
+          "label": "8",
+          "set": {
+            "effects_segments": "8"
+          }
+        },
+        {
+          "label": "16",
+          "set": {
+            "effects_segments": "16"
+          }
+        },
+        {
+          "label": "24",
+          "set": {
+            "effects_segments": "24"
+          }
+        },
+        {
+          "label": "48",
+          "set": {
+            "effects_segments": "48"
+          }
+        },
+        {
+          "label": "96",
+          "set": {
+            "effects_segments": "96"
+          }
+        }
+      ],
+      "defaults": {
+        "effects_segments": "48"
+      },
+      "advanced": true
+    },
+    {
+      "id": "coast_collect_interval",
+      "label": "Shore collection interval",
+      "group": "Performance",
+      "help": "Collect coastal geometry every N rendered frames, not every draw every frame. Higher reduces CPU work but takes longer to discover newly visible coast.",
+      "choices": [
+        {
+          "label": "1 frames",
+          "set": {
+            "coast_collect_interval": "1"
+          }
+        },
+        {
+          "label": "2 frames",
+          "set": {
+            "coast_collect_interval": "2"
+          }
+        },
+        {
+          "label": "4 frames",
+          "set": {
+            "coast_collect_interval": "4"
+          }
+        },
+        {
+          "label": "8 frames",
+          "set": {
+            "coast_collect_interval": "8"
+          }
+        }
+      ],
+      "defaults": {
+        "coast_collect_interval": "2"
+      },
+      "advanced": true
+    },
+    {
+      "id": "coastal_simulation",
+      "label": "Coastal simulation",
+      "group": "Performance",
+      "help": "GPU shallow-water currents and persistent foam. Off retains FFT ocean and analytical shoreline breakers.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "coastal_simulation": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "coastal_simulation": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "coastal_simulation": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "aircraft_wake_budget",
+      "label": "Aircraft wake budget",
+      "group": "Performance",
+      "help": "Maximum flyby surface segments. Uses the existing water wake budget; lower reduces shader work.",
+      "choices": [
+        {
+          "label": "4",
+          "set": {
+            "aircraft_wake_budget": "4"
+          }
+        },
+        {
+          "label": "8",
+          "set": {
+            "aircraft_wake_budget": "8"
+          }
+        },
+        {
+          "label": "12",
+          "set": {
+            "aircraft_wake_budget": "12"
+          }
+        },
+        {
+          "label": "16",
+          "set": {
+            "aircraft_wake_budget": "16"
+          }
+        }
+      ],
+      "defaults": {
+        "aircraft_wake_budget": "12"
+      },
+      "advanced": true
+    },
+    {
+      "id": "coastal_spray",
+      "label": "Coastal spray",
+      "group": "Performance",
+      "help": "Draw simulated coastal spray particles. Independent of aircraft spray and boat wakes.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "coastal_spray": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "coastal_spray": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "coastal_spray": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "rt_shadow_samples",
+      "label": "Soft shadow rays",
+      "group": "Performance",
+      "help": "Rays per pixel for soft sun shadows. Fewer rays reduce GPU cost but may increase noise.",
+      "choices": [
+        {
+          "label": "1",
+          "set": {
+            "rt_shadow_samples": "1"
+          }
+        },
+        {
+          "label": "2",
+          "set": {
+            "rt_shadow_samples": "2"
+          }
+        },
+        {
+          "label": "4",
+          "set": {
+            "rt_shadow_samples": "4"
+          }
+        }
+      ],
+      "defaults": {
+        "rt_shadow_samples": "4"
+      },
+      "advanced": true
+    },
+    {
+      "id": "rt_cutout_geometry",
+      "label": "Ray traced cutout geometry",
+      "group": "Performance",
+      "help": "Include alpha-tested foliage and fences in the shared ray-tracing scene. Off reduces scene cost, but these objects lose ray-traced shadows/reflections/GI.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "rt_cutout_geometry": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "rt_cutout_geometry": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "rt_cutout_geometry": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "camera_sway",
+      "label": "Camera sway",
+      "group": "Camera",
+      "help": "The camera's turbulence sway. Lower it, or turn it off, if the motion makes you feel sick.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "camera_sway": "0"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "camera_sway": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "camera_sway": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "camera_sway": "75"
+          }
+        },
+        {
+          "label": "100% (original)",
+          "set": {
+            "camera_sway": "100"
+          }
+        }
+      ],
+      "defaults": {
+        "camera_sway": "100"
+      }
+    },
+    {
+      "id": "alive_camera",
+      "label": "Alive camera",
+      "group": "Camera",
+      "help": "Camera reacts to flight, weapons, hits and boost.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "alive_camera": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "alive_camera": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "alive_camera": "true"
+      }
+    },
+    {
+      "id": "alive_camera_motion",
+      "label": "Alive camera motion",
+      "group": "Camera",
+      "help": "Intensity of camera response.",
+      "choices": [
+        {
+          "label": "0%",
+          "set": {
+            "alive_camera_motion": "0"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "alive_camera_motion": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "alive_camera_motion": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "alive_camera_motion": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "alive_camera_motion": "100"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "alive_camera_motion": "150"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "alive_camera_motion": "200"
+          }
+        }
+      ],
+      "defaults": {
+        "alive_camera_motion": "100"
+      }
+    },
+    {
+      "id": "alive_camera_shake",
+      "label": "Alive camera shake",
+      "group": "Camera",
+      "help": "Intensity of camera response.",
+      "choices": [
+        {
+          "label": "0%",
+          "set": {
+            "alive_camera_shake": "0"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "alive_camera_shake": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "alive_camera_shake": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "alive_camera_shake": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "alive_camera_shake": "100"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "alive_camera_shake": "150"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "alive_camera_shake": "200"
+          }
+        }
+      ],
+      "defaults": {
+        "alive_camera_shake": "100"
+      }
+    },
+    {
+      "id": "input_device",
+      "label": "Input device",
+      "group": "Controls",
       "help": "Auto: keyboard, mouse and controller all work, and the controller only vibrates when you used it last.",
       "choices": [
-        { "label": "Auto", "set": { "input_device": "0" } },
-        { "label": "Controller", "set": { "input_device": "1" } },
-        { "label": "Keyboard and mouse", "set": { "input_device": "2" } }
+        {
+          "label": "Auto",
+          "set": {
+            "input_device": "0"
+          }
+        },
+        {
+          "label": "Controller",
+          "set": {
+            "input_device": "1"
+          }
+        },
+        {
+          "label": "Keyboard and mouse",
+          "set": {
+            "input_device": "2"
+          }
+        }
       ],
-      "defaults": { "input_device": "0" }
+      "defaults": {
+        "input_device": "0"
+      }
     },
     {
-      "id": "keyboard_player", "label": "Keyboard player", "group": "Controls",
+      "id": "keyboard_player",
+      "label": "Keyboard player",
+      "group": "Controls",
       "help": "The player the keyboard and mouse fly as. Player 2 plays split-screen against controller 1.",
       "choices": [
-        { "label": "Player 1", "set": { "keyboard_player": "1" } },
-        { "label": "Player 2", "set": { "keyboard_player": "2" } },
-        { "label": "Player 3", "set": { "keyboard_player": "3" } },
-        { "label": "Player 4", "set": { "keyboard_player": "4" } }
+        {
+          "label": "Player 1",
+          "set": {
+            "keyboard_player": "1"
+          }
+        },
+        {
+          "label": "Player 2",
+          "set": {
+            "keyboard_player": "2"
+          }
+        },
+        {
+          "label": "Player 3",
+          "set": {
+            "keyboard_player": "3"
+          }
+        },
+        {
+          "label": "Player 4",
+          "set": {
+            "keyboard_player": "4"
+          }
+        }
       ],
-      "defaults": { "keyboard_player": "1" }
+      "defaults": {
+        "keyboard_player": "1"
+      }
     },
     {
-      "id": "mouse_mode", "label": "Mouse moves", "group": "Controls",
+      "id": "mouse_mode",
+      "label": "Mouse moves",
+      "group": "Controls",
       "help": "Off: the keys steer and the mouse fires. Holding Ctrl puts the mouse on the right stick any time.",
       "choices": [
-        { "label": "Off", "set": { "mouse_mode": "0" } },
-        { "label": "Left stick (steer)", "set": { "mouse_mode": "1" } },
-        { "label": "Right stick (roll, maneuvers)", "set": { "mouse_mode": "2" } }
+        {
+          "label": "Off",
+          "set": {
+            "mouse_mode": "0"
+          }
+        },
+        {
+          "label": "Left stick (steer)",
+          "set": {
+            "mouse_mode": "1"
+          }
+        },
+        {
+          "label": "Right stick (roll, maneuvers)",
+          "set": {
+            "mouse_mode": "2"
+          }
+        }
       ],
-      "defaults": { "mouse_mode": "0" }
+      "defaults": {
+        "mouse_mode": "0"
+      }
     },
     {
-      "id": "mouse_sensitivity", "label": "Mouse sensitivity", "group": "Controls",
+      "id": "mouse_sensitivity",
+      "label": "Mouse sensitivity",
+      "group": "Controls",
       "help": "How far the mouse pushes the stick.",
       "choices": [
-        { "label": "50%", "set": { "mouse_sensitivity": "50" } },
-        { "label": "75%", "set": { "mouse_sensitivity": "75" } },
-        { "label": "100%", "set": { "mouse_sensitivity": "100" } },
-        { "label": "150%", "set": { "mouse_sensitivity": "150" } },
-        { "label": "200%", "set": { "mouse_sensitivity": "200" } },
-        { "label": "300%", "set": { "mouse_sensitivity": "300" } }
+        {
+          "label": "50%",
+          "set": {
+            "mouse_sensitivity": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "mouse_sensitivity": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "mouse_sensitivity": "100"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "mouse_sensitivity": "150"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "mouse_sensitivity": "200"
+          }
+        },
+        {
+          "label": "300%",
+          "set": {
+            "mouse_sensitivity": "300"
+          }
+        }
       ],
-      "defaults": { "mouse_sensitivity": "100" }
+      "defaults": {
+        "mouse_sensitivity": "100"
+      }
     },
     {
-      "id": "impulse_triggers", "label": "Impulse triggers", "group": "Controls",
+      "id": "impulse_triggers",
+      "label": "Impulse triggers",
+      "group": "Controls",
       "help": "The trigger motors rumble with the game, on controllers that have them.",
       "choices": [
-        { "label": "On", "set": { "impulse_triggers": "true" } },
-        { "label": "Off", "set": { "impulse_triggers": "false" } }
+        {
+          "label": "On",
+          "set": {
+            "impulse_triggers": "true"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "impulse_triggers": "false"
+          }
+        }
       ],
-      "defaults": { "impulse_triggers": "true" }
+      "defaults": {
+        "impulse_triggers": "true"
+      }
     },
     {
-      "id": "crash_rumble", "label": "Crash rumble", "group": "Controls",
+      "id": "crash_rumble",
+      "label": "Crash rumble",
+      "group": "Controls",
       "help": "Collisions rumble harder and fade out.",
       "choices": [
-        { "label": "On", "set": { "crash_rumble": "true" } },
-        { "label": "Off", "set": { "crash_rumble": "false" } }
+        {
+          "label": "On",
+          "set": {
+            "crash_rumble": "true"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "crash_rumble": "false"
+          }
+        }
       ],
-      "defaults": { "crash_rumble": "false" }
+      "defaults": {
+        "crash_rumble": "false"
+      }
     },
     {
-      "id": "audio_output", "label": "Audio output", "group": "Sound and language",
+      "id": "mouse_pitch",
+      "label": "Mouse pitch",
+      "group": "Controls",
+      "help": "Allow vertical mouse movement to pitch the plane when using mouse steering.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "mouse_pitch": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "mouse_pitch": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "mouse_pitch": "false"
+      }
+    },
+    {
+      "id": "pause_in_menu",
+      "label": "Pause in menu",
+      "group": "Controls",
+      "help": "Pause the game while the in-game menu is open.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "pause_in_menu": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "pause_in_menu": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "pause_in_menu": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "free_cam_speed",
+      "label": "Free camera speed",
+      "group": "Free camera",
+      "help": "Movement speed in game units per second.",
+      "choices": [
+        {
+          "label": "5",
+          "set": {
+            "free_cam_speed": "5"
+          }
+        },
+        {
+          "label": "10",
+          "set": {
+            "free_cam_speed": "10"
+          }
+        },
+        {
+          "label": "20",
+          "set": {
+            "free_cam_speed": "20"
+          }
+        },
+        {
+          "label": "40",
+          "set": {
+            "free_cam_speed": "40"
+          }
+        },
+        {
+          "label": "80",
+          "set": {
+            "free_cam_speed": "80"
+          }
+        },
+        {
+          "label": "150",
+          "set": {
+            "free_cam_speed": "150"
+          }
+        },
+        {
+          "label": "300",
+          "set": {
+            "free_cam_speed": "300"
+          }
+        },
+        {
+          "label": "500",
+          "set": {
+            "free_cam_speed": "500"
+          }
+        }
+      ],
+      "defaults": {
+        "free_cam_speed": "40"
+      },
+      "advanced": true
+    },
+    {
+      "id": "free_cam_look",
+      "label": "Free camera look sensitivity",
+      "group": "Free camera",
+      "help": "Look sensitivity.",
+      "choices": [
+        {
+          "label": "25%",
+          "set": {
+            "free_cam_look": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "free_cam_look": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "free_cam_look": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "free_cam_look": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "free_cam_look": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "free_cam_look": "150"
+          }
+        },
+        {
+          "label": "175%",
+          "set": {
+            "free_cam_look": "175"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "free_cam_look": "200"
+          }
+        },
+        {
+          "label": "225%",
+          "set": {
+            "free_cam_look": "225"
+          }
+        },
+        {
+          "label": "250%",
+          "set": {
+            "free_cam_look": "250"
+          }
+        },
+        {
+          "label": "275%",
+          "set": {
+            "free_cam_look": "275"
+          }
+        },
+        {
+          "label": "300%",
+          "set": {
+            "free_cam_look": "300"
+          }
+        }
+      ],
+      "defaults": {
+        "free_cam_look": "100"
+      },
+      "advanced": true
+    },
+    {
+      "id": "free_cam_invert",
+      "label": "Invert free camera look",
+      "group": "Free camera",
+      "help": "Reverse vertical camera look.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "free_cam_invert": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "free_cam_invert": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "free_cam_invert": "false"
+      },
+      "advanced": true
+    },
+    {
+      "id": "free_cam_pad",
+      "label": "Free camera controller layout",
+      "group": "Free camera",
+      "help": "Choose which stick moves the camera.",
+      "choices": [
+        {
+          "label": "Left stick moves",
+          "set": {
+            "free_cam_pad": "0"
+          }
+        },
+        {
+          "label": "Left stick looks",
+          "set": {
+            "free_cam_pad": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "free_cam_pad": "0"
+      },
+      "advanced": true
+    },
+    {
+      "id": "free_cam_mouse_always",
+      "label": "Always look with mouse",
+      "group": "Free camera",
+      "help": "Mouse always looks when the free camera menu is minimized.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "free_cam_mouse_always": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "free_cam_mouse_always": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "free_cam_mouse_always": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "audio_output",
+      "label": "Audio output",
+      "group": "Sound and language",
       "help": "Automatic follows your Windows speaker setup.",
       "choices": [
-        { "label": "Automatic", "set": { "audio_output": "0" } },
-        { "label": "Stereo", "set": { "audio_output": "1" } },
-        { "label": "5.1 surround", "set": { "audio_output": "2" } },
-        { "label": "Mono", "set": { "audio_output": "3" } }
+        {
+          "label": "Automatic",
+          "set": {
+            "audio_output": "0"
+          }
+        },
+        {
+          "label": "Stereo",
+          "set": {
+            "audio_output": "1"
+          }
+        },
+        {
+          "label": "5.1 surround",
+          "set": {
+            "audio_output": "2"
+          }
+        },
+        {
+          "label": "Mono",
+          "set": {
+            "audio_output": "3"
+          }
+        }
       ],
-      "defaults": { "audio_output": "0" }
+      "defaults": {
+        "audio_output": "0"
+      }
     },
     {
-      "id": "language", "label": "Language", "group": "Sound and language",
+      "id": "language",
+      "label": "Language",
+      "group": "Sound and language",
       "help": "The USA disc has English, German and French text and voices, and Korean and Chinese text.",
       "choices": [
-        { "label": "English", "set": { "language": "1" } },
-        { "label": "German", "set": { "language": "3" } },
-        { "label": "French", "set": { "language": "4" } },
-        { "label": "Korean (text)", "set": { "language": "7" } },
-        { "label": "Chinese, traditional (text)", "set": { "language": "8" } }
+        {
+          "label": "English",
+          "set": {
+            "language": "1"
+          }
+        },
+        {
+          "label": "German",
+          "set": {
+            "language": "3"
+          }
+        },
+        {
+          "label": "French",
+          "set": {
+            "language": "4"
+          }
+        },
+        {
+          "label": "Korean (text)",
+          "set": {
+            "language": "7"
+          }
+        },
+        {
+          "label": "Chinese, traditional (text)",
+          "set": {
+            "language": "8"
+          }
+        }
       ],
-      "defaults": { "language": "1" }
+      "defaults": {
+        "language": "1"
+      }
     },
     {
-      "id": "cheat_health", "label": "Invincible", "group": "Cheats",
+      "id": "subtitles",
+      "label": "Subtitles",
+      "group": "Subtitles",
+      "help": "The game's dialogue as text, in the game's own fonts.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "subtitles": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "subtitles": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "subtitles": "true"
+      }
+    },
+    {
+      "id": "subtitles_language",
+      "label": "Subtitle language",
+      "group": "Subtitles",
+      "help": "Auto: the language of the voices.",
+      "choices": [
+        {
+          "label": "Auto",
+          "set": {
+            "subtitles_language": "\"auto\""
+          }
+        },
+        {
+          "label": "English",
+          "set": {
+            "subtitles_language": "\"en\""
+          }
+        },
+        {
+          "label": "German",
+          "set": {
+            "subtitles_language": "\"de\""
+          }
+        },
+        {
+          "label": "French",
+          "set": {
+            "subtitles_language": "\"fr\""
+          }
+        }
+      ],
+      "defaults": {
+        "subtitles_language": "\"auto\""
+      }
+    },
+    {
+      "id": "subtitles_positional",
+      "label": "At the speaker",
+      "group": "Subtitles",
+      "help": "A line under the plane it comes from, or on the screen's edge toward it when off screen. Off: at the bottom.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "subtitles_positional": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "subtitles_positional": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "subtitles_positional": "true"
+      }
+    },
+    {
+      "id": "subtitle_speaker_names",
+      "label": "Speaker names",
+      "group": "Subtitles",
+      "help": "The speaker's name over the line.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "subtitle_speaker_names": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "subtitle_speaker_names": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "subtitle_speaker_names": "true"
+      }
+    },
+    {
+      "id": "subtitle_size",
+      "label": "Subtitle size",
+      "group": "Subtitles",
+      "help": "The text's size. 100%: a line is 2.6% of the screen's height at any resolution, never smaller than your Windows display scale allows.",
+      "choices": [
+        {
+          "label": "50%",
+          "set": {
+            "subtitle_size": "50"
+          }
+        },
+        {
+          "label": "60%",
+          "set": {
+            "subtitle_size": "60"
+          }
+        },
+        {
+          "label": "70%",
+          "set": {
+            "subtitle_size": "70"
+          }
+        },
+        {
+          "label": "80%",
+          "set": {
+            "subtitle_size": "80"
+          }
+        },
+        {
+          "label": "90%",
+          "set": {
+            "subtitle_size": "90"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "subtitle_size": "100"
+          }
+        },
+        {
+          "label": "110%",
+          "set": {
+            "subtitle_size": "110"
+          }
+        },
+        {
+          "label": "120%",
+          "set": {
+            "subtitle_size": "120"
+          }
+        },
+        {
+          "label": "130%",
+          "set": {
+            "subtitle_size": "130"
+          }
+        },
+        {
+          "label": "140%",
+          "set": {
+            "subtitle_size": "140"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "subtitle_size": "150"
+          }
+        },
+        {
+          "label": "160%",
+          "set": {
+            "subtitle_size": "160"
+          }
+        },
+        {
+          "label": "170%",
+          "set": {
+            "subtitle_size": "170"
+          }
+        },
+        {
+          "label": "180%",
+          "set": {
+            "subtitle_size": "180"
+          }
+        },
+        {
+          "label": "190%",
+          "set": {
+            "subtitle_size": "190"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "subtitle_size": "200"
+          }
+        },
+        {
+          "label": "210%",
+          "set": {
+            "subtitle_size": "210"
+          }
+        },
+        {
+          "label": "220%",
+          "set": {
+            "subtitle_size": "220"
+          }
+        },
+        {
+          "label": "230%",
+          "set": {
+            "subtitle_size": "230"
+          }
+        },
+        {
+          "label": "240%",
+          "set": {
+            "subtitle_size": "240"
+          }
+        },
+        {
+          "label": "250%",
+          "set": {
+            "subtitle_size": "250"
+          }
+        },
+        {
+          "label": "260%",
+          "set": {
+            "subtitle_size": "260"
+          }
+        },
+        {
+          "label": "270%",
+          "set": {
+            "subtitle_size": "270"
+          }
+        },
+        {
+          "label": "280%",
+          "set": {
+            "subtitle_size": "280"
+          }
+        },
+        {
+          "label": "290%",
+          "set": {
+            "subtitle_size": "290"
+          }
+        },
+        {
+          "label": "300%",
+          "set": {
+            "subtitle_size": "300"
+          }
+        }
+      ],
+      "defaults": {
+        "subtitle_size": "100"
+      }
+    },
+    {
+      "id": "subtitle_background",
+      "label": "Subtitle background",
+      "group": "Subtitles",
+      "help": "The box behind a line.",
+      "choices": [
+        {
+          "label": "None",
+          "set": {
+            "subtitle_background": "0"
+          }
+        },
+        {
+          "label": "5%",
+          "set": {
+            "subtitle_background": "5"
+          }
+        },
+        {
+          "label": "10%",
+          "set": {
+            "subtitle_background": "10"
+          }
+        },
+        {
+          "label": "15%",
+          "set": {
+            "subtitle_background": "15"
+          }
+        },
+        {
+          "label": "20%",
+          "set": {
+            "subtitle_background": "20"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "subtitle_background": "25"
+          }
+        },
+        {
+          "label": "30%",
+          "set": {
+            "subtitle_background": "30"
+          }
+        },
+        {
+          "label": "35%",
+          "set": {
+            "subtitle_background": "35"
+          }
+        },
+        {
+          "label": "40%",
+          "set": {
+            "subtitle_background": "40"
+          }
+        },
+        {
+          "label": "45%",
+          "set": {
+            "subtitle_background": "45"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "subtitle_background": "50"
+          }
+        },
+        {
+          "label": "55%",
+          "set": {
+            "subtitle_background": "55"
+          }
+        },
+        {
+          "label": "60%",
+          "set": {
+            "subtitle_background": "60"
+          }
+        },
+        {
+          "label": "65%",
+          "set": {
+            "subtitle_background": "65"
+          }
+        },
+        {
+          "label": "70%",
+          "set": {
+            "subtitle_background": "70"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "subtitle_background": "75"
+          }
+        },
+        {
+          "label": "80%",
+          "set": {
+            "subtitle_background": "80"
+          }
+        },
+        {
+          "label": "85%",
+          "set": {
+            "subtitle_background": "85"
+          }
+        },
+        {
+          "label": "90%",
+          "set": {
+            "subtitle_background": "90"
+          }
+        },
+        {
+          "label": "95%",
+          "set": {
+            "subtitle_background": "95"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "subtitle_background": "100"
+          }
+        }
+      ],
+      "defaults": {
+        "subtitle_background": "10"
+      }
+    },
+    {
+      "id": "closed_captions",
+      "label": "Sound captions",
+      "group": "Subtitles",
+      "help": "Captions for sounds: [explosion], [engine roars] and the like.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "closed_captions": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "closed_captions": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "closed_captions": "true"
+      }
+    },
+    {
+      "id": "music_captions",
+      "label": "Music captions",
+      "group": "Subtitles",
+      "help": "A caption as a music track starts: [Intense battle music].",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "music_captions": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "music_captions": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "music_captions": "true"
+      }
+    },
+    {
+      "id": "mesh_pack",
+      "label": "Mesh pack",
+      "group": "Asset tools",
+      "help": "Load matching OBJ and RSM files from meshes\\replacement beside RedSkies.exe.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "custom_meshes": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "custom_meshes": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "custom_meshes": "true"
+      }
+    },
+    {
+      "id": "dump_meshes",
+      "label": "Dump meshes",
+      "group": "Asset tools",
+      "help": "Automatically save original 3D meshes as OBJ files in meshes\\dumps during play. Works with Mesh pack off.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "dump_meshes": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "dump_meshes": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "dump_meshes": "false"
+      }
+    },
+    {
+      "id": "texture_pack",
+      "label": "Texture pack",
+      "group": "Asset tools",
+      "help": "Images in textures\\replacement beside the game replace the game's own, at any resolution. Save also writes each of the game's textures to textures\\dumps, named the way a replacement must be, to edit or upscale.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "custom_textures": "false",
+            "dump_textures": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "custom_textures": "true",
+            "dump_textures": "false"
+          }
+        },
+        {
+          "label": "On, save the game's textures",
+          "set": {
+            "custom_textures": "true",
+            "dump_textures": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "custom_textures": "true",
+        "dump_textures": "false"
+      }
+    },
+    {
+      "id": "dump_video_format",
+      "label": "Dump videos as",
+      "group": "Asset tools",
+      "help": "Raw copies the original Bink files. Lossless MP4 uses H.264 and ALAC, downloads FFmpeg once and requires substantial disk space.",
+      "choices": [
+        {
+          "label": "Raw Bink (.bik)",
+          "set": {
+            "dump_video_format": "0"
+          }
+        },
+        {
+          "label": "Lossless MP4",
+          "set": {
+            "dump_video_format": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "dump_video_format": "1"
+      },
+      "advanced": true
+    },
+    {
+      "id": "replace_movies",
+      "label": "Replacement movies",
+      "group": "Asset tools",
+      "help": "Play matching MP4 files in movies/replacement.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "replace_movies": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "replace_movies": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "replace_movies": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "texture_dump_sorted",
+      "label": "Sort dumped textures",
+      "group": "Asset tools",
+      "help": "Sort dumped textures by use.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "texture_dump_sorted": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "texture_dump_sorted": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "texture_dump_sorted": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "texture_dump_format",
+      "label": "Texture dump format",
+      "group": "Asset tools",
+      "help": "Format for texture dumps.",
+      "choices": [
+        {
+          "label": "PNG",
+          "set": {
+            "texture_dump_format": "0"
+          }
+        },
+        {
+          "label": "DDS",
+          "set": {
+            "texture_dump_format": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "texture_dump_format": "0"
+      },
+      "advanced": true
+    },
+    {
+      "id": "cheat_health",
+      "label": "Invincible",
+      "group": "Cheats",
       "help": "The game's own god cheat, at every spawn.",
       "choices": [
-        { "label": "Off", "set": { "cheat_health": "false" } },
-        { "label": "On", "set": { "cheat_health": "true" } }
+        {
+          "label": "Off",
+          "set": {
+            "cheat_health": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "cheat_health": "true"
+          }
+        }
       ],
-      "defaults": { "cheat_health": "false" }
+      "defaults": {
+        "cheat_health": "false"
+      }
     },
     {
-      "id": "cheat_ammo", "label": "Unlimited secondary ammo", "group": "Cheats",
+      "id": "cheat_ammo",
+      "label": "Unlimited secondary ammo",
+      "group": "Cheats",
       "help": "Secondary weapons stay full.",
       "choices": [
-        { "label": "Off", "set": { "cheat_ammo": "false" } },
-        { "label": "On", "set": { "cheat_ammo": "true" } }
+        {
+          "label": "Off",
+          "set": {
+            "cheat_ammo": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "cheat_ammo": "true"
+          }
+        }
       ],
-      "defaults": { "cheat_ammo": "false" }
+      "defaults": {
+        "cheat_ammo": "false"
+      }
     },
     {
-      "id": "cheat_boost", "label": "Unlimited boost", "group": "Cheats",
+      "id": "cheat_boost",
+      "label": "Unlimited boost",
+      "group": "Cheats",
       "help": "The afterburner never runs out.",
       "choices": [
-        { "label": "Off", "set": { "cheat_boost": "false" } },
-        { "label": "On", "set": { "cheat_boost": "true" } }
+        {
+          "label": "Off",
+          "set": {
+            "cheat_boost": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "cheat_boost": "true"
+          }
+        }
       ],
-      "defaults": { "cheat_boost": "false" }
+      "defaults": {
+        "cheat_boost": "false"
+      }
     },
     {
-      "id": "cheat_planes", "label": "All planes", "group": "Cheats",
+      "id": "cheat_planes",
+      "label": "All planes",
+      "group": "Cheats",
       "help": "Every plane unlocked and upgradable while it's on. Unlocks aren't saved; upgrades you buy are.",
       "choices": [
-        { "label": "Off", "set": { "cheat_planes": "false" } },
-        { "label": "On", "set": { "cheat_planes": "true" } }
+        {
+          "label": "Off",
+          "set": {
+            "cheat_planes": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "cheat_planes": "true"
+          }
+        }
       ],
-      "defaults": { "cheat_planes": "false" }
+      "defaults": {
+        "cheat_planes": "false"
+      }
     },
     {
-      "id": "cheat_money", "label": "Unlimited money", "group": "Cheats",
+      "id": "cheat_money",
+      "label": "Unlimited money",
+      "group": "Cheats",
       "help": "999,999 money and buying costs nothing. Your save keeps its real money; money earned while it's on isn't kept.",
       "choices": [
-        { "label": "Off", "set": { "cheat_money": "false" } },
-        { "label": "On", "set": { "cheat_money": "true" } }
+        {
+          "label": "Off",
+          "set": {
+            "cheat_money": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "cheat_money": "true"
+          }
+        }
       ],
-      "defaults": { "cheat_money": "false" }
+      "defaults": {
+        "cheat_money": "false"
+      }
     },
     {
-      "id": "cheat_tokens", "label": "Unlimited upgrade tokens", "group": "Cheats",
+      "id": "cheat_tokens",
+      "label": "Unlimited upgrade tokens",
+      "group": "Cheats",
       "help": "999 upgrade tokens and upgrades cost none. Your save keeps its real tokens; tokens earned while it's on aren't kept.",
       "choices": [
-        { "label": "Off", "set": { "cheat_tokens": "false" } },
-        { "label": "On", "set": { "cheat_tokens": "true" } }
+        {
+          "label": "Off",
+          "set": {
+            "cheat_tokens": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "cheat_tokens": "true"
+          }
+        }
       ],
-      "defaults": { "cheat_tokens": "false" }
+      "defaults": {
+        "cheat_tokens": "false"
+      }
     },
     {
-      "id": "cheat_keys", "label": "Cheat keys in game", "group": "Cheats",
+      "id": "cheat_keys",
+      "label": "Cheat keys in game",
+      "group": "Cheats",
       "help": "F5 health, F6 ammo, F7 boost, F8 planes, F9 money, F10 tokens turn each cheat on or off while you play.",
       "choices": [
-        { "label": "On", "set": { "cheat_keys": "true" } },
-        { "label": "Off", "set": { "cheat_keys": "false" } }
+        {
+          "label": "On",
+          "set": {
+            "cheat_keys": "true"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "cheat_keys": "false"
+          }
+        }
       ],
-      "defaults": { "cheat_keys": "false" }
+      "defaults": {
+        "cheat_keys": "false"
+      }
     }
   ]
 }

@@ -1,3 +1,5 @@
+> **1.23.0 integration:** For current terrain depth and temporal changes, see [Terrain stability](TERRAIN_STABILITY.md). For local replacement asset setup, see [Asset installation](ASSETS.md). Older implementation notes below may describe superseded paths.
+
 # Modern renderer roadmap
 
 This fork moves the renderer (`sdk/runtime/gpu/d3d12.cpp`, Direct3D 8 drawn with Direct3D 12) toward current PC
@@ -187,20 +189,20 @@ Each level's own painted sky (the game's panorama, the sky draw's texture) is dr
   - Log: `sky dome: the game's sky lies as u = ...`. When the vertices do not read or fit, u is the azimuth / 2 pi and v the angle / 90 degrees, top row overhead.
 - **It does not turn.** The dome is laid on once and stays fixed to the world. The slow drift the earlier painted decks had (0.0015 rad/s) was our own, not the game's, and is gone. Whether the game's own sky turns is checked each level from its World matrix's yaw, and logged once: "sky dome: the game turns its own sky ..." or "... did not turn in 60 s".
 - **Drawing it** (`SkyAndClouds`): the display colour is taken back to the radiance the composite's exposure shows as that colour (`-log(1 - lin) / exposure`, as `LevelSky` does). The atmosphere is blended toward it by `sky_dome_strength` before the horizon fog. Below the horizon its bottom row is used. The volumetric clouds, altocumulus and cirrus are drawn over it.
-- **The clouds' colour** (`PaintedCloudTint`):
-  - Each row of the panorama's upper 85% has a clear-sky level, its 30th percentile of luminance.
-  - The pixels more than 0.08 brighter than that level count as painted cloud, weighted by how much brighter.
-  - Their mean linear colour, scaled to luminance 1 and clamped to 0.55-1.6, tints the sun and sky light on the modern clouds.
-  - That tint now applies only to the cirrus and altocumulus, as far as `0.8 x sky_dome_strength` (`CloudConstants::paint`, `cloud9`).
-- **The sun behind the painting:** the dome's alpha says how much of the sun the painting lets through (`PaintedSunThrough`).
-  - Painted cloud is where the painting's brightness strays from its local mean, spread a little, holding back at most 85%.
-  - `pscomposite` dims the sun disc by it, never below a quarter, as far as `sky_dome_strength` says.
-  - The sun shows fully through the painting's clear sky.
-- **The volumetric clouds' grading** (`GradeClouds`, in the half-resolution march and the overlay):
-  - Each cloud's colour (its light over its cover) takes the chroma of the painting around its direction, from a blurred level of the dome (mip 5).
-  - Its brightness is 90% the painting's there: 0.6 x it in shade to 1.3 x on the lit side, set by its own light against the painting's. Applied as far as `min(1, 0.4 + sky_dome_strength)`.
-  - So, under a painted sunset: orange by the glow, slate higher up, not lit white against it.
-  - Log: `sky dome: level sky ..., its painted clouds' colour r g b`.
+- **Cloud colors** (`PaintedCloudTint`) come from the game's original pixels before any texture pack substitution.
+  The renderer compares pixels in the upper 85% of the panorama with the 30th percentile of each row's brightness.
+  It weights cloud pixels by their brightness above that threshold plus 0.08, averages in linear light and converts
+  back to display RGB. Sparse highlights blend toward the sky average to keep stars from lighting a whole bank.
+  The log records the result under `painted cloud RGB (display)`.
+- **Volumetric and high clouds** use a local sample of the dome at mip 3. The measured color contributes more
+  where the artwork shows clear sky. Simulated light and shadow scale all three channels together. Nearby
+  cloud banks use the measured color and their own lighting. The strength slider blends each result once.
+- **Sun and haze** use the painted cloud mask and local brightness to suppress a second bright disc on dark
+  patches. At full strength the painted sky keeps its brightness before horizon haze and camera effects.
+  The disc and shaft passes sample the artwork along the light direction. The
+  overlay reduces background transmission by the brightest scattered channel
+  so that the combined light stays within the display range.
+  The default is 100%. Saved profiles retain their existing setting.
 
 - `XBE_RT_DEBUG=1` shows cloud shadow in magenta, beside geometry shadow in red and surfaces facing away from the sun
   in blue. Checked: cloud shadows fall on the first level's beaches.
@@ -209,6 +211,8 @@ Not done: the sea's sun glint still comes from the game's own water shader and i
 elsewhere than c4. Moving it means finding the constant or texture that water program `059DE1AE0934F491` reads.
 
 ## Phase 3c: modern water (Sea of Thieves style FFT ocean)
+
+> This section describes the earlier renderer. See [Modern water](OCEAN.md) for the 1.23 spectrum, shoreline solver and foam advection.
 
 Research and sources are in [SEA_OF_THIEVES_WATER.md](SEA_OF_THIEVES_WATER.md). The code is in `sdk/runtime/gpu/modern_water.{h,cpp}`.
 
@@ -273,25 +277,30 @@ Research and sources are in [SEA_OF_THIEVES_WATER.md](SEA_OF_THIEVES_WATER.md). 
 
 ### Native HDR output (HDR10)
 
-`hdr` = "auto" (the default) or "off". Further settings: `hdr_paper_white` (nits, 200), `hdr_peak` (nits; 0 takes the
-display's reported peak) and `hdr_highlights` (%, 60).
+`hdr = "auto"` (default) follows Windows **Use HDR** on the game's display; `"off"` requests SDR. The launcher itself
+is SDR. The in-game HDR tab reports the actual output mode and effective paper white / peak, rather than only the
+requested configuration. `hdr_paper_white` is 80–500 nits (default 300), `hdr_peak` is a ceiling (0 = display-reported
+peak, with 1000 nits fallback), and `hdr_highlights` is 0–100% (default 60). Effective paper white cannot exceed peak.
 
-**Detection:** every 120 presents the backend matches the window's monitor against a fresh DXGI factory. A factory made
-before the switch would report the old HDR state. When the output's colour space is PQ (Windows HDR on), the swap
-chain switches to R10G10B10A2 with `DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020`; when it isn't, it switches back.
+**Detection:** the backend checks immediately when the setting or monitor changes and periodically (120 presents)
+for Windows HDR changes. It uses the monitor's DXGI output descriptor independently of the SDR swap chain. The
+HDR pass and intermediates are prepared before switching formats; HDR color-space support is checked on the new
+R10G10B10A2 swap chain, with checked SDR fallback. Resize reapplies the actual color space. Failed HDR activation is
+retried after 600 presents or a mode/monitor change, with an explicit status and HRESULT logs where available.
 
-**Drawing:** the usual frame (gamma LUT, FSR, sharpening) and the ImGui overlays draw into an 8-bit intermediate.
-The `kHdrHlsl` pass then writes the backbuffer:
-1. sRGB to linear.
-2. Paper white for everything.
-3. The brightest channel above a knee (0.55 linear) lifts the pixel toward the peak with a cubic curve, so hues keep.
-   This mostly affects the sun, glints, clouds and sky.
-4. Rec. 709 to Rec. 2020, then PQ.
+**Drawing:** the usual 8-bit game frame is converted from sRGB to linear Rec. 709, scaled to paper white, and its
+upper range expanded with a smooth cubic knee. Zero Highlights leaves game white at paper white; 100% makes the
+brightest game pixel reach the selected peak. This is inverse SDR tone mapping to HDR10, not a fully scene-linear
+HDR renderer. ImGui overlays and subtitles are drawn separately into a transparent BGRA target, decoded and
+composited at paper white (without highlight expansion). The original game's baked-in HUD is part of the game
+frame. The final pass converts to Rec. 2020 and ST.2084 PQ. Screenshots remain SDR.
 
-Screenshots stay SDR (taken before the pass).
+Calibration is snapshotted before the frame, shared with the HUD-less frame-generation output, and HDR metadata
+is refreshed on calibration/format changes (cleared on SDR). Shader luminance is authoritative; Windows or the
+monitor may ignore metadata. Frame generation is skipped for a calibration/format transition frame to avoid
+interpolating across differing output transforms. The Windows GPU path still needs runtime validation.
 
-**Pitfall:** ImGui leaves its own descriptor heap and root signature bound, so the backend binds its own again (`Begin`)
-before the HDR pass. Without that the device was removed on the first HDR frame.
+See `docs/HDR_VALIDATION.md` for a manual test matrix.
 
 ### Ray traced reflections on the water
 
@@ -438,7 +447,7 @@ If the chosen library can't run, the others are tried in turn. If none can, `ren
 
 On an RTX 4070 SUPER, 960×720 to 1440×1080 costs 0.50 ms with DLSS and 0.28 ms with FSR 3.1.6.
 
-Frame generation (DLSS-G, FSR FG, XeSS-FG) is not in yet. The `frame_generation` setting is read but has no effect.
+DLSS-G, FSR FG and XeSS-FG use the selected provider and its reported limits. See [Frame generation](../README.md#frame-generation).
 
 ## Level weather
 
@@ -566,8 +575,7 @@ Every level is a new process, so every pipeline was made again at each level's s
 GI, reflections, camera effects, blits and debris. Each is keyed by its shaders' bytes and its description's states,
 and `LoadGraphicsPipeline` checks the rest. The library is written on a worker a few seconds after the last new one.
 
-The texture pack goes onto the GPU at most 16 MB and 3 ms a frame (`LatchPackImage`). Until then the game's own copy
-is drawn.
+The world texture pack goes onto the GPU at most 16 MB and 3 ms a frame (`LatchPackImage`). Until then the game's own copy is drawn. Known loading-screen art and large non-linear 2D pictures bypass that budget and decode on the first matched draw; see [Loading screens and vapour](LOADING_VAPOUR.md).
 
 ## Boost effect
 
@@ -688,17 +696,14 @@ display referred, so each pass works in linear light (^2.2) and converts back. T
   - **The turn:** `Contrails` follows each unit for its velocity, and the acceleration across its path in g. Only
     frames where the game moved the unit count. The time of frames where it did not move is carried to the next step,
     so the game's own frame rate does not show up as false g.
-  - **When it trails:** only while the plane flies through a cloud. The trail keeps going for about a second after
-    the plane leaves the cloud, then fades. In a cloud it is at half strength, and full in a hard turn (2 g to 6 g).
+  - **When it trails:** only inside sufficiently dense cloud, or (with wingtip vapour enabled) local visible mist or intersecting smoke. No low-altitude sea trigger. Emission stops on exit, previously emitted points fade within 0.75 s. Strength increases smoothly with flight speed and load.
   - **Where the clouds are:** the modern sky's volumetric clouds. Once the noise is made, its 128^3 base volume is
     copied back to the CPU. `ModernSky::DensityAt` then runs the coarse cloud density on the CPU (`CloudWeather` and
-    `CloudDensity` without the detail; keep it the same as the HLSL) at each plane. A density over 0.02 counts as in
-    cloud (full at 0.12). With the modern sky or its clouds off, nothing trails.
+    `CloudDensity` without the detail; keep it the same as the HLSL) at each plane. A density over 0.12 counts as in
+    cloud (full at 0.40). With the modern sky off, cloud and terrain mist triggers are disabled; intersecting smoke may still trigger wingtip vapour.
   - **The wings:** the found axes, used as read, with no lag. Until they are found, the wings lie across the lift (the
     pull across the path plus gravity's share), eased over about 1/16 s.
-  - **The trail:** a point per tip every 1/20 s, living 1.6 s and widening to about 1.7 units. `pscontrail` draws the 96
-    nearest pairs as soft tubes with noise, lit by the sun (forward scattering toward it) and the ambient, cut by the
-    depth. Opacity is 65% of the turn's strength.
+  - **The trail:** a point per tip every 1/20 s, living 0.75 s and widening to about 0.68 units in radius. `pscontrail` draws the strongest pairs within the effects budget as soft tubes with noise, depth clipping, and restrained opacity.
   - **Log:** `contrails: N units, M followed, K trailing, fastest …/s, hardest turn … g, … wings …; N in clouds`, every
     600 frames. Once at the start: `modern sky: cloud noise copied for the contrails`.
 - **Motion blur** (`motion_blur`, `motion_blur_strength`): each pixel's place now and on last frame's camera, from the
@@ -742,7 +747,7 @@ Set on the Advanced graphics page's **Surfaces and weather** and **Look** sectio
   a packed material map for the texture with the same key: R and G the normal's x and y (tangent space, green up as
   in OpenGL), B roughness, A metallic. A PNG without alpha (or a BC1 DDS) has no metal: its alpha reads 0.
   - **Loading** (`gpu/texturedumper.cpp`): `ListImages` files a `_rs` image under its key XOR `kMaterialSalt`, so it
-    preloads, decodes and uploads through the same queue and per-frame budget as any pack image. `_ps`, `_hs` and
+    decodes on demand and uses the same upload budget as any pack image. `_ps`, `_hs` and
     `_src` images and `_maps` folders (other tools' outputs) are skipped. `MaterialKey` gives a texture's map key.
   - **Which draws:** the same as surface detail (opaque, depth-writing, stage 0 a plain 2D texture on texcoord 0), when
     stage 0's texture has a map (`PixelKey::material`, `kMaterialOn`); they get it in place of surface detail. The map
@@ -816,3 +821,21 @@ camera option, and the subtitles. The ray traced shadows, modern sky and modern 
 (F4 / F6 / F11 switch the setting too). Audio output reopens the device in the new mode. Rows marked
 **next start** are read only at startup: frame generation and the frame generator, display mode, resolution, the 4:3
 aspect and the language.
+
+## Live upscaler sizing and foliage sway (1.23.0)
+
+See [UPSCALE_FOLIAGE_VALIDATION.md](UPSCALE_FOLIAGE_VALIDATION.md) for the SDK sizing path, foliage classifier, runtime diagnostics and test plan.
+
+
+## Coastal contact and performance controls
+
+See [effects performance and validation](EFFECTS_PERFORMANCE.md) for the coastal
+geometry filter, wake contact requirements, and live renderer workload settings.
+
+## Aircraft flyby water interaction (1.23.0)
+
+See [Aircraft water wakes](AIRCRAFT_WATER_WAKES.md) for controls, implementation, limitations and testing.
+
+### Local atmospheric wakes (1.23.0)
+
+Aircraft/airship airflow now affects volumetric cloud density, terrain mist, local height haze and alpha-blended cloud/smoke cards using a shared compact capsule field. See [Atmospheric wakes](ATMOSPHERIC_WAKES.md) for settings, performance limits and validation.

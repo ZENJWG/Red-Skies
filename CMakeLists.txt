@@ -3,7 +3,7 @@
 cmake_minimum_required(VERSION 3.25)
 # the release version: the launcher shows it;
 # tools/make_release.ps1 packs this version
-project(crimsonskies VERSION 1.22.1 LANGUAGES C CXX)
+project(crimsonskies VERSION 1.23.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -42,7 +42,7 @@ add_xbe_image(RedSkies default.xbe game.toml ${GAME_PARTITIONS} game)
 
 # the pre-game launcher (src/common/launcher.cpp) draws with ImGui on Direct3D 11, before the game's window
 target_sources(RedSkies PRIVATE ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp)
-target_link_libraries(RedSkies PRIVATE d3d11 comdlg32 winhttp bcrypt)
+target_link_libraries(RedSkies PRIVATE d3d11 comdlg32 winhttp bcrypt shell32)
 target_compile_definitions(RedSkies PRIVATE CS_VERSION="${PROJECT_VERSION}")
 target_sources(RedSkies PRIVATE res/RedSkies.rc)  # the icon
 # RecompLauncher's achievements (src/common/achievements.cpp): the Recomp Achievements library, events only

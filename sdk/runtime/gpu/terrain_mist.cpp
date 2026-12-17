@@ -12,7 +12,7 @@ namespace {
 
 // the triangles drawn from above into an N x N grid at (x0, z0): each cell its highest point, -1e9 where none is
 template <class F>
-void Raster(const std::vector<float>& tris, int N, F& f, std::vector<float>& raw) {
+void Raster(const std::vector<float>& tris, int N, F& f, std::vector<float>& raw, bool conservativeWalls = false, float sea_cutoff = 4.0f) {
     const float cell = f.cell;
     raw.assign(size_t(N) * N, -1e9f);
     const float inv = 1.0f / cell;
@@ -20,6 +20,7 @@ void Raster(const std::vector<float>& tris, int N, F& f, std::vector<float>& raw
         const float* a = &tris[t];
         const float* b = a + 3;
         const float* c = a + 6;
+        if (conservativeWalls && std::min({a[1], b[1], c[1]}) > sea_cutoff) continue;
         // in cells, cell centres at whole numbers + 0.5
         float ax = (a[0] - f.x0) * inv, az = (a[2] - f.z0) * inv;
         float bx = (b[0] - f.x0) * inv, bz = (b[2] - f.z0) * inv;
@@ -42,6 +43,16 @@ void Raster(const std::vector<float>& tris, int N, F& f, std::vector<float>& raw
             for (int x = x0; x <= x1; x++) {
                 float px = x + 0.5f, pz = z + 0.5f, y;
                 if (flat) {
+                    // A vertical diagonal wall projects to a line, not its entire bounding rectangle.
+                    if (conservativeWalls) {
+                        auto segment = [&](float ux, float uz, float vx, float vz) {
+                            float dx = vx-ux, dz = vz-uz;
+                            float t = std::clamp(((px-ux)*dx+(pz-uz)*dz)/std::max(dx*dx+dz*dz,1e-8f),0.0f,1.0f);
+                            float ex = px-ux-t*dx, ez = pz-uz-t*dz;
+                            return ex*ex+ez*ez;
+                        };
+                        if (std::min({segment(ax,az,bx,bz),segment(bx,bz,cxx,czz),segment(cxx,czz,ax,az)}) > 0.51f) continue;
+                    }
                     y = hi;
                 } else {
                     float wa = ((bz - czz) * (px - cxx) + (cxx - bx) * (pz - czz)) / den;
@@ -126,12 +137,12 @@ ShoreField BuildShoreField(const std::vector<float>& tris, float cx, float cz, f
     f.x0 = std::floor(cx / cell) * cell - cell * N / 2;
     f.z0 = std::floor(cz / cell) * cell - cell * N / 2;
     std::vector<float> raw;
-    Raster(tris, N, f, raw);
-    // land: over the sea level, and in a piece of at least kMinLand cells (4-connected). Small things standing out of
-    // the water (a post, a buoy, a wreck's mast) are not a shore: they had rings of breakers round them in open sea
-    constexpr size_t kMinLand = 30;
+    Raster(tris, N, f, raw, true, sea_level + 4.0f);
+    // Label substantial land and smaller obstacles separately. Both are solid, but only
+    // substantial land is used to infer missing bathymetry.
+    constexpr size_t kMinLand = 12;
     std::vector<uint8_t> land(size_t(N) * N, 0);
-    for (size_t i = 0; i < land.size(); i++) land[i] = raw[i] > sea_level + 0.3f ? 1 : 0;
+    for (size_t i = 0; i < land.size(); i++) land[i] = raw[i] >= sea_level - 0.02f ? 1 : 0;
     {
         std::vector<uint32_t> stack, piece;
         for (size_t i = 0; i < land.size(); i++) {
@@ -161,9 +172,9 @@ ShoreField BuildShoreField(const std::vector<float>& tris, float cx, float cz, f
     // the distance to that land, exact (Euclidean: Felzenszwalb and Huttenlocher's squared distance transform, rows
     // then columns), in cells squared: a chamfer distance drew octagons round every island
     constexpr double kFar = 1e12, kInf = 1e20;
-    std::vector<double> d(size_t(N) * N);
-    for (size_t i = 0; i < d.size(); i++) d[i] = land[i] == 3 ? 0.0 : kFar;
-    {
+    auto distanceField = [&](bool includeSmall) {
+        std::vector<double> d(size_t(N) * N);
+        for (size_t i = 0; i < d.size(); i++) d[i] = (land[i] == 3 || (includeSmall && land[i] == 4)) ? 0.0 : kFar;
         std::vector<double> fv(N), out(N), zv(size_t(N) + 1);
         std::vector<int> v(N);
         auto pass = [&]() {  // the lower envelope of the parabolas (q - p)^2 + fv[p], read back at each q
@@ -199,16 +210,25 @@ ShoreField BuildShoreField(const std::vector<float>& tris, float cx, float cz, f
             pass();
             for (int z = 0; z < N; z++) d[size_t(z) * N + x] = out[z];
         }
-    }
-    f.rg.resize(size_t(N) * N * 2);
+        return d;
+    };
+    const bool haveLand = std::find(land.begin(),land.end(),uint8_t(3)) != land.end();
+    const auto coastDistance = haveLand ? distanceField(false) : std::vector<double>(size_t(N)*N,kFar);
+    const bool haveSmall = std::find(land.begin(),land.end(),uint8_t(4)) != land.end();
+    const auto d = haveSmall ? distanceField(true) : coastDistance;
+    f.rg.resize(size_t(N) * N * 4);
     for (size_t i = 0; i < d.size(); i++) {
         if (raw[i] < -1e8f) f.empty++;
         else if (d[i] == 0) f.land++;
         else f.seabed++;
         float dist = std::min(float(std::sqrt(d[i])) * cell, 1e5f);
-        // nothing drawn (a seabed the game leaves out): a gentle slope down from the nearest land, to 60 deep
-        f.rg[i * 2] = raw[i] < -1e8f ? sea_level - std::min(60.0f, 0.5f + dist * 0.06f) : raw[i];
-        f.rg[i * 2 + 1] = dist;
+        // Missing seabed: infer the shelf from substantial coastline only. A buoy or rock
+        // remains a solid/contact obstacle without creating a fake circular beach around itself.
+        float coastDist = std::min(float(std::sqrt(coastDistance[i])) * cell, 1e5f);
+        f.rg[i * 4] = raw[i] < -1e8f ? sea_level - std::min(60.0f, 0.25f + coastDist * 0.065f) : raw[i];
+        f.rg[i * 4 + 1] = dist;
+        f.rg[i * 4 + 2] = coastDist;
+        f.rg[i * 4 + 3] = raw[i] < -1e8f ? 0.0f : 1.0f;
     }
     return f;
 }

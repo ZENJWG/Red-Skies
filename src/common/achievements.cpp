@@ -46,6 +46,7 @@
 
 #include "app/app.h"
 #include "cheats.h"
+#include "campaign.h"
 #include "core/log.h"
 #include "launcher.h"
 #include "rl_achievements.h"
@@ -395,7 +396,7 @@ void Init() {
 
 void Frame() {
     if (!g_casual && (cheats::g_health || cheats::g_ammo || cheats::g_boost || cheats::g_planes || cheats::g_money ||
-                      cheats::g_tokens)) {
+                      cheats::g_tokens || campaign::Used())) {
         g_casual = true;
         rl_ach_casual("cheats");
         LOGR("Achievements: a cheat is on, so unlocks from now on are Casual");

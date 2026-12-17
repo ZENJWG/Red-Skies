@@ -286,11 +286,24 @@ void Draw(double fps) {
             ImGui::TextColored(kBrass, "Output");
             ImGui::SameLine();
             ImGui::Text("%ux%u", gs.out_w, gs.out_h);
-            if (gs.upscaler[0])
-                ImGui::Text("      world %ux%u, %s to %ux%u (%s)", gs.world_w, gs.world_h, gs.upscaler, gs.up_w, gs.up_h,
-                            st.upscaler_quality.c_str());
+            if (gs.upscaler[0]) {
+                ImGui::Text("      world %ux%u, %s to %ux%u (%s%s)", gs.world_w, gs.world_h, gs.upscaler, gs.up_w, gs.up_h,
+                            st.upscaler_quality.c_str(), gs.up_sdk_size ? ", SDK sizing" : "");
+                if (gs.up_w && gs.up_h)
+                    ImGui::Text("      %.1f%% of output pixels; upscale stage %.2f ms",
+                                100.0 * double(gs.world_w) * gs.world_h / (double(gs.up_w) * gs.up_h), gs.up_gpu_ms);
+            } else if (gs.up_failed && st.upscaler != "off")
+                ImGui::Text("      upscaler unavailable; render scale fallback");
             else if (st.render_percent != 100)
                 ImGui::Text("      world at %u%% of the output", st.render_percent);
+            ImGui::Text("      GPU mesh cache: %u hits / %u misses, %s reserved", gs.mesh_gpu_hits, gs.mesh_gpu_misses, Mb(gs.mesh_gpu_bytes).c_str());
+            ImGui::Text("      GPU ms: RT %.2f, AO/GI %.2f, sky %.2f", gs.rt_gpu_ms, gs.gi_gpu_ms, gs.sky_gpu_ms);
+            ImGui::Text("      GPU ms: water %.2f, sky overlay %.2f, lights %.2f, water RT %.2f", gs.water_gpu_ms, gs.fog_gpu_ms, gs.light_gpu_ms, gs.water_reflect_gpu_ms);
+            ImGui::Text("      CPU ms: meshes %.2f, RT gather %.2f, camera FX %.2f", gs.mesh_cpu_ms, gs.rt_collect_cpu_ms, gs.post_cpu_ms);
+            ImGui::Text("      GPU ms: env RT %.2f, camera FX %.2f",gs.env_gpu_ms,gs.post_gpu_ms);
+            ImGui::Text("      RT builds/reuses: %llu/%llu",(unsigned long long)gs.rt_scene_builds,(unsigned long long)gs.rt_scene_reuses);
+            ImGui::Text("      Effects tier: %u (0 manual, 2 reduced)",gs.effects_tier);
+            ImGui::Text("      foliage sway: %u animated draws", gs.foliage_draws);
             ImGui::TextColored(kBrass, "Draws");
             ImGui::SameLine();
             ImGui::Text("%u a frame", gs.draws);
@@ -302,11 +315,11 @@ void Draw(double fps) {
                         Mb(gs.pack_bytes).c_str(), Mb(gs.game_bytes).c_str());
             if (gs.pack_files) {
                 if (gs.pack_decoding)
-                    ImGui::Text("      pack: %u of %u images up, %u decoding%s", gs.pack_count, gs.pack_files,
-                                gs.pack_decoding, gs.preload ? " (preloading)" : "");
+                    ImGui::Text("      pack: %u of %u images up, %u decoding", gs.pack_count, gs.pack_files,
+                                gs.pack_decoding);
                 else
-                    ImGui::Text("      pack: %u of %u images up%s  \xC2\xB7  game: %u not replaced", gs.pack_count,
-                                gs.pack_files, gs.preload ? " (preloaded)" : "", gs.game_count);
+                    ImGui::Text("      pack: %u of %u images up  \xC2\xB7  game: %u not replaced", gs.pack_count,
+                                gs.pack_files, gs.game_count);
             } else {
                 ImGui::Text("      no texture pack  \xC2\xB7  game: %u textures", gs.game_count);
             }

@@ -1,7 +1,7 @@
 #pragma once
 // Frame generation from the GPU makers: frames made between the game's at the present, from the frame without its HUD,
 // the world's depth and the camera's motion the upscaler had (docs/MODERN_RENDERER.md):
-//   DLSS-G   NVIDIA Streamline (sl.dlss_g.dll) with Reflex: GeForce RTX 40 and later; the swap chain is Streamline's
+//   DLSS-G   NVIDIA Streamline (sl.dlss_g.dll) with Reflex: supported RTX devices; the swap chain is Streamline's
 //            proxy
 //   FSR FG   AMD FidelityFX SDK (amd_fidelityfx_framegeneration_dx12.dll): any DX12 GPU; the swap chain is FidelityFX's
 //            frame interpolation swap chain
@@ -14,6 +14,14 @@
 
 namespace gpu {
 
+// The settings count the rendered frame as well. Providers report only interpolated frames.
+inline uint32_t RequestedFrames(const std::string& setting, uint32_t limit) {
+    if (setting == "off" || !limit) return 0;
+    uint32_t frames = setting.size() == 2 && setting[1] == 'x' && setting[0] >= '2' && setting[0] <= '6'
+                          ? uint32_t(setting[0] - '1') : 1;
+    return frames < limit ? frames : limit;
+}
+
 class FrameGen {
 public:
     virtual ~FrameGen() = default;
@@ -25,6 +33,8 @@ public:
     virtual void Sleep(uint32_t) {}
     // before the frame's commands are submitted: on with this frame's inputs, or off (null) for a frame without a world;
     // false when it is off after the call
+    // Only providers that keep their allocations when disabled can benefit.
+    virtual bool RetainsResources() const { return false; }
     virtual bool Frame(const FrameGenInputs* in) = 0;
     // just before the swap chain's Present
     virtual void BeforePresent(uint32_t) {}

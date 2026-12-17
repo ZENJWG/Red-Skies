@@ -1,9 +1,12 @@
+#include "gpu/effects_budget.h"
 #include "gpu/modern_water.h"
 #include "gpu/pso_cache.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -12,6 +15,7 @@
 #include "gpu/dxc.h"
 #include "gpu/ext.h"
 #include "gpu/modern_sky.h"
+#include "gpu/water_lighting.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -19,7 +23,7 @@ namespace gpu {
 
 namespace {
 
-// the ocean simulation: docs/SEA_OF_THIEVES_WATER.md, section 2
+// Gasgiant-style spectral cascades and local shallow water. See docs/OCEAN.md.
 const char* kSimHlsl = R"(
 Texture2DArray<float4> src0 : register(t0);
 Texture2DArray<float4> src1 : register(t1);
@@ -29,8 +33,16 @@ cbuffer C : register(b0) {
     float time, gravity, chop, foam_decay;
     float wind_x, wind_z, wind_speed, amp;
     float patch0, patch1, patch2, dt;
-    float foam_bias, foam_gain, damp, pad;
+    float foam_bias, foam_gain, damp, history;
+    float2 origin; float cell, sea;
+    float2 shift; float first, unused;
 };
+cbuffer Interaction : register(b1) {
+    float4 tracks : packoffset(c20);
+    float4 segments[48] : packoffset(c21);
+};
+Texture2DArray<float4> waves : register(t2);
+SamplerState linearWrap : register(s0);
 static const uint N = 256;
 static const float PI = 3.14159265;
 float Patch(uint c) { return c == 0 ? patch0 : c == 1 ? patch1 : patch2; }
@@ -51,20 +63,37 @@ float2 Gauss(uint2 i, uint c) {
     float r = sqrt(-2.0 * log(u1));
     return r * float2(cos(2.0 * PI * u2), sin(2.0 * PI * u2));
 }
-// h0(k): Phillips spectrum, the cascade's own band of wavelengths (shorter ones are the next cascade's)
+
+// Finite depth directional JONSWAP energy converted from frequency to the Cartesian FFT grid.
+// The wind sea and a longer, oblique swell share the same band limits across all cascades.
+float Omega(float k) { return sqrt(gravity * k * tanh(k * 80.0)); }
+float SeaEnergy(float omega, float peak, float along, float gamma) {
+    float sigma = omega < peak ? 0.07 : 0.09;
+    float q = (omega / peak - 1.0) / sigma;
+    float enhancement = pow(gamma, exp(-0.5 * q * q));
+    float spread = lerp(3.0, 14.0, exp(-abs(omega / peak - 1.0) * 2.0));
+    float direction = sqrt(spread / (4.0 * PI)) * pow(saturate(0.5 + 0.5 * along), spread);
+    return direction * enhancement * exp(-1.25 * pow(peak / omega, 4.0)) / pow(omega, 5.0);
+}
 float2 H0(uint2 i, uint c) {
     float2 k = WaveK(i, c);
     float kl = length(k);
     float lo = c > 0 ? 2.0 * PI / Patch(c) * 6.0 : 0.0;
     float hi = c < 2 ? 2.0 * PI / Patch(c + 1) * 6.0 : 1e9;
-    if (kl < 1e-6 || kl < lo || kl >= hi) return 0;
-    float L = wind_speed * wind_speed / gravity;
-    float cw = dot(k / kl, float2(wind_x, wind_z));
-    float dir = cw * cw * (cw < 0 ? 0.25 : 1.0);  // waves against the wind, weaker
-    float k2 = kl * kl;
-    float P = amp * exp(-1.0 / (k2 * L * L)) / (k2 * k2) * dir * exp(-k2 * damp * damp);
+    if (kl < 1e-6 || kl < lo || kl >= hi || any(i == N / 2)) return 0;
+    float omega = Omega(kl);
+    float th = tanh(kl * 80.0);
+    float dw = 0.5 * gravity * (th + kl * 80.0 * (1.0 - th * th)) / omega;
+    float peak = 0.88 * gravity / max(wind_speed, 1.0);
+    float2 wind = float2(wind_x, wind_z);
+    float2 swell = float2(0.6 * wind.x + 0.8 * wind.y, 0.6 * wind.y - 0.8 * wind.x);
+    float power = SeaEnergy(omega, peak, dot(k / kl, wind), 3.3)
+                + 0.12 * SeaEnergy(omega, peak * 0.70, dot(k / kl, swell), 1.8);
+    float x = min(2.0, omega * sqrt(80.0 / gravity));
+    float tma = x < 1 ? 0.5 * x * x : 1 - 0.5 * (2 - x) * (2 - x);
     float dk = 2.0 * PI / Patch(c);
-    return Gauss(i, c) * sqrt(P * 0.5) * dk;
+    float variance = amp * gravity * gravity * power * tma * dw / kl * exp(-kl * kl * damp * damp);
+    return Gauss(i, c) * sqrt(0.25 * variance) * dk;
 }
 [numthreads(8, 8, 1)]
 void csinit(uint3 id : SV_DispatchThreadID) {
@@ -82,13 +111,13 @@ void cstime(uint3 id : SV_DispatchThreadID) {
     float4 h0 = src0[id];
     float2 k = WaveK(id.xy, c);
     float kl = max(length(k), 1e-6);
-    float w = sqrt(gravity * kl);
+    float w = -Omega(kl);
     float2 e = float2(cos(w * time), sin(w * time));
     float2 h = CMul(h0.xy, e) + CMul(h0.zw, float2(e.x, -e.y));
     float2 ih = IMul(h);
-    float2 dx = -ih * (k.x / kl), dz = -ih * (k.y / kl);  // -i k/|k| h
+    float2 dx = ih * (k.x / kl), dz = ih * (k.y / kl);  // +i k/|k| h: positive chop converges at crests
     float2 dhdx = ih * k.x, dhdz = ih * k.y;              // i k h
-    float2 dxdx = h * (k.x * k.x / kl), dzdz = h * (k.y * k.y / kl), dxdz = h * (k.x * k.y / kl);
+    float2 dxdx = -h * (k.x * k.x / kl), dzdz = -h * (k.y * k.y / kl), dxdz = -h * (k.x * k.y / kl);
     dst0[uint3(id.xy, c * 2)] = float4(h + IMul(dx), dz + IMul(dxdz));
     dst0[uint3(id.xy, c * 2 + 1)] = float4(dhdx + IMul(dhdz), dxdx + IMul(dzdz));
 }
@@ -131,7 +160,7 @@ void csfftv(uint3 g : SV_GroupID, uint t : SV_GroupIndex) {
 }
 
 // each cascade's displacement (choppy x z, height) and foam, then its slopes and Jacobian.
-// Foam: last frame's, blurred and faded (Rare's feedback blur), and new foam where the surface folds (J small)
+// Backtrace the foam through horizontal displacement and wind drift. Seed it where the surface folds.
 [numthreads(8, 8, 1)]
 void csassemble(uint3 id : SV_DispatchThreadID) {
     uint c = id.z;
@@ -139,13 +168,169 @@ void csassemble(uint3 id : SV_DispatchThreadID) {
     float4 a = src0[uint3(p, c * 2)], b = src0[uint3(p, c * 2 + 1)];
     float jxx = 1.0 + chop * b.z, jzz = 1.0 + chop * b.w, jxz = chop * a.w;
     float J = jxx * jzz - jxz * jxz;
-    float f = src1[uint3(p, c)].w * 0.4;
-    f += (src1[uint3((p + uint2(1, 0)) % N, c)].w + src1[uint3((p + uint2(N - 1, 0)) % N, c)].w +
-          src1[uint3((p + uint2(0, 1)) % N, c)].w + src1[uint3((p + uint2(0, N - 1)) % N, c)].w) * 0.15;
+    float2 drift = float2(wind_x, wind_z) * (0.045 * wind_speed * dt);
+    float2 shiftWave = chop * a.yz - src1[id].xz;
+    float2 uv = (p + 0.5) / float(N) - (drift + shiftWave * 0.5) / Patch(c);
+    float f = first ? 0 : src1.SampleLevel(linearWrap, float3(uv,c), 0).w;
     f *= exp(-foam_decay * dt);
-    f = max(f, saturate((foam_bias - J) * foam_gain));
+    float seed = saturate((foam_bias - J) * foam_gain) * smoothstep(-0.15, 0.22, a.x);
+    f = saturate(f + (1.0 - f) * seed * (1.0 - exp(-dt * 5.0)));
     dst0[uint3(p, c)] = float4(chop * a.y, a.x, chop * a.z, f);
-    dst1[uint3(p, c)] = float4(b.x, b.y, J, 0);
+    // Transform height slopes from the undisplaced FFT coordinates to world coordinates.
+    // Clamp near folds to keep specular highlights bounded.
+    float2 slope = float2(jzz * b.x - jxz * b.y, jxx * b.y - jxz * b.x) / max(J, 0.35);
+    dst1[uint3(p, c)] = float4(clamp(slope, -3.0, 3.0), J, 0);
+}
+// Staggered shallow water. RGBA = surface elevation, east/north face velocity, foam.
+// src0 is the terrain atlas, src1 the prior field. The intermediate pass keeps the old
+// surface, so both cells sharing a face use exactly the same signed water flux.
+// Visual surf uses substantial coastline, not individual rocks, and does not invent solver depth.
+// A gently sloping visual shelf is a bounded fallback for old levels with abrupt seabed meshes.
+float SurfZone(float4 ground, float seaLevel) {
+    float d = ground.z;
+    float bedDepth = max(seaLevel-ground.x,0.0);
+    float virtualDepth = 0.25+0.065*d;
+    float dep = min(bedDepth,virtualDepth);
+    return smoothstep(2.0,9.0,d)*(1-smoothstep(95.0,165.0,d))
+         * smoothstep(0.015,0.5,dep)*(1-smoothstep(7.0,16.0,dep))
+         * (1-smoothstep(15.0,55.0,bedDepth));
+}
+float SurfPhase(float2 xz,float d,float t) {
+    return d*0.205 + t*1.12 + 0.85*sin(dot(xz,float2(0.043,0.031)))
+         + 0.52*sin(dot(xz,float2(-0.083,0.057)));
+}
+float SurfGroup(float2 xz,float t) {
+    return 0.52+0.48*smoothstep(-0.8,0.8,sin(dot(xz,float2(0.027,-0.023))+t*0.16));
+}
+float2 SurfBands(float phase) {
+    float age = frac(phase/6.283185307+0.065);
+    float front = smoothstep(0.005,0.065,age)*(1-smoothstep(0.13,0.25,age));
+    float tail = smoothstep(0.11,0.23,age)*(1-smoothstep(0.32,0.60,age));
+    return float2(front,tail);
+}
+
+static const int S = 1024;
+int2 Bound(int2 p) { return clamp(p, 0, S - 1); }
+float Bed(int2 p) { return clamp(src0[int3(Bound(p), 0)].x - sea, -15.0, 3.0); }
+float2 World(int2 p) { return origin + (float2(p) + 0.5) * cell; }
+float OpenHeight(int2 p) {
+    float2 xz = World(p);
+    return waves.SampleLevel(linearWrap, float3(xz / patch0, 0), 0).y
+         + waves.SampleLevel(linearWrap, float3(xz / patch1, 1), 0).y * 0.65;
+}
+bool Active(int2 p) {
+    if (any(p < 0) || any(p >= S)) return false;
+    float2 g = src0[int3(p,0)].xy;
+    return g.x - sea < 2.5 && g.y < 330.0;
+}
+float4 History(int2 p) {
+    int2 q = p + int2(shift);
+    if (!history || any(q < 0) || any(q >= S)) return float4(max(0.0, Bed(p)), 0, 0, 0);
+    return src1[int3(q, 0)];
+}
+float Height(int2 p) { return max(History(p).x, Bed(p)); }
+float BlendOcean(float distance, float depth) {
+    return max(smoothstep(125.0, 300.0, distance), smoothstep(8.0, 15.0, depth));
+}
+[numthreads(8,8,1)]
+void csflow(uint3 id : SV_DispatchThreadID) {
+    int2 p = int2(id.xy);
+    float bed = Bed(p), range = src0[id].y;
+    if (!Active(p)) { dst0[id] = float4(max(0.0, bed), 0, 0, 0); return; }
+    float4 old = History(p);
+    float eta = max(old.x, bed);
+    float obstacle = 1-smoothstep(3.0,18.0,range);
+    float open = BlendOcean(range, -bed) * (1-0.40*obstacle);
+    // Relax at the offshore boundary, not at the beach; propagate the wave inland.
+    float incoming = OpenHeight(p);
+    eta = max(bed, lerp(eta, incoming, history ? 1.0 - exp(-dt * 3.0 * open) : open));
+    int2 px = p + int2(1,0), pz = p + int2(0,1);
+    float2 next = float2(Height(px), Height(pz));
+    float2 sill = max(bed, float2(Bed(px), Bed(pz)));
+    float2 head = max(eta, next) - sill;
+    float2 vel = old.yz + (gravity * dt / cell) * (eta - next);
+    float dep = max(0.0, eta - bed);
+    vel *= exp(-dt * (0.10 + 0.22 / (dep + 0.35)));
+    float2 orbital = incoming * sqrt(gravity / max(dep, 1.0)) * float2(wind_x, wind_z);
+    vel = lerp(vel, orbital, saturate(dt * 1.8 * open));
+    float foam = old.w;
+    float2 xz = World(p);
+    [loop] for (uint i = 0; i < min((uint)tracks.x, 24u); ++i) {
+        float4 a = segments[2*i], b = segments[2*i + 1];
+        float2 ab = a.zw - a.xy;
+        float u = saturate(dot(xz - a.xy, ab) / max(dot(ab,ab), 0.001));
+        float2 off = xz - (a.xy + u * ab);
+        float r = length(off);
+        float intensity = b.z * saturate(1 - lerp(b.x, b.y, u) / 3.0) * saturate(1 - r / max(b.w, cell));
+        vel += dt * 14 * intensity * off / max(r, 0.5);
+        foam += dt * 3 * intensity;
+    }
+    // Faces are shared by the two cells. Do not transport water into a solid or beyond the grid.
+    vel *= smoothstep(0.0, 0.12, head);
+    if (!Active(px)) vel.x = 0;
+    if (!Active(pz)) vel.y = 0;
+    dst0[id] = float4(eta, clamp(vel, -5.0, 5.0), saturate(foam));
+}
+float4 Flow(int2 p) { return src1[int3(Bound(p),0)]; }
+float Flux(float speed, float a, float b, float sill) {
+    return speed * max(0.0, (speed > 0 ? a : b) - sill);
+}
+float WetFace(int2 a, int2 b, float speed) {
+    // csflow already zeroes all closed faces, including inactive neighbours.
+    if (speed == 0.0 || any(a < 0) || any(b >= S)) return 0;
+    return Flux(speed, Flow(a).x, Flow(b).x, max(Bed(a), Bed(b)));
+}
+float FoamAt(int2 p) {
+    if (!Active(p)) return 0;
+    float4 a = Flow(p);
+    return a.w * smoothstep(0.005, 0.08, a.x - Bed(p));
+}
+float AdvectFoam(float2 p) {
+    int2 a = int2(floor(p));
+    float2 f = frac(p);
+    return lerp(lerp(FoamAt(a), FoamAt(a+int2(1,0)), f.x),
+                lerp(FoamAt(a+int2(0,1)), FoamAt(a+1), f.x), f.y);
+}
+[numthreads(8,8,1)]
+void cscoast(uint3 id : SV_DispatchThreadID) {
+    int2 p = int2(id.xy), x = int2(1,0), z = int2(0,1);
+    float bed = Bed(p), range = src0[id].y;
+    if (!Active(p)) { dst0[id] = float4(max(0.0, bed), 0, 0, 0); return; }
+    float4 a = Flow(p), w = Flow(p-x), s = Flow(p-z);
+    float outflow = WetFace(p,p+x,a.y) + WetFace(p,p+z,a.z)
+                  - WetFace(p-x,p,w.y) - WetFace(p-z,p,s.z);
+    float eta = clamp(a.x - outflow * dt / cell, max(bed, -2.5), 2.5);
+    float depth = eta - bed;
+    float2 v = 0.5 * (a.yz + float2(w.y,s.z));
+    float compression = max(0.0, w.y + s.z - a.y - a.z) / cell;
+    float curl = abs(Flow(p+x).z - w.z - Flow(p+z).y + s.y) / (2.0 * cell);
+    float froude = length(v) / sqrt(gravity * max(depth, 0.06));
+    float wet = smoothstep(0.025, 0.20, depth);
+    float crest = smoothstep(0.28, 0.85, max(eta,0.0) / max(depth, 0.12));
+    float breaking = crest * smoothstep(0.04, 0.35, compression + 0.22 * froude);
+    float impact = smoothstep(0.07, 0.8, compression + 0.55 * curl) * smoothstep(0.1, 0.7, length(v));
+    float shallow = 1 - smoothstep(4.0, 14.0, depth);
+    float obstacle = 1-smoothstep(3.0,18.0,range);
+    // Broad surf zone: even moderately spilling crests can entrain foam.
+    float spilling = smoothstep(0.12,0.45,max(eta,0.0)/max(depth,0.25))
+                   * smoothstep(0.12,0.7,froude+2.0*compression);
+    float source = wet * (shallow*(1.7*breaking+0.65*spilling) + max(shallow,0.65*obstacle)*1.15*impact);
+    // Keep residual foam weaker than the active crest so multiple fronts remain visible.
+    float4 ground = src0[id];
+    float zone = SurfZone(ground,sea);
+    if (zone > 0.001) {
+        float2 xz = World(p);
+        float2 bands = SurfBands(SurfPhase(xz,ground.z,time));
+        source += wet*zone*SurfGroup(xz,time)*bands.x*0.25;
+    }
+    source *= lerp(0.28,0.85,smoothstep(2.0,16.0,range));
+    float2 back = clamp(float2(p) - v * dt / cell, 0.0, float(S-1));
+    float f = AdvectFoam(back);
+    // Keep an attenuated residual in newly dry cells, but never seed them simply because they are on land.
+    f = max(f, a.w * (1-wet) * exp(-dt * 1.5));
+    f *= exp(-dt * lerp(1.7, 0.24, wet));
+    f += (1-f) * (1-exp(-dt * source * 3.0));
+    dst0[id] = float4(eta, a.yz, saturate(f));
 }
 )";
 
@@ -159,21 +344,24 @@ cbuffer W : register(b0) {
     float4 patch;    // 1 / patch size per cascade
     float4 sun;      // toward the sun, intensity
     float4 sun_col;  // linear, tan of the sun's angular radius
-    float4 amb;      // linear ambient, exposure
+    float4 amb;      // independently scaled ambient radiance, exposure
     float4 fogc;     // fog radiance, start
     float4 fogp;     // end, environment there (1), seconds, shore width
     float4 deep;     // deep colour, foam amount
     float4 sss;      // subsurface colour, 1 / the peak mask's height
     float4 size;     // w h 1/w 1/h
     float4 shore;    // the shore map: corner x z, 1 / its width, 1 when there is one
-    float4 wakec;    // count, caustics and glitter (1) or not (0)
-    float4 wake[48]; // per wake: x0 z0 x1 z1, age0 age1 strength width
+    float4 wakec;    // count, caustics/glitter, coastal cell size, coastal spray strength
+    float4 wake[48]; // per wake: x0 z0 x1 z1, age0 age1 strength signed width (negative = flyby)
+    float4 lighting;
+    float4 fly_bounds, boat_bounds; // conservative XZ bounds for wake shader rejection
 };
 Texture2DArray<float4> disp : register(t0);
 Texture2DArray<float4> deriv : register(t1);
 Texture2D<float> scene_depth : register(t2);
 Texture2D<float4> env : register(t3);
-Texture2D<float2> shore_map : register(t4);  // ground height, distance to land
+Texture2D<float4> shore_map : register(t4);  // bed, obstacle distance, substantial coast distance, authored flag
+Texture2D<float4> coast : register(t5);
 SamplerState wrap : register(s0);
 SamplerState clamp_linear : register(s1);
 static const float PI = 3.14159265;
@@ -203,82 +391,160 @@ float ShoreNoise(float2 p) {
     float m = lerp(lerp(ShoreHash(j), ShoreHash(j + float2(1, 0)), g.x), lerp(ShoreHash(j + float2(0, 1)), ShoreHash(j + float2(1, 1)), g.x), g.y);
     return n * 0.65 + m * 0.35;
 }
-// Breaking waves, after Guerrilla's (Hugh Malan, "Rendering Water in Horizon Forbidden West", SIGGRAPH 2022): an
-// animated cross-section of a breaking wave moved along its wavefronts and laid over the ocean as a displacement. Their
-// wavefronts come from artists' curves; here they are the shore map's lines of equal distance to land, so the waves
-// bend round islands and fan out in bays, coming in toward the nearest land. Their final profile was hand made and
-// went back to flat; so is this one, as a function rather than a texture: the swell builds over the shallows, its
-// front steepens, the lip is thrown forward and curls over (the surface folds, as theirs did), falls, and the wave
-// goes on as a low bore of foam up to the swash. Along a wave: sets of higher and lower waves, stretches that only
-// spill (their gaps in breaking), and the break peeling along it as the depth varies
-float Sq(float x) { return x * x; }
-// the grid's cell size around xz (the slope of Grow there)
-float CellAt(float2 xz) {
-    float2 r = abs(xz - grid.xy);
-    return grid.w * (max(r.x, r.y) + grid.z / (exp(grid.w) - 1.0)) * 2.0 / float(G);
+// World-space bathymetry and the local solver use the same atlas coordinates.
+float4 ShoreData(float2 xz, out float valid) {
+    float2 uv = (xz - shore.xy) * shore.z;
+    valid = 0;
+    if (shore.w <= 0 || any(uv <= 0) || any(uv >= 1)) return float4(eye.w - 60.0, 1e5, 1e5, 0);
+    float2 edge = min(uv, 1 - uv);
+    valid = smoothstep(0.0, 0.055, min(edge.x, edge.y));
+    return shore_map.SampleLevel(clamp_linear, uv, 0);
 }
-static const float kWaveLen = 75.0, kWavePeriod = 8.0;  // 8 s divides the clock's hour: the wrap keeps the phase
-// when a stretch of coast's waves arrive: slow along the shore, so the wavefronts come in at only a small angle
-float WaveOff(float2 xz) { return ShoreNoise(xz * 0.004 + 41.0); }
-struct Breaker {
-    float u;     // from the crest, seaward positive
-    float a;     // how far into breaking: 0 swell, 0.3-0.7 the curl, 1 a spent bore
-    float H;     // its height
-    float br;    // 1 plunging, 0 only spilling
-    float on;    // how much: none in deep water or on the sand
-    float v;     // this wave's own strength along its length: its foam thick or thin, long or short
-    float2 dir;  // toward land
-};
-bool BreakerAt(float2 xz, float t, out Breaker b) {
-    b = (Breaker)0;
-    if (shore.w <= 0) return false;
-    float2 su = (xz - shore.xy) * shore.z;
-    if (any(su < 0.004) || any(su > 0.996)) return false;
-    float2 m = shore_map.SampleLevel(clamp_linear, su, 0);
-    float depth = eye.w - m.x;
-    if (depth <= 0.0 || m.y > 1200.0) return false;
-    uint tw, th;
-    shore_map.GetDimensions(tw, th);
-    float du = 2.0 / float(tw);
-    float2 g = float2(shore_map.SampleLevel(clamp_linear, su + float2(du, 0), 0).y -
-                          shore_map.SampleLevel(clamp_linear, su - float2(du, 0), 0).y,
-                      shore_map.SampleLevel(clamp_linear, su + float2(0, du), 0).y -
-                          shore_map.SampleLevel(clamp_linear, su - float2(0, du), 0).y);
-    if (dot(g, g) < 1e-6) return false;
-    b.dir = -normalize(g);
-    float phi = t / kWavePeriod + WaveOff(xz) + m.y / kWaveLen;
-    float k = floor(phi + 0.5);  // this wave's number, the same all the way in
-    b.u = (phi - k) * kWaveLen;
-    b.H = 5.0 * (0.55 + 0.9 * ShoreNoise(xz * 0.012 + float2(k * 1.37, 0)));
-    b.br = smoothstep(0.2, 0.45, ShoreNoise(xz * 0.02 + float2(k * 2.1, 5.0)));
-    // where it breaks: by the distance from the shore, not the depth (this game's seabed drops off steeply, and by
-    // depth the waves only broke at the sand's edge), 140 to 220 units out, peeling along the wave as that varies.
-    // The curl is quick, over the first 40 units; the broken wave then rolls in as a bore of foam the rest of the way
-    float start = 140.0 + 80.0 * ShoreNoise(xz * 0.004 + float2(3.0, k * 0.7));
-    float x = start - m.y;
-    b.a = x < 40.0 ? max(x, 0.0) / 40.0 * 0.7 : 0.7 + 0.3 * saturate((x - 40.0) / max(start - 46.0, 1.0));
-    // the swell from 120 units further out, gone in the last of the shallows (the swash takes over)
-    b.on = (1.0 - smoothstep(start + 50.0, start + 120.0, m.y)) * smoothstep(0.0, 0.6, depth);
-    // each wave its own: some heavy with foam, some thin and see-through, changing along the wave too
-    b.v = saturate(ShoreNoise(xz * 0.006 + float2(k * 0.83, 17.0)) * 0.7 + ShoreNoise(xz * 0.03 + float2(k * 1.9, 4.0)) * 0.45 - 0.1);
-    return b.on > 0;
+float4 Coastal(float2 xz, out float weight) {
+    float valid;
+    float4 terrain = ShoreData(xz, valid);
+    weight = 0;
+    if (wakec.z <= 0 || valid <= 0) return 0;
+    float h = terrain.x - eye.w;
+    float depthWeight = 1 - smoothstep(8, 15, -h);
+    float obstacleWeight = 0.45*(1-smoothstep(3.0,18.0,terrain.y));
+    weight = valid * (1 - smoothstep(125, 300, terrain.y))
+             * max(depthWeight,obstacleWeight) * (1 - smoothstep(2.0, 2.5, h));
+    if (weight <= 0) return 0;
+    float4 state = coast.SampleLevel(clamp_linear, (xz - shore.xy) * shore.z, 0);
+    // A dry cell stores its bed elevation; it is not a water surface.
+    state.x = lerp(min(state.x,0.0),state.x,smoothstep(0.015,0.16,state.x-h));
+    return state;
 }
-// the cross-section: (forward toward land, up) of the surface point u from the crest
-float2 Profile(float u, float a, float H, float br) {
-    float A = H * (0.35 + 0.65 * smoothstep(0.0, 0.45, a)) * (1.0 - 0.8 * smoothstep(0.55, 1.0, a));
-    float wf = H * lerp(1.8, 0.55, smoothstep(0.0, 0.5, a));  // the front steepens as it shoals
-    float y = A * exp(-Sq(u / (u < 0 ? wf : H * 2.6)));
-    float c = br * smoothstep(0.3, 0.55, a) * (1.0 - smoothstep(0.7, 0.95, a));  // the curl
-    float q = exp(-Sq((u - 0.25 * H) / (0.55 * H))) * Sq(saturate(y / max(A, 1e-3)));  // the lip, at the top
-    float fwd = c * 1.6 * H * q;
-    float drop = c * smoothstep(0.5, 0.8, a) * 0.8 * A * q;
-    float bore = smoothstep(0.65, 0.9, a) * H * 0.25 * (u < 0 ? exp(-Sq(u / (0.4 * H))) : exp(-u / (6.0 * H))) *
-                 (1.0 - smoothstep(0.3, 0.5, u / kWaveLen));
-    return float2(fwd, y - drop + bore);
+float2 CoastSlope(float2 xz) {
+    float2 uv = (xz - shore.xy) * shore.z;
+    float2 d = float2(shore.z * wakec.z, 0);
+    float2 grad = float2(coast.SampleLevel(clamp_linear, uv + d.xy, 0).x - coast.SampleLevel(clamp_linear, uv - d.xy, 0).x,
+                         coast.SampleLevel(clamp_linear, uv + d.yx, 0).x - coast.SampleLevel(clamp_linear, uv - d.yx, 0).x)
+                  / max(2.0 * wakec.z, 0.01);
+    return clamp(grad, -0.9, 0.9);
 }
-// how much of the curl and of the swell the grid can draw here: a fold finer than its cells would only tear it
-float CurlLod(float2 xz, float H) { return saturate(2.0 - CellAt(xz) / (0.45 * H)); }
-float SwellLod(float2 xz, float H) { return saturate(2.0 - CellAt(xz) / H); }
+// Approximate Voronoi cell walls: two nearest feature distances. Domain warp and two
+// scales yield open bubble webs instead of the old smooth white noise blobs.
+float CellWalls(float2 q, float width) {
+    float2 base = floor(q), f = frac(q);
+    float a = 1e4, b = 1e4;
+    [unroll] for (int y = -1; y <= 1; ++y) {
+        [unroll] for (int x = -1; x <= 1; ++x) {
+            float2 o = float2(x,y), k = base + o;
+            float2 jitter = 0.15 + 0.7 * float2(ShoreHash(k), ShoreHash(k + 19.17));
+            float2 r = o + jitter - f;
+            float d = dot(r,r);
+            b = min(b, max(a,d)); a = min(a,d);
+        }
+    }
+    return 1-smoothstep(width, width+0.10, sqrt(b)-sqrt(a));
+}
+float FoamLace(float2 pos, float2 vel, float t, float footprint, float density) {
+    float2 q = pos - vel * (0.8+0.2*sin(t*0.5));
+    float coverage = saturate(density);
+    float2 warp = float2(ShoreNoise(q*0.12),ShoreNoise(q*0.12+13.7))-0.5;
+    q += warp*5.0;
+    float macro = ShoreNoise(q*0.21+4.0);
+    float meso = ShoreNoise(q*0.77+23.0);
+    float patchNoise = macro*0.58+meso*0.42;
+    float threshold = lerp(0.83,0.29,coverage);
+    float filled = smoothstep(threshold-0.09,threshold+0.09,patchNoise);
+    float body = filled*smoothstep(0.02,0.64,coverage);
+    float edge = smoothstep(threshold-0.23,threshold-0.07,patchNoise)*(1-filled);
+    float fine = 0.35;
+    [branch] if (footprint < 0.75 && coverage > 0.035) {
+        float wall = CellWalls(q*2.3,0.022+0.025*coverage);
+        fine = lerp(wall*smoothstep(0.27,0.7,ShoreNoise(q*4.1+7.7)),0.35,smoothstep(0.13,0.75,footprint));
+    }
+    float result = saturate(body + edge*fine*coverage*0.48 + coverage*0.045);
+    return lerp(result,coverage*0.64,smoothstep(1.5,7.0,footprint));
+}
+// Visual surf uses substantial coastline, not individual rocks, and does not invent solver depth.
+// A gently sloping visual shelf is a bounded fallback for old levels with abrupt seabed meshes.
+float SurfZone(float4 ground, float seaLevel) {
+    float d = ground.z;
+    float bedDepth = max(seaLevel-ground.x,0.0);
+    float virtualDepth = 0.25+0.065*d;
+    float dep = min(bedDepth,virtualDepth);
+    return smoothstep(2.0,9.0,d)*(1-smoothstep(95.0,165.0,d))
+         * smoothstep(0.015,0.5,dep)*(1-smoothstep(7.0,16.0,dep))
+         * (1-smoothstep(15.0,55.0,bedDepth));
+}
+float SurfPhase(float2 xz,float d,float t) {
+    return d*0.205 + t*1.12 + 0.85*sin(dot(xz,float2(0.043,0.031)))
+         + 0.52*sin(dot(xz,float2(-0.083,0.057)));
+}
+float SurfGroup(float2 xz,float t) {
+    return 0.52+0.48*smoothstep(-0.8,0.8,sin(dot(xz,float2(0.027,-0.023))+t*0.16));
+}
+float2 SurfBands(float phase) {
+    float age = frac(phase/6.283185307+0.065);
+    float front = smoothstep(0.005,0.065,age)*(1-smoothstep(0.13,0.25,age));
+    float tail = smoothstep(0.11,0.23,age)*(1-smoothstep(0.32,0.60,age));
+    return float2(front,tail);
+}
+// x = height, y = slope along the shore normal, z = active whitewater coverage.
+float3 SurfProfile(float2 xz, float4 terrain, float t, float footprint) {
+    float d = terrain.z;
+    float zone = SurfZone(terrain,eye.w);
+    if (zone <= 0.001) return 0;
+    float phase = SurfPhase(xz,d,t);
+    float group = SurfGroup(xz,t);
+    float a = min(1.1,0.23*(0.25+0.065*d))*zone*group;
+    float height = a*(cos(phase)+0.30*cos(2.0*phase));
+    float slope = -a*0.205*(sin(phase)+0.60*sin(2.0*phase));
+    float2 bands = SurfBands(phase);
+    float broken = 0.32+0.68*smoothstep(0.22,0.76,ShoreNoise(xz*0.12+float2(t*0.025,-t*0.016)));
+    float white = zone*broken*group*saturate(bands.x*1.1+bands.y*0.38);
+    white = lerp(white,zone*group*0.24,smoothstep(3.0,13.0,footprint));
+    return float3(height,slope,white);
+}
+// Local wake profile evaluated in world space. The wide, spreading wave packet
+// displaces the ocean mesh; small ripples and aerated streaks are shaded per pixel.
+// Aircraft segments are packed first, with negative width. No extra textures or passes.
+float4 Flyby(float2 xz, bool surfaceDetail) {
+    float height = 0, foam = 0, weights = 0;
+    float2 slope = 0;
+    uint count = min((uint)lighting.y,24u);
+    if (!count || any(xz<fly_bounds.xy) || any(xz>fly_bounds.zw)) return 0;
+    [loop] for (uint wi=0; wi<count; ++wi) {
+        float4 a=wake[wi*2], b=wake[wi*2+1];
+        float width=-b.w;
+        float reach=width*1.85+6.0;
+        if (any(xz < min(a.xy,a.zw)-reach) || any(xz > max(a.xy,a.zw)+reach)) continue;
+        float2 ab=a.zw-a.xy;
+        float u=saturate(dot(xz-a.xy,ab)/max(dot(ab,ab),1e-4));
+        float2 off=xz-a.xy-ab*u;
+        float r=length(off);
+        float age=max(0.0,lerp(b.x,b.y,u));
+        float fade=1-smoothstep(0.12,3.0,age);
+        float spread=width*(0.65+0.18*age)+1.2*age;
+        float radius=spread*1.55;
+        if (r>=radius || fade<=0) continue;
+        float q=r/max(radius,0.1);
+        float envelope=(1-q*q); envelope*=envelope;
+        float phase=(r-age*2.8)*0.72;
+        float amp=0.38*b.z*fade;
+        float wave=cos(phase)-0.30;
+        height+=amp*envelope*wave;
+        weights+=envelope;
+        if (surfaceDetail) {
+            float2 radial=off/max(r,0.10);
+            float derivative=-4*q*(1-q*q)/max(radius,0.1);
+            slope+=radial*amp*(derivative*wave-0.72*envelope*sin(phase));
+            float ripple=sin((r-age*3.4)*2.1)*0.14*b.z*fade*envelope;
+            slope+=radial*ripple;
+            // Twin turbulent streaks and softer aeration in their centre.
+            float belt=1-smoothstep(spread*0.13,spread*0.50,abs(r-spread*0.38));
+            float core=(1-smoothstep(0.0,spread*0.6,r))*0.40;
+            float streak=0.70+0.30*sin(dot(xz,float2(0.41,0.63))+age*2.0);
+            foam=max(foam,b.z*fade*fade*max(core,belt)*streak);
+        }
+    }
+    return float4(clamp(height/max(1.0,weights),-0.65,0.65),
+                  clamp(slope/max(1.0,weights),-0.8,0.8),saturate(foam));
+}
 VO vs(uint id : SV_VertexID) {
     uint gx = id % (G + 1), gz = id / (G + 1);
     float2 a = float2(gx, gz) / G * 2.0 - 1.0;
@@ -286,15 +552,22 @@ VO vs(uint id : SV_VertexID) {
     float d = length(xz - eye.xz);
     float3 o = 0;
     [unroll] for (uint c = 0; c < 3; c++) o += disp.SampleLevel(wrap, float3(xz * patch[c], c), 0).xyz * Fade(c, d);
-    // the breaking waves over it, as far as the grid can draw them
-    Breaker b;
-    float lift = 0;
-    if (BreakerAt(xz, fogp.z, b)) {
-        float2 pr = Profile(b.u, b.a, b.H, b.br * CurlLod(xz, b.H)) * b.on;
-        pr.y *= SwellLod(xz, b.H);
-        o += float3(b.dir.x * pr.x, pr.y, b.dir.y * pr.x);
-        lift = pr.y;
+    float weight;
+    float4 local = Coastal(xz, weight);
+    float lift = local.x * weight;
+    o.y = lerp(o.y, local.x, weight);
+    float atlasValid;
+    float4 terrain = ShoreData(xz,atlasValid);
+    float3 surfWave = SurfProfile(xz,terrain,fogp.z,0);
+    o.y += atlasValid*surfWave.x*(0.82-0.30*weight);
+    // The radial grid becomes coarse far from the camera; fade displacement there.
+    if (lighting.y > 0 && d < 600.0) {
+        float meshFade=1-smoothstep(180.0,600.0,d);
+        float wet=1-atlasValid*smoothstep(eye.w-0.15,eye.w+0.3,terrain.x);
+        o.y += Flyby(xz,false).x*meshFade*wet;
     }
+    // Velocity is not displacement. Retain a little fine wave detail but no artificial sideways mesh shift.
+    o.xz *= 1.0 - 0.88 * weight;
     VO v;
     v.w = float3(xz.x + o.x, eye.w + o.y, xz.y + o.z);
     v.flat = xz;
@@ -322,55 +595,16 @@ float GGX(float nh, float a) {
     float d = nh * nh * (a2 - 1.0) + 1.0;
     return a2 / (PI * d * d);
 }
-// the swash: the waterline moving up and down the beach, each wave's sheet of water running up past the sea's level and
-// sliding back below it, baring wet sand. Along the shore the waves arrive at different times and run up different
-// heights. x: the waterline now, a height over the sea level (below it: negative), y: the highest reach of this wave,
-// z: 1 while running up, falling to 0 as it slides back
+// The same advancing waterline controls the water mesh and the film over beach pixels.
 float3 Swash(float2 xz, float t) {
-    float2 q = xz * 0.045;
-    // one wave every 8 seconds everywhere, each stretch of beach offset from the next: a period of its own per place
-    // would drift its neighbours further apart every second, into a mess of waves out of step. 8 divides the clock's
-    // hour (3600 s), so the hourly wrap keeps the phase. The wave's number comes from the same count as its phase, so
-    // its height is chosen as it starts, not partway up the beach
-    float cyc = t / kWavePeriod + WaveOff(xz) + (ShoreNoise(q) - 0.5) * 0.12;  // as the breaking waves arrive
-    float ph = frac(cyc);
-    float top = fogp.w * (0.3 + 0.25 * ShoreNoise(q * 1.3 + float2(floor(cyc) * 3.1, 7.0)));
-    float up = 0.3;                                     // a quick run up, a slower slide back
-    float u = ph < up ? sin(ph / up * 1.5708) : 1.0 - smoothstep(up, 0.95, ph);
-    // the front scalloped, not one line along the whole beach
-    float scallop = (ShoreNoise(xz * 0.6 + t * 0.03) - 0.5) * 0.35 + (ShoreNoise(xz * 2.3) - 0.5) * 0.12;
-    float low = fogp.w * (0.1 + 0.08 * ShoreNoise(q * 0.9 + 3.0));  // how far below the sea's level it draws back
-    float line_ = -low + (top + low) * u + scallop * (top + low) * 0.5;
-    return float3(line_, top, ph < up ? 1.0 : 1.0 - smoothstep(up, 0.7, ph));
-}
-// Surf breaks where the seabed runs up to a shore, not over a sandbar or reef in open water: land (ground over the
-// sea's level, as the game's depth before the sea shows it) looked for around the water at p, out to as far as a beach
-// rising from this depth would be (12.5 units out for each unit deep, at least 25). 1 with land close by, less further
-// off, 0 with none seen; points off the screen tell nothing
-float LandNear(float3 p, float depth) {
-    float reach = max(25.0, depth * 12.5);
-    float best = 0;
-    [unroll] for (uint r = 1; r <= 3; r++) {
-        float radius = reach * float(r) / 3.0;
-        [unroll] for (uint k = 0; k < 8; k++) {
-            float a = (float(k) + 0.5 * float(r & 1)) * 0.785398;
-            float3 at = float3(p.x + cos(a) * radius, eye.w, p.z + sin(a) * radius);
-            float4 c = mul(vp, float4(at, 1.0));
-            if (c.w <= 0) continue;
-            float2 ndc = c.xy / c.w;
-            if (any(abs(ndc) >= 1.0)) continue;
-            int2 px = int2((ndc.x * 0.5 + 0.5) * size.x, (0.5 - ndc.y * 0.5) * size.y);
-            float d = scene_depth.Load(int3(px, 0));
-            if (!(d > 0 && d < 1)) continue;
-            float4 h = mul(inv_vp, float4(ndc, 1.0 - d, 1.0));
-            float3 g = h.xyz / h.w;
-            // above the sea, and there (not a hill far behind it on the same line of sight)
-            if (g.y > eye.w + 0.3 && length(g.xz - at.xz) < radius)
-                best = max(best, 1.0 - 0.6 * float(r - 1) / 2.0);
-        }
-        if (best > 0) break;
-    }
-    return best;
+    float weight;
+    float4 local = Coastal(xz, weight);
+    float tide = disp.SampleLevel(wrap, float3(xz * patch.x, 0), 0).y
+               + disp.SampleLevel(wrap, float3(xz * patch.y, 1), 0).y;
+    float valid;
+    float4 terrain = ShoreData(xz,valid);
+    float waterline = lerp(tide, local.x, weight) + valid*SurfProfile(xz,terrain,t,0).x*(0.82-0.30*weight);
+    return float3(waterline, max(0.12, abs(waterline) + 0.28 * local.w), saturate(local.w));
 }
 struct PO {
     float4 c : SV_Target0;
@@ -391,12 +625,15 @@ PO ps(VO i) {
     }
     // wakes: foam along the track of what skimmed the sea, spreading as it ages, and ripples running out from it
     float wake_foam = 0;
-    uint wn = uint(wakec.x);
-    for (uint wi = 0; wi < wn; wi++) {
+    uint wn = min((uint)wakec.x,24u);
+    if (all(i.flat>=boat_bounds.xy) && all(i.flat<=boat_bounds.zw))
+    for (uint wi = min((uint)lighting.y,wn); wi < wn; wi++) {
         float4 wa = wake[wi * 2], wb = wake[wi * 2 + 1];
+        float reach = wb.w * 2.5 * (0.6 + 0.9 * max(wb.x,wb.y));
+        if (any(i.flat < min(wa.xy,wa.zw)-reach) || any(i.flat > max(wa.xy,wa.zw)+reach)) continue;
         float2 ab = wa.zw - wa.xy;
-        float u = saturate(dot(p.xz - wa.xy, ab) / max(dot(ab, ab), 1e-4));
-        float2 off = p.xz - wa.xy - ab * u;
+        float u = saturate(dot(i.flat - wa.xy, ab) / max(dot(ab, ab), 1e-4));
+        float2 off = i.flat - wa.xy - ab * u;
         float r = length(off);
         float age = lerp(wb.x, wb.y, u);
         float width = wb.w * (0.6 + 0.9 * age);
@@ -408,27 +645,29 @@ PO ps(VO i) {
         float ring = sin(r * 1.6 - age * 9.0) * exp(-r / max(width, 0.1)) * wb.z * fade * 0.35;
         slope += (r > 1e-3 ? off / r : 0) * ring;
     }
-    float3 N = normalize(float3(-slope.x, 1.0, -slope.y));
-    // a breaking wave: its surface's normal from the cross-section, per pixel (beyond what the grid draws, the
-    // shading still shows it), the ocean's detail over it
-    Breaker brk;
-    bool have_brk = BreakerAt(i.flat, fogp.z, brk);
-    float lip_glow = 0;
-    if (have_brk) {
-        float e = 0.05 * brk.H, cl = CurlLod(i.flat, brk.H);
-        float2 p0 = Profile(brk.u - e, brk.a, brk.H, brk.br * cl) * brk.on;
-        float2 p1 = Profile(brk.u + e, brk.a, brk.H, brk.br * cl) * brk.on;
-        float2 T = float2(-2.0 * e + (p1.x - p0.x), p1.y - p0.y);  // along dir and up, as u grows
-        float2 n2 = normalize(float2(T.y, -T.x));
-        // gone where a pixel is wider than the wave's shape, or it would only sparkle
-        float foot = length(fwidth(i.flat));
-        n2 = normalize(lerp(float2(0, 1), n2, saturate(2.0 - foot / (0.3 * brk.H))));
-        float3 Nb = float3(brk.dir.x * n2.x, n2.y, brk.dir.y * n2.x);
-        N = normalize(Nb + (N - float3(0, 1, 0)) * max(n2.y, 0.3));
-        // the thin lip lets the light through
-        float curl = brk.br * smoothstep(0.3, 0.55, brk.a) * (1.0 - smoothstep(0.75, 0.95, brk.a));
-        lip_glow = curl * brk.on * exp(-Sq((brk.u - 0.2 * brk.H) / (0.6 * brk.H)));
+    float coastWeight;
+    float4 flow = Coastal(i.flat, coastWeight);
+    if (coastWeight > 0) slope = slope * (1 - 0.65 * coastWeight) + CoastSlope(i.flat) * coastWeight;
+    float atlasValid;
+    float4 terrain = ShoreData(i.flat,atlasValid);
+    float footprint = max(length(ddx(p.xz)), length(ddy(p.xz)));
+    if (lighting.y > 0) {
+        float4 fly = Flyby(i.flat,true);
+        float wet = 1-atlasValid*smoothstep(eye.w-0.15,eye.w+0.3,terrain.x);
+        slope += fly.yz*wet*(1-smoothstep(1.0,5.0,footprint));
+        wake_foam = max(wake_foam,fly.w*2.1*wet);
     }
+    float3 surfWave = 0;
+    [branch] if (atlasValid > 0 && terrain.z < 165.0) {
+        surfWave = SurfProfile(i.flat,terrain,fogp.z,footprint)*atlasValid;
+        float2 uv = (i.flat-shore.xy)*shore.z;
+        float2 stepUV = float2(shore.z*max(wakec.z,3.0),0);
+        float2 grad = float2(shore_map.SampleLevel(clamp_linear,uv+stepUV.xy,0).z-shore_map.SampleLevel(clamp_linear,uv-stepUV.xy,0).z,
+                             shore_map.SampleLevel(clamp_linear,uv+stepUV.yx,0).z-shore_map.SampleLevel(clamp_linear,uv-stepUV.yx,0).z);
+        slope += clamp(grad/max(2.0*max(wakec.z,3.0),0.01),-1.5,1.5)*surfWave.y*(0.82-0.30*coastWeight);
+    }
+    float3 N = normalize(float3(-slope.x, 1.0, -slope.y));
+    float lip_glow = coastWeight * flow.w * saturate(flow.x);
     N = normalize(lerp(N, float3(0, 1, 0), saturate(dist / 40000.0)));
     float nv = saturate(dot(N, V));
     float F = 0.02 + 0.98 * pow(1.0 - nv, 5.0);
@@ -442,19 +681,27 @@ PO ps(VO i) {
         float2 uv = float2(atan2(R.z, R.x) / (2.0 * PI) + 0.5, acos(clamp(R.y, -1.0, 1.0)) / PI);
         refl = env.SampleLevel(clamp_linear, uv, 0).rgb;
     } else {
-        refl = lerp(fogc.rgb, amb.rgb * sun.w * 0.6, saturate(R.y * 3.0));
+        refl = lerp(fogc.rgb, amb.rgb * 0.6, saturate(R.y * 3.0));
     }
+
+    // The sky environment contains HDR cloud radiance and can retain a bright legacy light at night.
+    // Limit only its night contribution, preserving hue, reflected cloud detail and the daytime sky.
+    float reflPeak = max(refl.r,max(refl.g,refl.b));
+    float3 nightRefl = refl * min(1.0,0.16/max(reflPeak,1e-5));
+    refl = lerp(refl,nightRefl,lighting.x);
 
     // the sun as a sphere light: the point on it nearest the reflected ray, energy renormalised (Karis 2013)
     float3 Ls = sun.xyz;
     float3 to_ray = dot(Ls, R) * R - Ls;
     float3 l = normalize(Ls + to_ray * saturate(sun_col.w / max(length(to_ray), 1e-5)));
-    const float rough = 0.07;
+    // Specular anti-aliasing: broaden the lobe when normal detail is sub-pixel.
+    float normalVariance = dot(ddx(N),ddx(N)) + dot(ddy(N),ddy(N));
+    float rough = sqrt(0.10*0.10 + min(0.12, normalVariance*0.35));
     float wide = saturate(rough + sun_col.w / 3.0);
     float sphere_norm = (rough / wide) * (rough / wide);
     float3 H = normalize(V + l);
     float Fs = 0.02 + 0.98 * pow(1.0 - saturate(dot(V, H)), 5.0);
-    float spec = GGX(saturate(dot(N, H)), rough) * sphere_norm * Fs / (4.0 * max(nv, 0.15)) * step(0.0, dot(N, l));
+    float spec = min(2.5, GGX(saturate(dot(N, H)), rough) * sphere_norm * Fs / (4.0 * max(nv, 0.15))) * step(0.0, dot(N, l));
 
     // the water itself (Rare): deep and subsurface colours, blended by view angle, sun direction and wave peaks
     float peak = saturate(i.peak * sss.w + lip_glow);
@@ -462,13 +709,13 @@ PO ps(VO i) {
     float k1 = 3.0 * peak * back;           // light through the back of a wave
     float k2 = 0.4 * pow(nv, 2.0);          // looking down into the water
     float s = saturate(k1 + k2 + 0.35 * peak);
-    float3 light = sunI * (0.3 + 0.7 * saturate(sun.y)) + amb.rgb * sun.w * 0.5;
+    float3 light = sunI * (0.3 + 0.7 * saturate(sun.y)) + amb.rgb * 0.5;
     float3 body = lerp(deep.rgb, sss.rgb, s) * light;
     float3 col = body * (1.0 - F) + refl * F + spec * sunI;
     // glitter: the sun caught by the small facets of the waves, sharp points of light within the broad highlight
     if (wakec.y > 0) {
         float g = pow(saturate(dot(R, sun.xyz)), 2500.0) * 30.0 * Fs * saturate(sun.y * 5.0);
-        col += sunI * g * (1.0 - saturate(dist / 6000.0));
+        col += sunI * min(g,0.035) * (1.0 - saturate(dist / 6000.0)) * (1-smoothstep(0.01,0.12,normalVariance));
     }
 
     // foam: where the waves fold, and along the shore by the depth of the water over what is under it
@@ -478,104 +725,74 @@ PO ps(VO i) {
     if (d > 0 && d < 1) {
         float2 ndc = float2(i.p.x * size.z * 2.0 - 1.0, 1.0 - i.p.y * size.w * 2.0);
         float4 h = mul(inv_vp, float4(ndc, 1.0 - d, 1.0));
-        float3 g = h.xyz / h.w;
+        float3 g = h.xyz / (abs(h.w) > 1e-7 ? h.w : 1e-7);
         shore_t = length(g - eye.xyz) - dist;
         depth = max(p.y - g.y, 0.0);  // straight down, so it does not change with the view's angle
         ground_y = g.y;
         ground_xz = g.xz;
+        if (shore_t < -0.1 || ground_y > eye.w + 1.4) {
+            shore_t = depth = 1e9;
+            ground_y = -1e9;
+            ground_xz = p.xz;
+        }
     }
     float t = fogp.z;
-    // the surf, as the shore's own: lines of breaking waves rolling in over the shallows parallel to the beach (the
-    // depth's contours), each torn into patches, fading as they run up; a bright swash line where the water ends,
-    // washing up and back; a lace of old foam between
-    float sw = fogp.w;  // how deep the surf reaches
-    float shallow = 1.0 - smoothstep(0.0, sw, depth);
-    float surf = 0;
-    // the waterline as the swash has it now: de, the water's depth over the ground counting that, at or under 0 the
-    // water has drawn back off this sand
-    // at the sand this pixel shows, as the swash pass has it, so the sea's edge and the sheet on the sand meet
-    float3 sw3 = Swash(ground_xz, t);
-    // from the sea's level, not the wave over it: the waves would cut the sand along their own jagged lines
+    float sw = fogp.w;
+    float atlasDepth = max(p.y-terrain.x, 0.0);
+    // Ray intersection can be far behind the water pixel; don't let it suppress coastal surf.
+    // Optical depth blends toward the world atlas when the ray hits a distant surface.
+    float screenConfidence = (depth < 1e8) ? 1-smoothstep(6.0,35.0,max(shore_t,0.0)) : 0;
+    float opticalDepth = lerp(lerp(60.0,atlasDepth,atlasValid),depth < 1e8 ? depth : 60.0,screenConfidence);
+    if (atlasValid <= 0 && depth < 1e8) opticalDepth = depth;
+    float shallow = 1-smoothstep(0.05, sw, opticalDepth);
+    float3 sw3 = float3(p.y-eye.w,0,flow.w);
+    if (depth < 6.0 && shore_t < 18.0) sw3 = Swash(ground_xz,t);
     float de = depth < 1e8 ? eye.w - ground_y + sw3.x : 1e9;
-    // drawn back, or a crest over the sand above the waterline: no water here, and no depth written, so the swash
-    // pass draws the wet sand
-    if (de <= 0) discard;
-    // the surf zone, where the waves break into foam on their way in: out to 9 times the shallows' depth (at 4.5 they
-    // only began breaking right at the beach), the lines forming faint far out and growing as they come in
-    // the depth there and the land near it from the shore map, straight down and fixed to the world: read from the
-    // screen, the surf came and went as the camera turned (land off the screen was not seen, and the depth was read
-    // along the view, not down)
-    float zone_depth = depth, land = -1;
-    if (shore.w > 0) {
-        float2 su = (p.xz - shore.xy) * shore.z;
-        if (all(su > 0.002) && all(su < 0.998)) {
-            float2 m = shore_map.SampleLevel(clamp_linear, su, 0);
-            zone_depth = max(eye.w - m.x, 0.0);
-            float reach = max(25.0, zone_depth * 12.5);
-            land = 1.0 - smoothstep(reach * 0.4, reach, m.y);
-        }
+    if (depth < 1e8 && de <= -0.08 && shore_t < 1.0) discard;
+    float surf = 0;
+    float density = flow.w * coastWeight * lerp(0.16,0.54,smoothstep(2.0,20.0,terrain.y));
+    // Coverage union retains both the advected solver foam and a coherent sub-grid breaker trail.
+    density = 1-(1-saturate(density))*(1-saturate(surfWave.z*1.25));
+    // When the static triangle cache has not supplied an atlas, visible shallow seabed
+    // can still give a weak, camera-dependent fallback. It is not a collision simulation.
+    if (atlasValid < 0.5 && screenConfidence > 0.4 && depth > 0.10 && depth < 5.5) {
+        float4 proxyTerrain = float4(eye.w-depth,depth*10.0,depth*10.0,0);
+        float fallback = SurfProfile(ground_xz,proxyTerrain,t,footprint).z;
+        density = max(density,fallback*0.45*screenConfidence*(1-atlasValid));
     }
-    float zone = 1.0 - smoothstep(sw * 0.5, sw * 6.0, zone_depth);
-    // no shore near: no surf (a sandbar or reef out in the open sea)
-    if (zone > 0) zone *= land >= 0 ? land : LandNear(p, depth);
-    // the breakers' own foam wherever they are, however deep the water under them
-    if (have_brk) zone = max(zone, brk.on);
-    // the finest foam (holes about a unit across) only where a pixel is small enough to show it: seen from the air it
-    // had become white speckle over the whole shallows, a cartoon's foam rather than the sea's (outside the branch:
-    // derivatives)
-    float fine = 1.0 - smoothstep(0.12, 0.5, length(fwidth(p.xz)));
-    if (zone > 0) {
-        float2 q = p.xz * 0.35;
-        float lace = lerp(0.5, ShoreNoise(q * 3.1 + float2(0, t * 0.08)), fine);
-        // breaking waves: long foam lines along the depth's contours, torn only here and there, each a bright crest
-        // with a broad wash of foam behind it, rolling in to the beach
-        float tear = saturate(ShoreNoise(p.xz * 0.048 + float2(t * 0.02, 0)) * 1.8 - 0.3);
-        tear *= 0.6 + 0.4 * ShoreNoise(p.xz * 0.16 - float2(0, t * 0.03));
-        // twelve lines across the zone, as far apart as before
-        float roll = frac(zone_depth / (sw * 9.0) * 12.0 + t * 0.12 + ShoreNoise(p.xz * 0.024) * 0.8);  // runs toward the beach
-        // foam as foam: see-through, full of holes at two scales, a thin denser crest and a thinning wash behind
-        float mid = ShoreNoise(q * 0.8 + float2(t * 0.05, -t * 0.03));
-        float holes = smoothstep(0.3, 0.75, lace * 0.55 + mid * 0.45);
-        float crest = 0.6 * smoothstep(0.0, 0.03, roll) * (1.0 - smoothstep(0.03, 0.2, roll)) * (0.45 + 0.55 * holes) +
-                      0.35 * smoothstep(0.03, 0.12, roll) * (1.0 - smoothstep(0.12, 0.65, roll)) * holes;
-        // the moving front: broken foam riding the waterline, bright as a wave comes in, thin as it slides back
-        float fw = 0.3 + 0.5 * sw3.z;
-        float big = ShoreNoise(q * 0.9 + float2(0, t * 0.06));  // foam in patches a few units across
-        float edge = smoothstep(0.0, 0.04, de) * (1.0 - smoothstep(fw * 0.35, fw, de)) * (0.45 + 0.55 * sw3.z);
-        edge *= smoothstep(0.2, 0.55, big + 0.25 * lace) * (0.4 + 0.35 * holes);
-        // the lace a wave leaves behind it, carried with the swash
-        float2 qs = q * 1.1 + float2(0, t * 0.08) + float2(sw3.x * 0.8, 0);
-        float trail = smoothstep(0.5, 0.8, ShoreNoise(qs)) * (1.0 - smoothstep(0.0, 2.0, de)) * 0.55;
-        float lines = crest * tear * smoothstep(0.0, 0.5, zone);
-        if (have_brk) {
-            // the breakers' whitewater: at the lip as it plunges or spills, then the broken wave's bore, thinning
-            // behind it, carried in with the wave
-            float broken = smoothstep(0.45, 0.65, brk.a);
-            // this wave's own foam: a weak wave's thinner, more holed and shorter, a strong one's dense and long
-            float v = brk.v;
-            holes = smoothstep(lerp(0.5, 0.2, v), lerp(0.85, 0.6, v), lace * 0.55 + mid * 0.45);
-            // faded out before the next wave's half (where u wraps), not cut off there
-            float behind = smoothstep(-0.6 * brk.H, 0.0, brk.u) * exp(-max(brk.u, 0.0) / (kWaveLen * lerp(0.12, 0.35, v))) *
-                           (1.0 - smoothstep(0.25, 0.48, brk.u / kWaveLen));
-            // and the foam the broken waves leave between them, thinning toward the shore as it is spent
-            float left = broken * (0.25 - 0.15 * smoothstep(0.7, 1.0, brk.a)) * smoothstep(0.35, 0.75, lace);
-            float top = smoothstep(0.35, 0.6, brk.a) * exp(-Sq((brk.u + 0.2 * brk.H) / (0.5 * brk.H)));
-            float spill = (1.0 - brk.br) * smoothstep(0.3, 0.6, brk.a) * exp(-Sq(brk.u / (0.9 * brk.H)));
-            lines = saturate(broken * behind * (0.45 + 0.55 * holes) + 0.7 * top * (0.5 + 0.5 * holes) +
-                             0.6 * spill * holes + left) * brk.on * lerp(0.3, 1.0, v);
-        } else if (land >= 0) {
-            lines = 0;  // the shore map's breakers are the only waves: none further out than they start
-        }
-        // foam in streaks and patches with water showing between, not a solid band
-        surf = saturate(lines * 0.7 + (edge * 0.8 + trail * 0.45) * step(0.001, shallow));
+    // Only a narrow, broken, moving contact accent. It must not become a white outline.
+    if (shallow > 0 && depth < 1e8) {
+        float noise = ShoreNoise(p.xz*0.32 + float2(t*0.09,-t*0.05));
+        float contact = (1-smoothstep(0.06,0.42,max(de,0.0))) * (1-smoothstep(0.05,1.15,shore_t));
+        float active = smoothstep(0.38,0.75,noise + 0.16*sw3.z);
+        density = max(density, contact * active * shallow * (0.035+0.15*sw3.z));
     }
-    float fm = saturate(smoothstep(0.25, 0.9, foam * deep.w) + saturate(wake_foam) * 0.85 + surf * saturate(deep.w));
-    float3 foam_col = 0.95 * (sunI * saturate(dot(N, sun.xyz) * 0.6 + 0.4) * 0.15 + amb.rgb * sun.w * 0.7);
-    // the shallows: brighter, greener water over the sand
-    // (a hint of it: stronger, the whole coast glowed a flat, poster-like cyan)
-    col = lerp(col, col * 0.75 + sss.rgb * light * 1.2, shallow * 0.4);
+    foam *= (1 - 0.82 * coastWeight) * lerp(0.18,1.0,smoothstep(2.0,18.0,terrain.y));
+    float amount = max(0.0,deep.w);
+    float combined = 1-exp(-(foam*0.64 + density*1.8 + wake_foam*0.75)*amount);
+    if (combined > 0.008) surf = FoamLace(i.flat, flow.yz, t, footprint, combined);
+    float fm = patch.w >= 4.5 ? 0 : saturate(surf);
+    // Foam scatters diffusely and is rougher than clear water, with no clipped pure-white outline.
+    float3 foam_col = float3(0.82,0.88,0.87) * (sunI * (0.018+0.025*saturate(dot(N,sun.xyz))) + amb.rgb * 0.07);
+    // Beer-Lambert transmission in game units: shallow water keeps the underlying terrain visible.
+    float3 trans = exp(-float3(0.34,0.16,0.095)*opticalDepth / max(nv,0.34));
+    float3 shallowBody = sss.rgb * light * float3(0.83,0.87,0.86);
+    col = lerp(col, shallowBody*(1-F)+refl*F+spec*sunI, shallow*0.40);
     col = lerp(col, foam_col, fm);
 
+    // Debug only: set to 1 for atlas coverage/distance/depth, 2 for foam sources.
+    int WATER_DEBUG_VIEW = (int)patch.w;
+    if (WATER_DEBUG_VIEW > 0 && WATER_DEBUG_VIEW < 5) {
+        PO debugOut;
+        float3 rgb = WATER_DEBUG_VIEW == 1
+            ? lerp(float3(0.75,0.0,0.75),float3(1-saturate(terrain.z/165.0),saturate(atlasDepth/30.0),coastWeight),atlasValid)
+            : WATER_DEBUG_VIEW == 2 ? float3(surfWave.z,saturate(flow.w*coastWeight),fm)
+            : WATER_DEBUG_VIEW == 3 ? lerp(float3(0.75,0,0.75),float3(1-saturate(terrain.y/165.0),1-saturate(terrain.z/165.0),terrain.w),atlasValid)
+            : lerp(float3(0.75,0,0.75),float3(SurfZone(terrain,eye.w),surfWave.z,saturate(atlasDepth/55.0)),atlasValid);
+        debugOut.c = float4(rgb,1);
+        debugOut.info = float4(N.x,N.z,0,i.p.z);
+        return debugOut;
+    }
     // the game's fog, as its terrain gets it
     // far out, into the sky's own colour just over the horizon this way, not the flat fog colour: that left a hard
     // line where the fogged sea met the sky
@@ -590,10 +807,9 @@ PO ps(VO i) {
         col = lerp(col, haze, far);
     }
     // see-through over the shallows, the sand showing through, clear at the water's very edge
-    float alpha = depth < 1e8 ? saturate(smoothstep(0.0, 0.3, de) * (0.4 + 0.6 * smoothstep(0.3, sw * 0.8, de)) + fm)
-                              : 1.0;
-    // soft where the water meets the sand along the view, not a hard cut
-    if (depth < 1e8) alpha *= smoothstep(0.0, 0.6, shore_t);
+    float opacity = saturate(1.0-dot(trans,float3(0.25,0.5,0.25)));
+    float alpha = depth < 1e8 ? lerp(saturate(F + opacity*(1-F)),1.0,fm) : 1.0;
+    if (depth < 1e8) alpha *= lerp(smoothstep(0.0,0.32,shore_t),smoothstep(0.0,0.08,shore_t),fm);
     // the caustics on the sand under the see-through shallows: light added to the water's colour so that, blended at
     // its alpha, it shows on the seabed behind it; strongest a little under the surface, none where foam covers it
     if (wakec.y > 0 && depth < 1e8) {
@@ -620,49 +836,47 @@ struct SO {
     float z : SV_Depth;  // the ground's own: tested against what the sea drew, so the sheet is not drawn over it
 };
 SO psswash(float4 sp : SV_Position) {
+    if (patch.w > 0.5) discard;
     float d = scene_depth.Load(int3(int2(sp.xy), 0));
     if (!(d > 0 && d < 1)) discard;
     float2 ndc = float2(sp.x * size.z * 2.0 - 1.0, 1.0 - sp.y * size.w * 2.0);
     float4 hh = mul(inv_vp, float4(ndc, 1.0 - d, 1.0));
     float3 g = hh.xyz / hh.w;
-    float h = g.y - eye.w;            // over the sea
+    float h = g.y - eye.w;
     float t = fogp.z;
-    float3 sw3 = Swash(g.xz, t);
-    float top = fogp.w * 0.6;
-    // only the ground near the sea, lying flat enough to be a beach (not a hull, a post, a trunk)
-    float3 n = cross(ddy(g), ddx(g));
-    float flat_ = abs(n.y) / max(length(n), 1e-6);
-    // below the sea's level too: sand a wave's trough bares in front of the water gets the sheet
-    if (h < -top || h > top * 1.15 || flat_ < 0.55) discard;
-    float dist = length(g - eye.xyz);
-    float3 sunI = sun_col.rgb * sun.w;
-    float3 light = sunI * (0.3 + 0.7 * saturate(sun.y)) + amb.rgb * sun.w * 0.5;
-    float2 q = g.xz * 0.35;
-    float lace = ShoreNoise(q * 1.1 + float2(0, t * 0.08));
-    float tear = ShoreNoise(q * 0.9 - float2(t * 0.04, 0));
+    float valid;
+    float4 terrain = ShoreData(g.xz,valid);
+    float3 n = cross(ddy(g),ddx(g));
+    float flatness = abs(n.y)/max(length(n),1e-6);
+    float footprint = max(length(ddx(g.xz)),length(ddy(g.xz)));
+    if (valid <= 0 || terrain.y > 28 || abs(terrain.x-g.y)>max(0.7,0.55/max(shore.z*1024.0,1e-6))
+        || h < -0.8 || h > 1.4 || flatness < 0.72) discard;
+    float weight;
+    float4 local = Coastal(g.xz,weight);
+    float3 sw3 = Swash(g.xz,t);
+    float dist = length(g-eye.xyz);
+    float3 sunI = sun_col.rgb*sun.w;
+    float3 light = sunI*(0.3+0.7*saturate(sun.y))+amb.rgb*0.5;
     float reach = sw3.x;
+    float under = reach-h;
+    float wet = (1-smoothstep(0.03,0.48,h-reach))*smoothstep(-0.8,-0.05,h)*0.18;
+    wet = max(wet, local.w*weight*0.20*(1-smoothstep(0.0,0.6,h-reach)));
     float4 o = 0;
-    // wet sand: darker where this wave has been, drying toward its highest reach
-    float wet = (1.0 - smoothstep(sw3.y * 0.5, sw3.y * 1.1, h)) * 0.2;
-    o = Over(o, 0, saturate(wet));
-    // the thin sheet itself, clear with a little of the shallows' colour, thinnest at its front
-    float under = reach - h;
-    if (under > 0) {
-        float thick = saturate(under / max(sw3.y * 0.5, 1e-3));
-        o = Over(o, sss.rgb * light * 1.4, 0.18 + 0.27 * thick + 0.35 * smoothstep(0.0, 1.0, -h));
-        // its foam: a bright front while running up, lace behind it that thins as it slides back
-        float fw = max(sw3.y * 0.3, 0.05);
-        float front = smoothstep(0.0, fw * 0.3, under) * (1.0 - smoothstep(fw * 0.3, fw, under));
-        front *= 0.55 + 0.45 * sw3.z;
-        front *= smoothstep(0.2, 0.55, tear + 0.3);
-        float foamy = smoothstep(0.5, 0.8, lace) * (0.35 + 0.5 * sw3.z) * (1.0 - thick * 0.5);
-        float3 foam_col = 0.95 * (sunI * 0.15 + amb.rgb * sun.w * 0.7);
-        o = Over(o, foam_col, saturate(front * (0.35 + 0.35 * lace) + foamy * 0.4));
+    o = Over(o,0,saturate(wet));
+    // The beach film is limited to genuinely inundated cells, not all low land.
+    if (under > 0.015 && h < 0.75) {
+        float thick = smoothstep(0.015,0.40,under);
+        o = Over(o,sss.rgb*light*0.65,0.06+0.19*thick);
+        float front = (1-smoothstep(0.035,0.20,under))*smoothstep(0.015,0.05,under);
+        float density = saturate((local.w*weight*0.24 + front*sw3.z*0.15)*deep.w);
+        float fm = FoamLace(g.xz,local.yz,t,footprint,density)*0.65;
+        float3 foam_col = float3(0.82,0.88,0.87)*(sunI*0.04+amb.rgb*0.07);
+        o = Over(o,foam_col,fm);
     }
-    // the game's fog, and gone far off where it would only shimmer
-    float keep = 1.0 - smoothstep(2500.0, 5000.0, dist);
-    if (fogp.x > fogc.w) keep *= saturate((fogp.x - dist) / (fogp.x - fogc.w));
-    o.a *= keep;
+    float keep = valid*(1-smoothstep(2000.0,4500.0,dist));
+    if (fogp.x > fogc.w) keep *= saturate((fogp.x-dist)/(fogp.x-fogc.w));
+    // Keep premultiplied RGB and alpha consistent while fading the overlay.
+    o *= keep;
     if (o.a < 1e-3) discard;
     float3 c = o.rgb / o.a;
     c = 1.0 - exp(-c * amb.w);
@@ -670,6 +884,62 @@ SO psswash(float4 sp : SV_Position) {
     so.c = float4(pow(c, 1.0 / 2.2), o.a);
     so.z = d;
     return so;
+}
+// Bounded, procedural ballistic coastal spray. Emit candidates from a world-aligned
+// grid near the camera; the current solver foam and sub-grid breakers gate emission.
+// No UAV, particle allocation or readback. A cosmetic pass, not a 3D fluid solver.
+struct SprayVO {
+    float4 p : SV_Position;
+    float2 uv : TEXCOORD0;
+    float opacity : TEXCOORD1;
+    float seed : TEXCOORD2;
+};
+SprayVO vsspray(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
+    SprayVO o;
+    o.p = float4(2,2,0,1); o.uv = 0; o.opacity = 0; o.seed = 0;
+    float2 tile = floor(eye.xz/5.0) + float2(iid%64,iid/64) - 32.0;
+    float seed = ShoreHash(tile+31.3);
+    float2 source = (tile + float2(ShoreHash(tile+5.1),ShoreHash(tile+9.7)))*5.0;
+    float valid;
+    float4 ground = ShoreData(source,valid);
+    if (valid <= 0 || ground.y > 120.0 || ground.x > eye.w+0.12 || wakec.w <= 0) return o;
+    float weight;
+    float4 flow = Coastal(source,weight);
+    float depth = max(eye.w+flow.x-ground.x,0.0);
+    if (depth < 0.04 || depth > 15.0) return o;
+    float strength = saturate((flow.w*weight + SurfProfile(source,ground,fogp.z,0).z*0.55)*deep.w);
+    if (strength < 0.20 || seed > strength*0.85) return o;
+    float age = frac(fogp.z*(0.8+0.4*seed)+ShoreHash(tile+77.0));
+    float upspeed = 2.0+2.4*strength;
+    float height = max(0.0,upspeed*age-4.9*age*age);
+    if (height <= 0.025) return o;
+    float2 wind = float2(0.8,0.6);
+    float2 drift = (flow.yz*0.45 + wind*(0.4+seed))*age;
+    float3 center = float3(source.x+drift.x, eye.w+flow.x+height, source.y+drift.y);
+    float3 view = eye.xyz-center;
+    float dist = length(view);
+    view /= max(dist,0.01);
+    float3 right = cross(float3(0,1,0),view);
+    right = dot(right,right)>1e-5 ? normalize(right) : float3(1,0,0);
+    float3 up = normalize(cross(view,right));
+    float2 corner = float2((vid&1)?1.0:-1.0,(vid&2)?1.0:-1.0);
+    float radius = (0.16+0.44*age)*(0.7+strength);
+    float3 pos = center + right*corner.x*radius + up*corner.y*radius*0.85;
+    float4 clip = mul(vp,float4(pos,1));
+    clip.z = clip.w-clip.z;
+    o.p = clip; o.uv = corner; o.seed = seed;
+    o.opacity = saturate(strength*wakec.w*0.28) * smoothstep(0.0,0.10,age)
+              * (1-smoothstep(0.48,1.0,age)) * (1-smoothstep(100.0,280.0,dist));
+    if (fogp.x > fogc.w) o.opacity *= saturate((fogp.x-dist)/(fogp.x-fogc.w));
+    return o;
+}
+float4 psspray(SprayVO i) : SV_Target0 {
+    float r = dot(i.uv,i.uv);
+    float a = exp(-3.4*r)*(1-smoothstep(0.5,1.0,r))*i.opacity;
+    a *= 0.5+0.5*ShoreNoise(i.uv*9.0+i.seed*27.0);
+    if (a < 0.004) discard;
+    float3 lit = float3(0.82,0.88,0.90)*(sun_col.rgb*sun.w*0.085 + amb.rgb*0.22);
+    return float4(pow(saturate(1-exp(-lit*amb.w)),1.0/2.2),a);
 }
 )";
 
@@ -705,6 +975,7 @@ cbuffer W : register(b0) {
     row_major float4x4 vp;
     row_major float4x4 inv_vp;
     float4 eye, grid, patch, sun, sun_col, amb, fogc, fogp, deep, sss, size;
+    float4 shore, wakec, wake[48], lighting;
 };
 struct O { float4 p : SV_Position; };
 O vs(uint id : SV_VertexID) {
@@ -726,6 +997,10 @@ float4 ps(O i) : SV_Target {
     float d = depth.Load(int3(px, 0));
     if (abs(d - w.w) > 1e-7) discard;  // drawn over since
     float3 p = WorldAt(i.p.xy, d);
+    float viewDist=length(eye.xyz-p);
+    float range=lighting.z>=1.5?30000.0:lighting.z>=0.5?10000.0:4000.0;
+    float weight=lighting.z>=1.5?1.0:1-smoothstep(range*0.5,range,viewDist);
+    if(weight<=0) discard;
     float3 V = normalize(eye.xyz - p);
     float3 N = float3(w.x, sqrt(saturate(1.0 - w.x * w.x - w.y * w.y)), w.y);
     float3 R = reflect(-V, N);
@@ -734,7 +1009,7 @@ float4 ps(O i) : SV_Target {
     r.Origin = p + float3(0, 0.2, 0);
     r.Direction = R;
     r.TMin = 0.1;
-    r.TMax = 30000.0;
+    r.TMax = range;
     RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE> q;
     q.TraceRayInline(scene, 0, 0x01, r);
     q.Proceed();
@@ -762,7 +1037,7 @@ float4 ps(O i) : SV_Target {
         n = dot(n, n) > 0 ? normalize(n) : float3(0, 1, 0);
         if (dot(n, R) > 0) n = -n;
         float ndl = saturate(dot(n, sun.xyz));
-        if (ndl > 0) {
+        if (ndl > 0 && sun.w > 0.001 && lighting.z >= 0.5) {
             RayDesc sr;
             sr.Origin = h + n * 0.3;
             sr.Direction = sun.xyz;
@@ -775,11 +1050,13 @@ float4 ps(O i) : SV_Target {
             if (sq.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ndl = 0;
         }
         const float3 albedo = float3(0.2, 0.19, 0.15);
-        float3 lin = albedo * (sun_col.rgb * ndl + amb.rgb * 0.7) * 2.5;
+        // The fallback hit must obey the same light budget as the water surface.
+        // Divide by the original 22 calibration to preserve daytime fallback brightness.
+        float3 lin = albedo * (sun_col.rgb * (sun.w/22.0) * ndl + amb.rgb * (0.7/22.0)) * 2.5;
         col = pow(1.0 - exp(-lin * amb.w), 1.0 / 2.2);
     }
     float3 base = colour.Load(int3(px, 0)).rgb;
-    return float4(lerp(base, col, saturate(w.z)), 1);
+    return float4(lerp(base, col, saturate(w.z)*weight), 1);
 }
 )";
 
@@ -787,8 +1064,11 @@ struct SimConstants {
     float time, gravity, chop, foam_decay;
     float wind_x, wind_z, wind_speed, amp;
     float patch0, patch1, patch2, dt;
-    float foam_bias, foam_gain, damp, pad;
+    float foam_bias, foam_gain, damp, history;
+    float origin[2], cell, sea;
+    float shift[2], first, unused;
 };
+static_assert(sizeof(SimConstants) == 24 * sizeof(float));
 
 }  // namespace
 
@@ -797,13 +1077,15 @@ bool ModernWater::Init(ID3D12Device* dev, ID3D12CommandQueue* queue, const Devic
     dev_ = dev;
     release_ = std::move(release);
     std::string err;
-    ComPtr<ID3DBlob> init, time, ffth, fftv, assemble;
+    ComPtr<ID3DBlob> init, time, ffth, fftv, assemble, flow, coast;
     init.Attach(dxc::Compile(kSimHlsl, "csinit", "cs_6_0", err));
     if (init) time.Attach(dxc::Compile(kSimHlsl, "cstime", "cs_6_0", err));
     if (time) ffth.Attach(dxc::Compile(kSimHlsl, "csffth", "cs_6_0", err));
     if (ffth) fftv.Attach(dxc::Compile(kSimHlsl, "csfftv", "cs_6_0", err));
     if (fftv) assemble.Attach(dxc::Compile(kSimHlsl, "csassemble", "cs_6_0", err));
-    if (assemble) vs_.Attach(dxc::Compile(kDrawHlsl, "vs", "vs_6_0", err));
+    if (assemble) flow.Attach(dxc::Compile(kSimHlsl, "csflow", "cs_6_0", err));
+    if (flow) coast.Attach(dxc::Compile(kSimHlsl, "cscoast", "cs_6_0", err));
+    if (coast) vs_.Attach(dxc::Compile(kDrawHlsl, "vs", "vs_6_0", err));
     if (vs_) ps_.Attach(dxc::Compile(kDrawHlsl, "ps", "ps_6_0", err));
     if (ps_) swash_vs_.Attach(dxc::Compile(kDrawHlsl, "vsswash", "vs_6_0", err));
     if (swash_vs_) swash_ps_.Attach(dxc::Compile(kDrawHlsl, "psswash", "ps_6_0", err));
@@ -815,24 +1097,39 @@ bool ModernWater::Init(ID3D12Device* dev, ID3D12CommandQueue* queue, const Devic
         LOGE("modern water: shader compile failed: %s", err.c_str());
         return false;
     }
+    spray_vs_.Attach(dxc::Compile(kDrawHlsl, "vsspray", "vs_6_0", err));
+    if (spray_vs_) spray_ps_.Attach(dxc::Compile(kDrawHlsl, "psspray", "ps_6_0", err));
+    if (!spray_ps_) {
+        LOGE("modern water: optional coastal spray shader unavailable: %s", err.c_str());
+        spray_vs_.Reset();
+    }
     auto serialize = [&](const D3D12_ROOT_SIGNATURE_DESC& d, ComPtr<ID3D12RootSignature>& out) {
         ComPtr<ID3DBlob> rs, rerr;
         return SUCCEEDED(D3D12SerializeRootSignature(&d, D3D_ROOT_SIGNATURE_VERSION_1, &rs, &rerr)) &&
                SUCCEEDED(dev_->CreateRootSignature(0, rs->GetBufferPointer(), rs->GetBufferSize(),
                                                   IID_PPV_ARGS(&out)));
     };
-    // simulation: t0 t1, u0 u1, b0 16 constants
+    // Two input fields, two outputs, FFT displacement, simulation constants and the draw wake buffer.
     {
         D3D12_DESCRIPTOR_RANGE srv{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 0, 0, 0};
         D3D12_DESCRIPTOR_RANGE uav{D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 2, 0, 0, 0};
-        D3D12_ROOT_PARAMETER params[3] = {};
+        D3D12_DESCRIPTOR_RANGE wave{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 2, 0, 0};
+        D3D12_ROOT_PARAMETER params[5] = {};
         params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[0].DescriptorTable = {1, &srv};
         params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[1].DescriptorTable = {1, &uav};
         params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-        params[2].Constants = {0, 0, 16};
-        D3D12_ROOT_SIGNATURE_DESC d{3, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+        params[2].Constants = {0, 0, 24};
+        params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params[3].DescriptorTable = {1, &wave};
+        params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+        params[4].Descriptor = {1, 0};
+        D3D12_STATIC_SAMPLER_DESC sampler{};
+        sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+        sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+        sampler.MaxLOD = D3D12_FLOAT32_MAX;
+        D3D12_ROOT_SIGNATURE_DESC d{5, params, 1, &sampler, D3D12_ROOT_SIGNATURE_FLAG_NONE};
         if (!serialize(d, cs_root_)) return false;
         auto make = [&](ID3DBlob* b, ComPtr<ID3D12PipelineState>& out) {
             D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
@@ -841,12 +1138,13 @@ bool ModernWater::Init(ID3D12Device* dev, ID3D12CommandQueue* queue, const Devic
             return SUCCEEDED(CreateComputeCached(dev_.Get(), pd, &out));
         };
         if (!make(init.Get(), cs_init_) || !make(time.Get(), cs_time_) || !make(ffth.Get(), cs_fft_h_) ||
-            !make(fftv.Get(), cs_fft_v_) || !make(assemble.Get(), cs_assemble_))
+            !make(fftv.Get(), cs_fft_v_) || !make(assemble.Get(), cs_assemble_) ||
+            !make(flow.Get(), cs_flow_) || !make(coast.Get(), cs_coast_))
             return false;
     }
-    // drawing: b0 (a root CBV), t0-t4, s0 linear wrap, s1 linear clamp
+    // drawing: b0 (a root CBV), t0-t5, s0 linear wrap, s1 linear clamp
     {
-        D3D12_DESCRIPTOR_RANGE srv{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 5, 0, 0, 0};
+        D3D12_DESCRIPTOR_RANGE srv{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 6, 0, 0, 0};
         D3D12_ROOT_PARAMETER params[2] = {};
         params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
         params[0].Descriptor = {0, 0};
@@ -870,6 +1168,9 @@ bool ModernWater::Init(ID3D12Device* dev, ID3D12CommandQueue* queue, const Devic
         !MakeArray(disp_[1], DXGI_FORMAT_R16G16B16A16_FLOAT, kCascades) ||
         !MakeArray(deriv_, DXGI_FORMAT_R16G16B16A16_FLOAT, kCascades))
         return false;
+    coast_ready_ = MakeArray(coast_[0], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, kShoreN) &&
+                   MakeArray(coast_[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, kShoreN);
+    if (!coast_ready_) LOGR("modern water: coastal buffers unavailable, using open water and depth foam");
     // the grid's indices, two triangles a quad
     {
         std::vector<uint32_t> idx;
@@ -928,14 +1229,14 @@ bool ModernWater::Init(ID3D12Device* dev, ID3D12CommandQueue* queue, const Devic
         if (refl_ps_ && !serialize(d, refl_root_)) refl_root_.Reset();
         refl_timer_.Init(dev_.Get(), queue);
     }
-    LOGR("modern water: ready (FFT ocean, %u cascades of %u^2), ray traced reflections %s", kCascades, kN,
+    LOGR("modern water: ready (JONSWAP FFT, %u cascades of %u^2), ray traced reflections %s", kCascades, kN,
          refl_root_ ? "available" : "unavailable");
     return true;
 }
 
-bool ModernWater::MakeArray(Tex& t, DXGI_FORMAT fmt, uint32_t layers) {
+bool ModernWater::MakeArray(Tex& t, DXGI_FORMAT fmt, uint32_t layers, uint32_t n) {
     D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
-    D3D12_RESOURCE_DESC d = Array(fmt, kN, layers);
+    D3D12_RESOURCE_DESC d = Array(fmt, n, layers);
     t.state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     return SUCCEEDED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, t.state, nullptr,
                                                    IID_PPV_ARGS(&t.res)));
@@ -953,19 +1254,28 @@ void ModernWater::To(ID3D12GraphicsCommandList* cl, Tex& t, D3D12_RESOURCE_STATE
     t.state = s;
 }
 
-void ModernWater::Simulate(ID3D12GraphicsCommandList* cl, const Views& views, uint32_t& slot, double seconds) {
+void ModernWater::Simulate(ID3D12GraphicsCommandList* cl, const Views& views, uint32_t& slot, double seconds, float level) {
     const app::Settings& set = app::Get();
     SimConstants c{};
-    float dt = last_seconds_ < 0 ? 0.0f : float(std::clamp(seconds - last_seconds_, 0.0, 0.1));
-    last_seconds_ = seconds;
+    const bool reset = last_seconds_ < 0 || seconds < last_seconds_ || seconds - last_seconds_ > 1.0;
+    float dt = reset ? 0.0f : float(std::clamp(seconds - last_seconds_, 0.0, 0.1));
+    if (reset) { coast_valid_ = false; last_coast_seconds_ = -1; }
+    const float wanted_wind = wind_ > 0 ? wind_ : float(set.water_wind);
+    const uint32_t ocean_hz=effects_budget::Rate(set.ocean_hz,false), coast_hz=effects_budget::Rate(set.coast_hz,true);
+    const bool fft_due = reset || !sim_frame_ || !ocean_hz ||
+        seconds - last_seconds_ + 1e-6 >= 1.0 / ocean_hz || spectrum_wind_ != wanted_wind ||
+        sim_chop_ != set.water_choppiness || sim_foam_ != set.water_foam;
+    const bool coast_due = !coast_valid_ || !coast_hz || last_coast_seconds_ < 0 ||
+        seconds - last_coast_seconds_ + 1e-6 >= 1.0 / coast_hz ||
+        shore_x0_ != coast_x_ || shore_z0_ != coast_z_ || shore_cell_ != coast_cell_ || std::abs(level-coast_level_) >= 0.05f;
     c.time = float(std::fmod(seconds, 3600.0));
     c.gravity = 9.81f;
     c.chop = float(set.water_choppiness) / 100.0f;
-    c.foam_decay = 0.6f;
+    c.foam_decay = 0.34f;
     c.wind_x = 0.8f;
     c.wind_z = 0.6f;
     c.wind_speed = wind_ > 0 ? wind_ : float(set.water_wind);
-    c.amp = 0.0017f;  // Phillips A: significant wave height about 0.2 V^2 / g (docs/SEA_OF_THIEVES_WATER.md)
+    c.amp = 0.0076f;  // dimensionless JONSWAP energy scale
     c.patch0 = kPatch[0];
     c.patch1 = kPatch[1];
     c.patch2 = kPatch[2];
@@ -973,6 +1283,14 @@ void ModernWater::Simulate(ID3D12GraphicsCommandList* cl, const Views& views, ui
     c.foam_bias = 0.35f + 0.5f * float(set.water_foam) / 100.0f;
     c.foam_gain = 4.0f;
     c.damp = 0.05f;
+    c.first = sim_frame_ == 0 || reset ? 1.0f : 0.0f;
+    c.origin[0] = shore_x0_;
+    c.origin[1] = shore_z0_;
+    c.cell = shore_cell_;
+    c.sea = level;
+    c.history = coast_valid_ && coast_cell_ == shore_cell_ && std::abs(level-coast_level_) < 0.05f ? 1.0f : 0.0f;
+    c.shift[0] = std::round((shore_x0_ - coast_x_) / shore_cell_);
+    c.shift[1] = std::round((shore_z0_ - coast_z_) / shore_cell_);
 
     auto cpu = [&](uint32_t k) { return D3D12_CPU_DESCRIPTOR_HANDLE{views.cpu.ptr + SIZE_T(k) * views.inc}; };
     auto gpu = [&](uint32_t k) { return D3D12_GPU_DESCRIPTOR_HANDLE{views.gpu.ptr + UINT64(k) * views.inc}; };
@@ -1016,8 +1334,11 @@ void ModernWater::Simulate(ID3D12GraphicsCommandList* cl, const Views& views, ui
         cl->ResourceBarrier(1, &b);
     };
     cl->SetComputeRootSignature(cs_root_.Get());
-    cl->SetComputeRoot32BitConstants(2, 16, &c, 0);
+    cl->SetComputeRoot32BitConstants(2, 24, &c, 0);
+    cl->SetComputeRootConstantBufferView(4, cb_drawn_);
     const uint32_t g8 = kN / 8;
+    uint32_t cur = sim_frame_ ? (sim_frame_ - 1) & 1 : 0;
+    if (fft_due) {
     if (!made_spectrum_ || spectrum_wind_ != c.wind_speed) {
         dispatch(cs_init_.Get(), nullptr, 1, f32, nullptr, 1, f32, &h0_, kCascades, f32, nullptr, 1, f32, g8, g8,
                  kCascades);
@@ -1032,9 +1353,46 @@ void ModernWater::Simulate(ID3D12GraphicsCommandList* cl, const Views& views, ui
              1, f32, kN, 1, kCascades * 2);
     dispatch(cs_fft_v_.Get(), &spec_[1], kCascades * 2, f32, nullptr, 1, f32, &spec_[0], kCascades * 2, f32, nullptr,
              1, f32, kN, 1, kCascades * 2);
-    uint32_t cur = sim_frame_ & 1, prev = cur ^ 1;
-    dispatch(cs_assemble_.Get(), &spec_[0], kCascades * 2, f32, &disp_[prev], kCascades, f16, &disp_[cur], kCascades,
+    cur = sim_frame_ & 1;
+    uint32_t prev = cur ^ 1;
+    dispatch(cs_assemble_.Get(), &spec_[0], kCascades * 2, f32, sim_frame_ ? &disp_[prev] : nullptr, kCascades, f16, &disp_[cur], kCascades,
              f16, &deriv_, kCascades, f16, g8, g8, kCascades);
+    ++sim_frame_;
+    last_seconds_ = seconds;
+    sim_chop_ = set.water_choppiness;
+    sim_foam_ = set.water_foam;
+    }
+    if (!set.coastal_simulation) { coast_valid_ = false; last_coast_seconds_ = -1; }
+    if (set.coastal_simulation && shore_have_ && coast_ready_ && coast_due) {
+        dt = last_coast_seconds_ < 0 ? 0.0f : float(std::clamp(seconds - last_coast_seconds_, 0.0, 0.1));
+        last_coast_seconds_ = seconds;
+        To(cl, disp_[cur], read);
+        srv(slot, &disp_[cur], kCascades, f16);
+        cl->SetComputeRootDescriptorTable(3, gpu(slot));
+        ++slot;
+        // At 3 m per cell, h <= 15 m and |u| <= 5 m/s, a 50 ms step keeps the
+        // two-dimensional Courant number below one. Limit catch-up after a hitch.
+        const unsigned steps = dt > 0.05f ? 2 : 1;
+        c.dt = dt / float(steps);
+        for (unsigned i = 0; i < steps; ++i) {
+            cl->SetComputeRoot32BitConstants(2, 24, &c, 0);
+            dispatch(cs_flow_.Get(), &shore_, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, c.history ? &coast_[0] : nullptr, 1,
+                     f16, &coast_[1], 1, f16, nullptr, 1, f16, kShoreN / 8, kShoreN / 8, 1);
+            dispatch(cs_coast_.Get(), &shore_, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, &coast_[1], 1, f16, &coast_[0], 1,
+                     f16, nullptr, 1, f16, kShoreN / 8, kShoreN / 8, 1);
+            c.shift[0] = c.shift[1] = 0;
+            c.history = 1;
+        }
+        if (!coast_valid_) LOGR("modern water: GPU shallow water and foam advection active, %ux%u", kShoreN, kShoreN);
+        coast_valid_ = true;
+        coast_x_ = shore_x0_;
+        coast_z_ = shore_z0_;
+        coast_cell_ = shore_cell_;
+        coast_level_ = level;
+        const auto both = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        To(cl, coast_[0], both);
+        To(cl, shore_, both);
+    }
     To(cl, disp_[cur], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     To(cl, deriv_, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
@@ -1177,16 +1535,16 @@ void ModernWater::CopyDepth(ID3D12GraphicsCommandList* cl, ID3D12Resource* depth
     have_depth_copy_ = true;
 }
 
-ID3D12PipelineState* ModernWater::Pipeline(DXGI_FORMAT fmt, bool swash) {
-    if (swash && !swash_ps_) return nullptr;
-    auto& pso = (swash ? swash_psos_ : psos_)[uint32_t(fmt)];
+ID3D12PipelineState* ModernWater::Pipeline(DXGI_FORMAT fmt, bool swash, bool spray) {
+    if ((swash && !swash_ps_) || (spray && !spray_ps_)) return nullptr;
+    auto& pso = (spray ? spray_psos_ : swash ? swash_psos_ : psos_)[uint32_t(fmt)];
     if (pso) return pso.Get();
     D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
     d.pRootSignature = root_.Get();
-    d.VS = swash ? D3D12_SHADER_BYTECODE{swash_vs_->GetBufferPointer(), swash_vs_->GetBufferSize()}
-                 : D3D12_SHADER_BYTECODE{vs_->GetBufferPointer(), vs_->GetBufferSize()};
-    d.PS = swash ? D3D12_SHADER_BYTECODE{swash_ps_->GetBufferPointer(), swash_ps_->GetBufferSize()}
-                 : D3D12_SHADER_BYTECODE{ps_->GetBufferPointer(), ps_->GetBufferSize()};
+    ID3DBlob* vertex = spray ? spray_vs_.Get() : swash ? swash_vs_.Get() : vs_.Get();
+    ID3DBlob* pixel = spray ? spray_ps_.Get() : swash ? swash_ps_.Get() : ps_.Get();
+    d.VS = {vertex->GetBufferPointer(), vertex->GetBufferSize()};
+    d.PS = {pixel->GetBufferPointer(), pixel->GetBufferSize()};
     auto& b = d.BlendState.RenderTarget[0];
     b.BlendEnable = TRUE;  // see-through only at the shore's edge
     b.SrcBlend = D3D12_BLEND_SRC_ALPHA;
@@ -1204,13 +1562,18 @@ ID3D12PipelineState* ModernWater::Pipeline(DXGI_FORMAT fmt, bool swash) {
     d.DepthStencilState.DepthEnable = TRUE;
     d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
     d.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;  // reversed depth: nearer is greater
-    if (swash) {  // at the ground's depth as the game had it before the sea: where the sea drew nearer, not drawn
+    if (swash || spray) {  // overlay effects must not write depth
         d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
     }
     d.DSVFormat = kDepthFormat;
     d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     d.BlendState.IndependentBlendEnable = TRUE;
-    d.BlendState.RenderTarget[1].RenderTargetWriteMask = swash ? 0 : D3D12_COLOR_WRITE_ENABLE_ALL;  // the info, unblended
+    auto& aux = d.BlendState.RenderTarget[1];
+    aux.SrcBlend = aux.SrcBlendAlpha = D3D12_BLEND_ONE;
+    aux.DestBlend = aux.DestBlendAlpha = D3D12_BLEND_ZERO;
+    aux.BlendOp = aux.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+    aux.LogicOp = D3D12_LOGIC_OP_NOOP;
+    d.BlendState.RenderTarget[1].RenderTargetWriteMask = (swash || spray) ? 0 : D3D12_COLOR_WRITE_ENABLE_ALL;  // the info, unblended
     d.NumRenderTargets = 2;
     d.RTVFormats[0] = fmt;
     d.RTVFormats[1] = kInfoFormat;
@@ -1223,7 +1586,7 @@ ID3D12PipelineState* ModernWater::Pipeline(DXGI_FORMAT fmt, bool swash) {
 }
 
 void ModernWater::SetShore(std::vector<float> rg, float x0, float z0, float cell) {
-    if (rg.size() != size_t(kShoreN) * kShoreN * 2) return;
+    if (rg.size() != size_t(kShoreN) * kShoreN * 4) return;
     shore_new_ = std::move(rg);
     shore_next_[0] = x0;
     shore_next_[1] = z0;
@@ -1233,14 +1596,13 @@ void ModernWater::SetShore(std::vector<float> rg, float x0, float z0, float cell
 
 void ModernWater::UploadShore(ID3D12GraphicsCommandList* cl) {
     if (!shore_dirty_) return;
-    shore_dirty_ = false;
     if (!shore_.res) {
         D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
         D3D12_RESOURCE_DESC d{};
         d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
         d.Width = d.Height = kShoreN;
         d.DepthOrArraySize = d.MipLevels = 1;
-        d.Format = DXGI_FORMAT_R32G32_FLOAT;
+        d.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
         d.SampleDesc.Count = 1;
         shore_.state = D3D12_RESOURCE_STATE_COPY_DEST;
         if (FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, shore_.state, nullptr,
@@ -1249,7 +1611,7 @@ void ModernWater::UploadShore(ID3D12GraphicsCommandList* cl) {
             return;
         }
     }
-    const UINT pitch = kShoreN * 8;  // a multiple of 256, as a copy's rows must be
+    const UINT pitch = kShoreN * 16;  // a multiple of 256, as a copy's rows must be
     D3D12_HEAP_PROPERTIES up{D3D12_HEAP_TYPE_UPLOAD};
     D3D12_RESOURCE_DESC bd{};
     bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
@@ -1269,9 +1631,9 @@ void ModernWater::UploadShore(ID3D12GraphicsCommandList* cl) {
     D3D12_TEXTURE_COPY_LOCATION dst{shore_.res.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
     dst.SubresourceIndex = 0;
     D3D12_TEXTURE_COPY_LOCATION src{buf.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
-    src.PlacedFootprint.Footprint = {DXGI_FORMAT_R32G32_FLOAT, kShoreN, kShoreN, 1, pitch};
+    src.PlacedFootprint.Footprint = {DXGI_FORMAT_R32G32B32A32_FLOAT, kShoreN, kShoreN, 1, pitch};
     cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-    To(cl, shore_, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    To(cl, shore_, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     // the last upload's buffer may still be read by a frame in flight
     if (shore_up_ && release_) release_(std::move(shore_up_));
     shore_up_ = std::move(buf);
@@ -1279,34 +1641,43 @@ void ModernWater::UploadShore(ID3D12GraphicsCommandList* cl) {
     shore_z0_ = shore_next_[1];
     shore_cell_ = shore_next_[2];
     shore_have_ = true;
+    shore_dirty_ = false;
     std::vector<float>().swap(shore_new_);
 }
 
-void ModernWater::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, const Views& views,
+bool ModernWater::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, const Views& views,
                        D3D12_CPU_DESCRIPTOR_HANDLE rtv, DXGI_FORMAT fmt, D3D12_CPU_DESCRIPTOR_HANDLE dsv, uint32_t w,
                        uint32_t h, ID3D12Resource* env, const Params& p) {
-    if (!w || !h) return;
+    if (!w || !h) return false;
     ID3D12PipelineState* pso = Pipeline(fmt);
-    if (!pso) return;
+    if (!pso) return false;
+    if (!EnsureInfo(w, h)) {
+        LOGE("modern water: reflection info target allocation failed");
+        return false;
+    }
     timer_.Begin(cl, frame);
     UploadShore(cl);
     uint32_t slot = 0;
-    Simulate(cl, views, slot, p.seconds);
-    uint32_t cur = sim_frame_ & 1;
-    sim_frame_++;
 
     // constants
     struct {
         float vp[16], inv_vp[16], eye[4], grid[4], patch[4], sun[4], sun_col[4], amb[4], fogc[4], fogp[4], deep[4],
-            sss[4], size[4], shore[4], wakec[4], wake[kWakes * 8];
+            sss[4], size[4], shore[4], wakec[4], wake[kWakes * 8], lighting[4], fly_bounds[4], boat_bounds[4];
     } c{};
     static_assert(sizeof(c) <= kCbSize);
+    static_assert(offsetof(decltype(c), wakec) == 20 * 16);
+    static_assert(offsetof(decltype(c), wake) == 21 * 16);
+    static_assert(offsetof(decltype(c), lighting) == 69 * 16);
     std::memcpy(c.vp, p.vp, sizeof(c.vp));
     std::memcpy(c.inv_vp, p.inv_vp, sizeof(c.inv_vp));
     for (int k = 0; k < 3; k++) c.eye[k] = p.eye[k];
     c.eye[3] = p.sea_level;
     // the grid follows the camera, out to past the fog
-    float radius = std::clamp(p.fog_end > p.fog_start ? p.fog_end * 1.3f : 30000.0f, 8000.0f, 120000.0f);
+    // Keep the legacy path unchanged. With modern fog, the overlay owns the distance
+    // attenuation, but the sea mesh must extend beyond its fully fogged region.
+    float extent = p.fog_end > p.fog_start ? p.fog_end * 1.3f : 30000.0f;
+    if (p.horizon_fog_distance > 0) extent = std::max(30000.0f, p.horizon_fog_distance * 1.3f);
+    float radius = std::clamp(extent, 8000.0f, 120000.0f);
     // centred on the camera without steps: a step would move the far, coarse vertices across the waves at once, which
     // shows as the sea jumping a dozen times a second at flying speed
     c.grid[0] = p.eye[0];
@@ -1314,33 +1685,61 @@ void ModernWater::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, const View
     c.grid[2] = radius;
     c.grid[3] = 7.4f;  // growth: cells about 0.7 units across at the centre for 30000
     for (int k = 0; k < 3; k++) c.patch[k] = 1.0f / kPatch[k];
-    float len = std::sqrt(p.sun[0] * p.sun[0] + p.sun[1] * p.sun[1] + p.sun[2] * p.sun[2]);
-    if (len <= 0) len = 1;
-    float lin[3], top = 1e-3f;
-    for (int k = 0; k < 3; k++) top = std::max(top, lin[k] = Linear(p.sun_col[k]));
+    static const int debug_view = [] { const char* v = std::getenv("XBE_WATER_DEBUG");
+        return v ? std::clamp(std::atoi(v),0,5) : 0; }();
+    c.patch[3] = float(debug_view);
+    const float len = std::sqrt(p.sun[0] * p.sun[0] + p.sun[1] * p.sun[1] + p.sun[2] * p.sun[2]);
+    const bool validSun = std::isfinite(len) && len > 1e-6f;
+    float lin[3], top = 1e-3f, guestSun = 0, guestAmbient = 0;
+    for (int k = 0; k < 3; k++) {
+        const float sc = std::isfinite(p.sun_col[k]) ? std::clamp(p.sun_col[k],0.0f,1.0f) : 0.0f;
+        const float ac = std::isfinite(p.ambient[k]) ? std::clamp(p.ambient[k],0.0f,1.0f) : 0.0f;
+        top = std::max(top, lin[k] = Linear(sc));
+        guestSun = std::max(guestSun, sc);
+        guestAmbient = std::max(guestAmbient, ac);
+        c.sun[k] = validSun ? p.sun[k] / len : (k == 1 ? 1.0f : 0.0f);
+    }
+    static const float forceNight = [] {
+        const char* v = std::getenv("XBE_WATER_NIGHT");
+        if (!v || !*v) return -1.0f;
+        char* end = nullptr;
+        float x = std::strtof(v, &end);
+        return end != v && *end == '\0' && std::isfinite(x) && x >= 0 && x <= 1 ? x : -1.0f;
+    }();
+    const WaterLighting light = EvaluateWaterLighting(c.sun[1], validSun ? guestSun : 0.0f, guestAmbient,
+                                                        p.sky_night, p.overcast, p.cloud_coverage, forceNight);
     const float exposure = ModernSky::kExposure;
     for (int k = 0; k < 3; k++) {
-        c.sun[k] = p.sun[k] / len;
-        c.sun_col[k] = 0.65f + 0.35f * lin[k] / top;  // as the modern sky tints its sun
-        c.amb[k] = Linear(p.ambient[k]);
-        // the fog colour as radiance, so that after exposure it is the game's colour again
+        c.sun_col[k] = 0.65f + 0.35f * lin[k] / top;
+        const float ac = std::isfinite(p.ambient[k]) ? p.ambient[k] : 0.0f;
+        c.amb[k] = Linear(ac) * light.ambientScale;
+        // Fog is the game's own color; don't arbitrarily darken the horizon relative to the sky.
         c.fogc[k] = -std::log(1.0f - std::min(Linear(p.fog[k]), 0.995f)) / exposure;
     }
-    c.sun[3] = 22.0f;
+    c.sun[3] = light.direct;
+    c.lighting[0] = light.night;
+    c.lighting[2] = float(effects_budget::Reflections(app::Get().reflection_quality));
+    // Log changes, not every draw. Useful if a painted night map is misclassified by weather auto.
+    static float loggedNight = -2.0f, loggedDirect = -2.0f;
+    if (std::abs(light.night-loggedNight) > 0.08f || std::abs(light.direct-loggedDirect) > 2.0f) {
+        LOGR("modern water lighting: night %.2f (sky %.2f, override %.2f), sunY %.2f, guest sun %.2f, guest ambient %.2f, direct %.2f, ambient scale %.2f, overcast %.2f",
+             light.night,p.sky_night,forceNight,c.sun[1],guestSun,guestAmbient,light.direct,light.ambientScale,p.overcast);
+        loggedNight = light.night; loggedDirect = light.direct;
+    }
     c.sun_col[3] = 0.035f;  // a large sun for a broad, low highlight (Rare: "a large low sun reflection")
     c.amb[3] = exposure;
     c.fogc[3] = p.fog_start;
     c.fogp[0] = p.fog_end;
     c.fogp[1] = env ? 1.0f : 0.0f;
     c.fogp[2] = float(std::fmod(p.seconds, 3600.0));
-    c.fogp[3] = 3.5f;  // how deep the surf and the shallows reach (units of water over the ground)
+    c.fogp[3] = 5.0f;  // how deep the surf and the shallows reach (units of water over the ground)
     // the scattering a little less green and bright: the sea had looked painted turquoise
-    const float deep[3] = {0.0015f, 0.0075f, 0.014f}, sss[3] = {0.013f, 0.058f, 0.058f};
+    const float deep[3] = {0.0020f, 0.0068f, 0.0125f}, sss[3] = {0.010f, 0.034f, 0.039f};
     for (int k = 0; k < 3; k++) {
         c.deep[k] = deep[k];
         c.sss[k] = sss[k];
     }
-    c.deep[3] = float(app::Get().water_foam) / 50.0f;
+    c.deep[3] = float(app::Get().water_foam) / 70.0f;
     c.sss[3] = 0.35f;
     c.size[0] = float(w);
     c.size[1] = float(h);
@@ -1353,13 +1752,31 @@ void ModernWater::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, const View
         c.shore[3] = 1.0f;
     }
     uint32_t wn = p.wakes ? std::min(p.wake_count, kWakes) : 0;
+    c.wakec[2] = shore_have_ && coast_ready_ && app::Get().coastal_simulation ? shore_cell_ : 0;
     c.wakec[0] = float(wn);
     c.wakec[1] = app::Get().water_caustics ? 1.0f : 0.0f;
+    c.wakec[3] = app::Get().water_spray ? std::min(2.0f, float(app::Get().spray_strength) / 125.0f) : 0.0f;
     if (wn) std::memcpy(c.wake, p.wakes, wn * 8 * sizeof(float));
+    for (uint32_t j=0; j<wn && c.wake[j*8+7]<0; ++j) c.lighting[1] += 1.0f;
+    for (float* bounds : {c.fly_bounds,c.boat_bounds}) {
+        bounds[0]=bounds[1]=1e30f; bounds[2]=bounds[3]=-1e30f;
+    }
+    for(uint32_t j=0;j<wn;++j) {
+        const float* f=c.wake+j*8;
+        const bool fly=j<uint32_t(c.lighting[1]);
+        float* b=fly?c.fly_bounds:c.boat_bounds;
+        const float reach=fly?-f[7]*1.85f+6.0f:f[7]*2.5f*(0.6f+0.9f*std::max(f[4],f[5]));
+        for(int k=0;k<2;++k) {
+            b[k]=std::min(b[k],std::min(f[k],f[k+2])-reach);
+            b[k+2]=std::max(b[k+2],std::max(f[k],f[k+2])+reach);
+        }
+    }
     uint32_t cs = frame % kCbSlots;
     std::memcpy(cb_map_ + cs * kCbSize, &c, sizeof(c));
     cb_drawn_ = cb_->GetGPUVirtualAddress() + cs * kCbSize;
     drawn_frame_ = frame;
+    Simulate(cl, views, slot, p.seconds, p.sea_level);
+    uint32_t cur = (sim_frame_ - 1) & 1;
 
     // views: displacement, slopes, the depth copy, the environment
     auto cpu = [&](uint32_t k) { return D3D12_CPU_DESCRIPTOR_HANDLE{views.cpu.ptr + SIZE_T(k) * views.inc}; };
@@ -1384,25 +1801,24 @@ void ModernWater::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, const View
     ev.Texture2D.MipLevels = 1;
     dev_->CreateShaderResourceView(env, &ev, cpu(slot + 3));
     D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
-    sv.Format = DXGI_FORMAT_R32G32_FLOAT;
+    sv.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
     sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
     sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     sv.Texture2D.MipLevels = 1;
     dev_->CreateShaderResourceView(shore_have_ ? shore_.res.Get() : nullptr, &sv, cpu(slot + 4));
+    sv.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    dev_->CreateShaderResourceView(coast_valid_ ? coast_[0].res.Get() : nullptr, &sv, cpu(slot + 5));
 
     cl->SetGraphicsRootSignature(root_.Get());
     cl->SetPipelineState(pso);
     cl->SetGraphicsRootConstantBufferView(0, cb_->GetGPUVirtualAddress() + cs * kCbSize);
     cl->SetGraphicsRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE{views.gpu.ptr + UINT64(slot) * views.inc});
     D3D12_CPU_DESCRIPTOR_HANDLE rtvs[2] = {rtv, {}};
-    bool info = EnsureInfo(w, h);
-    if (info) {
-        To(cl, info_, D3D12_RESOURCE_STATE_RENDER_TARGET);
-        rtvs[1] = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
-        const float zero[4] = {};
-        cl->ClearRenderTargetView(rtvs[1], zero, 0, nullptr);
-    }
-    cl->OMSetRenderTargets(info ? 2 : 1, rtvs, FALSE, &dsv);
+    To(cl, info_, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    rtvs[1] = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+    const float zero[4] = {};
+    cl->ClearRenderTargetView(rtvs[1], zero, 0, nullptr);
+    cl->OMSetRenderTargets(2, rtvs, FALSE, &dsv);
     D3D12_VIEWPORT vpt{0, 0, float(w), float(h), 0, 1};
     D3D12_RECT sc{0, 0, LONG(w), LONG(h)};
     cl->RSSetViewports(1, &vpt);
@@ -1418,7 +1834,16 @@ void ModernWater::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, const View
             cl->DrawInstanced(3, 1, 0, 0);
         }
     }
+    // Optional bounded spray: 4096 candidates, 4 vertices each, only low over the coast.
+    if (app::Get().coastal_spray && c.patch[3] == 0 && coast_valid_ && c.wakec[3] > 0 && p.eye[1]-p.sea_level < 220.0f) {
+        if (ID3D12PipelineState* sp = Pipeline(fmt, false, true)) {
+            cl->SetPipelineState(sp);
+            cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            cl->DrawInstanced(4, 64*64, 0, 0);
+        }
+    }
     timer_.End(cl);
+    return true;
 }
 
 }  // namespace gpu

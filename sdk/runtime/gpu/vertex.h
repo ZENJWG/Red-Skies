@@ -42,6 +42,10 @@ struct Assembled {
     bool pretransformed = false;    // FVF XYZRHW
     float x_min = 0, x_max = 0;     // pretransformed: the screen x range of the draw's vertices
     float y_min = 0, y_max = 0;     // and its y range
+    uint64_t mesh_upload_id = 0;   // unique generated buffer contents, only for immutable upload reuse
+    uint64_t mesh_revision = 0;     // invalidate cached RT geometry on live OBJ edits
+    uint64_t mesh_alias_source_key = 0; // original native LOD key, independent coast/air collectors
+    uint64_t mesh_source_key = 0;   // source identity of a matched replacement (RSM or OBJ)
     uint64_t decode = 0;            // VertexDecode per register, 4 bits each
     std::array<VertexElement, 16> elements{};
     std::array<VertexBuffer, 16> buffers{};
@@ -56,6 +60,9 @@ struct Assembled {
 
 // the FVF bits translated to the register layout the XDK's declarations use
 void FvfInputs(uint32_t fvf, VertexShader& out);
+
+// Only the register mask and decoding used by a programmable vertex shader.
+bool PreviewVertexLayout(const State& s, Assembled& out);
 
 // false when there is nothing to draw
 // indices: the title's 16 bit indices, null for an unindexed draw

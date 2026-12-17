@@ -28,6 +28,7 @@
 #include <unordered_map>
 
 #include "gpu/gpu_timer.h"
+#include "gpu/airflow.h"
 #include "gpu/terrain_mist.h"
 #include "gpu/weather.h"
 
@@ -52,16 +53,22 @@ struct CloudConstants {
     // x and z, 1 / its span, the mist on high ground (0 none); the highest ground, the mist's thickness above the
     // ground (units), 0, the mist lying in valleys
     float mist[8];
-    // the level's own painted clouds (d3d12 fills it in): their colour as a tint on the modern clouds' light (linear,
-    // luminance 1), and how much of it they take
+    // Measured cloud colour in display RGB and a flag indicating a valid palette.
     float paint[4];
 };
 
 class ModernSky {
 public:
     using ReleaseFn = std::function<void(Microsoft::WRL::ComPtr<ID3D12Resource>)>;
+    void WarmPipelines(DXGI_FORMAT fmt) {
+        Pipeline(kHalfFormat, Pass::March);
+        Pipeline(fmt, Pass::Composite);
+        Pipeline(kHalfFormat, Pass::Env);
+        Pipeline(fmt, Pass::Overlay);
+    }
     bool Init(ID3D12Device* dev, ID3D12CommandQueue* queue, const DeviceCaps& caps, ReleaseFn release);
     bool Ready() const { return made_; }
+    void ResetHistory() { have_prev_ = false; }
 
     // HLSL declaring Texture3D base_noise (t2), detail_noise (t3), SamplerState wrap (s0), cbuffer Cloud (b1),
     // CloudSegment(origin, direction, max) and CloudDensity(p, full)
@@ -77,6 +84,7 @@ public:
         float ambient[3];  // c6
         float fog[3];      // fog colour, 0 to 1
         float vp[16];      // View x Projection, row major: next frame reprojects with it
+        airflow::Volume air; // world-space aircraft/airship wakes
     };
     // kViews descriptors in the shader visible heap for Draw's views
     static constexpr uint32_t kViews = 12;
@@ -106,6 +114,7 @@ public:
     // CPU from a copy of the base noise read back once after it is made; -1 until that copy is in, or with the
     // clouds off. For the contrails: vapour behind the planes only in clouds
     float DensityAt(const float p[3], const CloudConstants& c) const;
+    float MistDensityAt(const float p[3], const CloudConstants& c, float ground, float stand, float edge) const;
     const GpuTimer& Timer() const { return timer_; }
     const GpuTimer& OverlayTimer() const { return timer_overlay_; }
     // the sky around the camera (linear, R16G16B16A16_FLOAT, longitude across from -pi, latitude down from straight
@@ -120,14 +129,14 @@ public:
     static constexpr uint32_t kOverlayViews = 8;
     void Overlay(ID3D12GraphicsCommandList* cl, uint32_t frame, D3D12_CPU_DESCRIPTOR_HANDLE rtv, DXGI_FORMAT fmt,
                  const Views& views, uint32_t w, uint32_t h, const float vp[16],
-                 float fog_distance);
+                 const float inv_depth_vp[16], float fog_distance);
 
 private:
     static constexpr uint32_t kSkyConstants = 56;
     static constexpr uint32_t kCbSlots = 8;
     // a slot: the cloud constants (b1's first 160 bytes), then the frame's light (SkyLight) the sky's shaders read
     // after them
-    static constexpr uint32_t kCbSlotSize = 512;
+    static constexpr uint32_t kCbSlotSize = 1024;
     struct SkyLight {
         float amb_mid[4], amb_cirrus[4], amb_alto[4], amb_low[4];
         float str_bot[4], str_top[4], str_cirrus[4], str_alto[4], str_low[4], str_eye[4];

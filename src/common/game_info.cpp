@@ -88,8 +88,10 @@ void Pad(int port, input::Pad& pad) {
 void Ui(double fps) {
     achievements::Frame();
     kbm::Ui();
+    launcher::DrawOverlay();
+    gpu::g_clean_view = free_cam::Wanted();
+    if (gpu::g_clean_view) return;
     fps_overlay::Draw(fps);
-    launcher::DrawOverlay();  // Insert: the settings over the game
     achievements::Draw();     // the achievement popup, over everything
 }
 

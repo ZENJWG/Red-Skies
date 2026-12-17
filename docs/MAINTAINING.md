@@ -45,6 +45,8 @@ Requirements are in the README ("Building from source"). `build.bat` does everyt
 
 ## Releasing a fix
 
+See [the 1.23.0 release checklist](RELEASE_CHECKLIST.md) for the source archive inventory, validation scope and asset policy. Keep vendor licenses with their DLLs.
+
 1. Bump `project(VERSION)` in CMakeLists.txt (patch number for fixes).
 2. Commit the fork (if `sdk/` changed), push it, commit this repository with the new pin.
 3. `powershell -ExecutionPolicy Bypass -File tools\make_release.ps1 -NoBuild` (after a build) writes

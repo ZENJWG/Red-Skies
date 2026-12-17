@@ -60,7 +60,7 @@ private:
         const Point* b;
         float weight;
     };
-    void Pieces(std::vector<Piece>& out, float now) const;
+    void Pieces(std::vector<Piece>& out, double now) const;
     std::vector<Box> boxes_;
     std::vector<Object> objects_;
     std::vector<std::vector<Point>> orphans_;  // trails of objects no longer seen, until they fade

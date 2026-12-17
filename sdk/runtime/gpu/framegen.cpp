@@ -46,6 +46,7 @@ public:
     uint32_t Frames(const std::string& s) const override { return DlssgFrames(s); }
     void Marker(FrameMarker m, uint32_t f) override { DlssgMarker(m, f); }
     void Sleep(uint32_t f) override { DlssgSleep(f); }
+    bool RetainsResources() const override { return true; }
     bool Frame(const FrameGenInputs* in) override { return DlssgFrame(in); }
     void BeforeResize() override { DlssgFrame(nullptr); }
     bool VsyncOk() const override { return DlssgVsyncOk(); }
@@ -163,6 +164,7 @@ public:
             if (fails_++ < 4) LOGW("FSR frame generation: configure failed (%u)", r);
             return false;
         }
+        on_ = true;  // configure enabled interpolation, even if prepare below fails
         const UpscaleInputs& cam = in->cam;
         Camera cm = Decompose(cam.vp);
         float sx, sy;
@@ -194,7 +196,6 @@ public:
             if (fails_++ < 4) LOGW("FSR frame generation: prepare failed (%u)", r);
             return false;
         }
-        on_ = true;
         last_ = r;
         return true;
     }
@@ -340,8 +341,7 @@ public:
     }
     const char* Name() const override { return name_.c_str(); }
     uint32_t Frames(const std::string& s) const override {
-        uint32_t n = s == "4x" ? 3 : s == "3x" ? 2 : 1;
-        return std::min(n, max_);
+        return RequestedFrames(s, max_);
     }
     void Marker(FrameMarker m, uint32_t frame) override {
         static const xell_latency_marker_type_t kMarker[] = {XELL_SIMULATION_START,   XELL_SIMULATION_END,
@@ -469,7 +469,7 @@ private:
 
 std::unique_ptr<FrameGen> MakeFrameGen(const FrameGenDesc& d, ComPtr<IDXGISwapChain1>& swap) {
     enum Kind { Dlss, Fsr, Xess };
-    auto make = [&](Kind k) -> std::unique_ptr<FrameGen> {
+    auto create = [&](Kind k) -> std::unique_ptr<FrameGen> {
         switch (k) {
             case Dlss: return Dlssg::Make(d, swap);
 #if XBE_HAVE_FIDELITYFX
@@ -480,6 +480,23 @@ std::unique_ptr<FrameGen> MakeFrameGen(const FrameGenDesc& d, ComPtr<IDXGISwapCh
 #endif
             default: return nullptr;
         }
+    };
+    auto make = [&](Kind k) {
+        auto generator = create(k);
+        if (!generator || !swap) return std::unique_ptr<FrameGen>{};
+        // DLSS super resolution still needs one Streamline Present per frame when another
+        // vendor owns interpolation. DLSS-G already created its chain via the proxy factory.
+        if (k != Dlss && StreamlineActive()) {
+            void* chain = swap.Get();
+            if (StreamlineUpgrade(&chain)) {
+                swap.Detach();  // the proxy takes the original reference
+                swap.Attach(static_cast<IDXGISwapChain1*>(chain));
+                LOGR("streamline: tracking presents on %s", generator->Name());
+            } else {
+                LOGR("streamline: unable to track presents on %s", generator->Name());
+            }
+        }
+        return generator;
     };
     Kind first = Fsr;
     if (d.want == "dlss") first = Dlss;
@@ -497,7 +514,7 @@ std::unique_ptr<FrameGen> MakeFrameGen(const FrameGenDesc& d, ComPtr<IDXGISwapCh
         }
     }
     swap.Reset();
-    LOGW("frame generation: none can run on this PC");
+    LOGR("frame generation: no compatible generator, presenting rendered frames only");
     return nullptr;
 }
 

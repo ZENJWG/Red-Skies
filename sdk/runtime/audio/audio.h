@@ -8,6 +8,9 @@ constexpr uint32_t kRate = 48000;
 // the console's speaker bins: front left, front right, centre, sub, back left, back right
 constexpr uint32_t kChannels = 6;
 
+// Open the device alongside renderer setup. Mixing waits for StartOutput.
+void PrepareOutput();
+
 // starts the platform output, which pulls interleaved float frames of kChannels from render.
 // Returns once the device is open and IsSurround is known.
 void StartOutput(std::function<void(float* out, uint32_t frames)> render);

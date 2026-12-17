@@ -58,14 +58,12 @@ void DumpScreen(const TextureDesc& d, const uint8_t* guest, const uint32_t* pale
 
 // Ready moves the image into out; the first ask starts loading it off the calling thread.
 // None: replacement off, no pack image for key, or its file did not load
-Lookup Take(uint64_t key, Image& out);
-// preload_textures: any image decoded and not taken yet, for the renderer to put on the GPU ahead of its first draw;
-// false when none is waiting
-bool TakeDecoded(uint64_t& key, Image& out);
+// immediate: decode matched screen art before its first draw, even if a worker was queued.
+Lookup Take(uint64_t key, Image& out, bool immediate = false);
 // the pack's images, and how many of them are still being decoded
 size_t PackFiles();
 // material maps: <name>_rs beside (or anywhere under) the pack's images, named for the same texture: R the normal's x,
-// G its y (up, as OpenGL), B roughness, A metallic (none without alpha). Its key for Take and TakeDecoded, 0 when the
+// G its y (up, as OpenGL), B roughness, A metallic (none without alpha). Its key for Take, 0 when the
 // texture has none; and how many the pack holds
 uint64_t MaterialKey(uint64_t key);
 size_t MaterialMaps();

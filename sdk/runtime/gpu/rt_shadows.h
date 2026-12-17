@@ -3,7 +3,7 @@
 //
 // The renderer hands over each opaque world draw as it is drawn: its object space positions (v0) and the World rows
 // the title keeps in c14-c16. They are moved to world space on the CPU and kept by a key of the World rows and a
-// sample of the draw's indices and positions. A draw met in kStaticFrames frames is static: once off screen it is
+// sample of the draw's indices and positions (full source identity/revision for generated terrain). A draw met in kStaticFrames frames is static: once off screen it is
 // kept for kRetainSeconds, so hills and buildings behind or beside the camera still cast shadows into view. A kept draw
 // inside the view frustum that the game did not draw this frame (a LOD swap, a moved object) is dropped. Each frame
 // the drawn and the kept are built into one bottom level acceleration structure (fast build) under a single identity
@@ -66,6 +66,15 @@ class RtShadows {
 public:
     using ReleaseFn = std::function<void(Microsoft::WRL::ComPtr<ID3D12Resource>)>;
     // false when the GPU (DXR 1.1, SM 6.5) or DXC cannot; release takes resources still in flight
+    void WarmBuild(ID3D12GraphicsCommandList* cl);
+    bool WarmTraceTarget(uint32_t w, uint32_t h) { return EnsureTraced(w, h); }
+    void WarmPipelines(DXGI_FORMAT fmt, bool soft) {
+        Pipeline(fmt, 0);
+        if (soft) {
+            Pipeline(DXGI_FORMAT_R16G16B16A16_FLOAT, 1);
+            Pipeline(fmt, 2);
+        }
+    }
     bool Init(ID3D12Device* dev, const DeviceCaps& caps, ReleaseFn release);
 
     // a world draw's triangles; world: rows 0 to 2 of its World matrix (3 x 4), acting on column vectors.
@@ -76,7 +85,11 @@ public:
                  const UvMap* uv = nullptr);
     // triangles drawn this frame, the kept ones not yet counted
     size_t Triangles() const { return frame_tris_; }
+    bool ShadowDrawn() const { return shadow_drawn_; }
+    const char* Failure() const { return failure_; }
     void Clear();  // the next frame's draws
+    // Drop CPU-retained casters after pack changes. GPU resources remain fence-owned.
+    void ForgetGeometry() { cache_.clear(); }
 
     static constexpr uint32_t kStaticFrames = 3;     // frames a draw is met in, unchanged, before it is kept off screen
     // how long an off screen draw is kept: in seconds, not frames, which at 240 fps lasted only 7.5 s, and hills
@@ -86,10 +99,13 @@ public:
 
     struct Params {
         float inv_vp[16];  // inverse(View x Projection), row major, acting on column vectors
+        float inv_depth_vp[16];  // inverse of the jittered, reversed-depth projection
+        float inv_shadow_vp[16]; // same inverse, translated to camera-relative space
+        float depth_vp[16];      // jittered forward projection for screen-space GI reprojection
         float sun[4];      // xyz toward the sun (normalized here), w the colour factor in shadow (0 black, 1 none)
         float eye[4];      // xyz the camera, w 1 for the debug view (XBE_RT_DEBUG)
         float vp[16];      // View x Projection, row major, acting on column vectors: what is on screen
-        // soft shadows: the sun's angular radius (radians), rays a pixel, the frame number (the noise moves), 1 on
+        // soft shadows: the sun's angular radius (radians), rays a pixel, reserved, 1 on
         float soft[4] = {0, 0, 0, 0};
     };
     // builds the scene and draws the shadow over rtv (w x h). depth_srv: 3 views in the bound shader visible heap, the
@@ -116,12 +132,14 @@ public:
 
     // the static draws kept (met in kStaticFrames frames, not too old) within radius of (x, z), as world space
     // triangles, 9 floats each: the land, rocks and buildings, without the planes; for the terrain mist's height field
-    void StaticTriangles(float x, float z, float radius, std::vector<float>& out) const;
+    void StaticTriangles(float x, float z, float radius, std::vector<float>& out, bool coastal = false) const;
     // diagnostics, since the last Clear; kept_ the off screen draws in the last Apply, and their triangles
     uint32_t draws_ = 0, skipped_ = 0, repeats_ = 0, kept_ = 0, cutout_draws_ = 0;
     // skipped_ by why: no texture coordinate found, a texture coordinate or a position not readable, an empty mask
     uint32_t skip_no_uv_ = 0, skip_uv_ = 0, skip_pos_ = 0, skip_mask_ = 0;
     size_t kept_tris_ = 0;
+    uint64_t scene_reuses_ = 0, scene_builds_ = 0;
+    uint64_t opaque_blas_reuses_ = 0, cutout_blas_reuses_ = 0;
 
 private:
     static constexpr int kSlots = 3;  // the renderer's frames in flight
@@ -129,6 +147,7 @@ private:
         Microsoft::WRL::ComPtr<ID3D12Resource> upload;  // positions, indices, the instance
         uint8_t* map = nullptr;
         uint64_t upload_size = 0;
+        uint64_t scene_revision = 0, opaque_revision = 0, cutout_revision = 0;
         Microsoft::WRL::ComPtr<ID3D12Resource> blas, tlas, scratch, cblas, cscratch;
         uint64_t blas_size = 0, tlas_size = 0, scratch_size = 0, cblas_size = 0, cscratch_size = 0;
     };
@@ -154,24 +173,30 @@ private:
         std::shared_ptr<const CutoutMask> mask;
         float lo[3], hi[3];  // bounds
         uint32_t first = 0, last = 0, frames = 0;
+        uint64_t serial = 0;
+        uint64_t lod_family = 0; // same replacement source + world transform across revisions
     };
     // an entry seen in this frame, or static, off screen and not too old
     bool Keep(const Entry& e, const float vp[16]) const;
     void Gather(const float vp[16]);
 
     std::unordered_map<uint64_t, Entry> cache_;
+    uint64_t entry_serial_ = 0, scene_revision_ = 0;
+    std::vector<uint64_t> opaque_serials_, cutout_serials_;
+    uint64_t opaque_revision_ = 0, cutout_revision_ = 0;
     uint32_t frame_ = 1;
     uint32_t retain_frames_ = 1800;  // kRetainSeconds at the measured frame rate
     double frame_clock_ = 0, frame_dt_ = 1.0 / 60.0;
     size_t frame_tris_ = 0;
-    bool built_ = false;
+    bool built_ = false, shadow_drawn_ = false;
+    const char* failure_ = "not attempted";
     Scene scene_{};
     std::vector<float> positions_;  // this frame's scene, world space
     std::vector<uint32_t> indices_;
     // its alpha tested part: positions, indices, texture coordinates, each triangle's mask, the masks
     std::vector<float> cpos_, cuv_;
     std::vector<uint32_t> cidx_, ctri_;
-    std::vector<const CutoutMask*> masks_;
+    std::vector<std::shared_ptr<const CutoutMask>> masks_;
 };
 
 }  // namespace gpu

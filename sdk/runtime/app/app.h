@@ -33,8 +33,22 @@ struct Settings {
     uint32_t dump_video_format = 1;  // the launcher's dump writes the cutscenes as 0 their Bink files as they are, 1 MP4 (lossless)
     uint32_t dump_video_codec = 1;   // the launcher's dump writes the cutscenes as 0 H.264, 1 HEVC (H.265), 2 AV1
     bool replace_movies = true;      // movies\replacement\<movie>.mp4 beside the exe played in place of the movie (gpu/movies.h)
+    bool mesh_gpu_cache = true;
+    bool rt_reuse_scene = true;
+    uint32_t rt_light_divisor = 2;
+    uint32_t cloud_divisor = 2;
+    uint32_t mist_samples = 32;
+    uint32_t ocean_hz = 0;
+    uint32_t coast_hz = 0;
+    uint32_t post_divisor = 2;
+    uint32_t effect_light_budget = 48;
+    uint32_t reflection_quality = 2;
+    uint32_t effects_profile = 0; // manual, balanced, performance
+    bool adaptive_effects = false;
+    uint32_t effects_gpu_budget = 10;
+    bool custom_meshes = true;       // OBJ overrides in meshes\replacement
+    bool dump_meshes = false;        // original geometry to meshes\dumps during play
     bool custom_textures = true;     // images in textures\replacement\ beside the exe replace the game's
-    bool preload_textures = true;   // the whole pack decoded and on the GPU from the start, kept for the session
     bool async_shaders = true;      // effects' new shaders and pipelines made on workers, the effect drawn once ready
     bool dump_textures = false;      // each texture once into textures\dumps\ beside the exe, as it is drawn
     uint32_t texture_dump_format = 0;  // 0 PNG, 1 DDS
@@ -42,6 +56,13 @@ struct Settings {
     // (a texture by its first draw); the launcher's dump of the disc sorts those the game drew before, the rest into
     // unsorted. Off: all in textures\dumps
     bool texture_dump_sorted = true;
+    uint32_t rt_shadow_samples = 4;  // soft shadow rays per pixel: 1, 2 or 4
+    bool rt_cutout_geometry = true;  // include alpha-tested foliage/fences in the shared DXR scene
+    uint32_t coast_collect_interval = 2; // collect static shore geometry every N rendered frames
+    bool coastal_simulation = true; // GPU shallow-water solver; analytical breakers remain when off
+    bool coastal_spray = true; // particle spray along the coast, separate from aircraft wakes
+    uint32_t effects_distance = 1500; // world units for aircraft effects tracking
+    uint32_t effects_segments = 48; // cap on visible vapour/spray segments
     bool rt_shadows = true;           // ray traced sun shadows (DXR 1.1); F4 toggles them in game
     uint32_t rt_shadow_strength = 45;  // how much a ray traced shadow darkens, 0 to 100%
     bool rt_soft_shadows = true;       // penumbras from the sun's disc: sharp at contact, softer with distance
@@ -56,7 +77,7 @@ struct Settings {
     uint32_t cloud_top = 4000;
     uint32_t cirrus_coverage = 40;      // modern sky: the high, wispy cirrus layer, 0 to 100%
     bool sky_dome = true;               // modern sky: the level's own painted sky (the game's panorama) over it
-    uint32_t sky_dome_strength = 60;    // how much of it shows, 0 to 100%
+    uint32_t sky_dome_strength = 100;    // how much of it shows, 0 to 100%
     // the camera's effects after the world, before the HUD (gpu/post_fx.h)
     bool motion_blur = false;            // the world blurred along the camera's motion (not the plane it follows)
     uint32_t motion_blur_strength = 25; // 0 to 200%
@@ -64,7 +85,7 @@ struct Settings {
     uint32_t bloom_strength = 50;       // 0 to 200%
     bool lens_flare = true;             // the sun's flare and ghosts when it is in view
     bool auto_exposure = true;          // the eye adapts: darker scenes brightened, bright ones toned down a little
-    bool contrails = true;              // vapour trails from the wingtips in hard turns and at top speed
+    bool contrails = true;              // subtle wingtip condensation inside clouds
     bool terrain_mist = true;           // mist and low cloud on the high ground, fog in the valleys (with the modern sky)
     uint32_t terrain_mist_strength = 100;  // 0 to 300%
     bool god_rays = true;               // shafts of sunlight through clouds, smoke and gaps
@@ -90,8 +111,10 @@ struct Settings {
     bool glossy_planes = true;          // shiny surfaces reflect more at grazing angles (with ray traced reflections)
     bool water_caustics = true;         // modern water: rippling light on the seabed in the shallows, a sharper sun glitter
     uint32_t foliage_sway = 100;        // trees and bushes sway in the wind, 0 to 200%
+    bool air_asset_wakes = true;       // detect elevated rigid moving assets not in the unit list
+    uint32_t air_wake_budget = 8;      // local atmospheric wake capsules, 4 to 12
     uint32_t effect_wake = 100;         // smoke, fire and explosions stirred by the planes flying through, 0 to 200%
-    bool vapour_trails = true;          // wingtip vapour in smoke, mist and low over the sea (contrails)
+    bool vapour_trails = true;          // wingtip vapour inside smoke and visible terrain mist (contrails)
     uint32_t light_shafts = 100;        // sunlight in shafts through the haze below the clouds, 0 to 200%
     bool depth_of_field = false;         // close-ups (the hangar, cutscenes): the background softly out of focus
     std::string rain = "auto";          // "auto" (stormy, overcast skies), "on", "off": wet surfaces and falling rain
@@ -112,14 +135,17 @@ struct Settings {
                                         // 256x256 shimmer (gpu/spray.h kBoostHlsl)
     bool lens_water = true;             // modern water on the lens in place of the game's droplets (gpu/spray.h)
     bool water_spray = true;            // spray and wakes from planes and boats low over the sea
+    uint32_t aircraft_water_wake = 100; // flyby surface disturbance, 0 to 200%
+    uint32_t aircraft_wake_height = 25; // maximum height above sea in game units
+    uint32_t aircraft_wake_budget = 12; // surface trail segments, within shared budget
     uint32_t spray_strength = 250;      // 0 to 400%: how much and how high the sea sprays up under low planes
     uint32_t lens_water_density = 150;  // 0 to 300%: how many drops gather and run on the lens
     std::string weather = "auto";       // "auto": each level's own sky sets the modern sky's colours, its cloud cover and
                                         // the sea's wind (around cloud_coverage and water_wind); "fixed": the settings
     bool cloud_shadows = true;          // modern sky's clouds shadow the world (in the ray traced shadow pass)
     std::string hdr = "auto";           // HDR10 output: "auto" while Windows HDR is on for the game's display, "off"
-    uint32_t hdr_paper_white = 300;     // HDR: brightness of the game's white, in nits
-    uint32_t hdr_peak = 0;              // HDR: brightest highlight in nits; 0: the display's own peak
+    uint32_t hdr_paper_white = 300;     // HDR: base white and overlay brightness in nits
+    uint32_t hdr_peak = 0;              // HDR: highlight ceiling in nits at 100%; 0: display peak
     uint32_t hdr_highlights = 60;       // HDR: how far the brightest parts reach past paper white, 0 to 100%
     bool fast_clouds = true;            // modern sky: half the sky's pixels traced each frame, the rest from the last
     bool modern_fog = true;             // with the modern sky: aerial perspective height fog in place of the game's fog
@@ -140,9 +166,9 @@ struct Settings {
     std::string upscaler_quality = "native";  // "native" (DLAA / native AA: the default), "quality", "balanced", "performance",
                                                // "ultra_performance"
     uint32_t upscaler_sharpness = 0;           // FSR and its RCAS: 0 to 100%
-    // "auto" (2x), "2x", "3x", "4x": the GPU maker's frame generation where it runs (needs an upscaler; read at start)
+    // "auto" (2x), "2x" through "6x": the GPU maker's frame generation where it runs (needs an upscaler; read at start)
     std::string frame_generation = "auto";
-    // whose: "auto" DLSS-G on NVIDIA RTX 40 and later, XeSS-FG on Intel, else FSR; or "dlss", "fsr", "xess"
+    // whose: "auto" DLSS-G when available on NVIDIA, XeSS-FG on Intel, else FSR; or "dlss", "fsr", "xess"
     std::string frame_generator = "auto";
     std::string shader_compiler = "auto";  // "auto": DXC (Shader Model 6) where it and the GPU can; "fxc": SM 5.0
     uint32_t language = 1;             // the console's language (XC_LANGUAGE): 1 English, 2 Japanese, 3 German,

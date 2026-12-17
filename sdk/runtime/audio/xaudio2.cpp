@@ -236,13 +236,24 @@ void SetOutputMode(uint32_t mode) {
     if (g_mode.exchange(mode) != mode) g_mode_changed = true;
 }
 
-void StartOutput(std::function<void(float*, uint32_t)> render) {
+namespace {
+using Mixer = std::function<void(float*, uint32_t)>;
+std::promise<Mixer> mixer_ready;
+std::future<void> OpenOutput() {
     std::promise<void> opened;
-    std::future<void> known = opened.get_future();
-    std::thread([render, opened = std::move(opened)]() mutable {
+    auto known = opened.get_future();
+    std::thread([mixer = mixer_ready.get_future(), opened = std::move(opened)]() mutable {
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         std::optional<Output> out = Open();
         opened.set_value();
+        Mixer render;
+        try {
+            render = mixer.get();
+        } catch (const std::future_error&) {
+            // The host exited before the title started DirectSound.
+            if (out) Close(*out);
+            return;
+        }
         if (!out) LOGE("audio: XAudio2 unavailable, no sound");
         for (;;) {
             if (out) {
@@ -255,7 +266,20 @@ void StartOutput(std::function<void(float*, uint32_t)> render) {
             out = Open();
         }
     }).detach();
-    known.wait();
+    return known;
+}
+
+std::future<void>& OutputReady() {
+    static auto ready = OpenOutput();
+    return ready;
+}
+}  // namespace
+
+void PrepareOutput() { OutputReady(); }
+
+void StartOutput(Mixer render) {
+    OutputReady().wait();
+    mixer_ready.set_value(std::move(render));
 }
 
 }  // namespace audio

@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <regex>
 #include <vector>
 
 #include "core/log.h"
@@ -64,15 +65,14 @@ struct Sha256 {
 // go to its file servers) are followed by WinHTTP.
 bool Get(const std::wstring& url, const std::function<bool(const char*, size_t, uint64_t)>& sink, std::string& err) {
     URL_COMPONENTS uc{sizeof(uc)};
-    wchar_t host[256] = {}, path[2048] = {};
-    uc.lpszHostName = host;
-    uc.dwHostNameLength = DWORD(std::size(host));
-    uc.lpszUrlPath = path;
-    uc.dwUrlPathLength = DWORD(std::size(path));
-    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc)) {
-        err = "bad address";
+    uc.dwHostNameLength = uc.dwUrlPathLength = uc.dwExtraInfoLength = DWORD(-1);
+    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc) || uc.nScheme != INTERNET_SCHEME_HTTPS) {
+        err = "bad HTTPS address";
         return false;
     }
+    const std::wstring host(uc.lpszHostName, uc.dwHostNameLength);
+    std::wstring path = uc.dwUrlPathLength ? std::wstring(uc.lpszUrlPath, uc.dwUrlPathLength) : L"/";
+    if (uc.dwExtraInfoLength) path.append(uc.lpszExtraInfo, uc.dwExtraInfoLength);
     std::wstring agent = L"RedSkies/" + Wide(CS_VERSION);
     HINTERNET s = WinHttpOpen(agent.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
                               WINHTTP_NO_PROXY_BYPASS, 0);
@@ -82,12 +82,12 @@ bool Get(const std::wstring& url, const std::function<bool(const char*, size_t, 
         return false;
     }
     WinHttpSetTimeouts(s, 10000, 10000, 15000, 30000);
-    HINTERNET c = WinHttpConnect(s, host, uc.nPort, 0);
-    HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", path, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+    HINTERNET c = WinHttpConnect(s, host.c_str(), uc.nPort, 0);
+    HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                          uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
                     : nullptr;
     bool ok = false;
-    if (r && WinHttpSendRequest(r, L"Accept: application/vnd.github+json\r\n", DWORD(-1), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+    if (r && WinHttpSendRequest(r, L"Accept: */*\r\n", DWORD(-1), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
         WinHttpReceiveResponse(r, nullptr)) {
         DWORD status = 0, len = sizeof status;
         WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &status, &len, nullptr);
@@ -99,6 +99,7 @@ bool Get(const std::wstring& url, const std::function<bool(const char*, size_t, 
         } else {
             std::vector<char> buf(1 << 16);
             ok = true;
+            uint64_t received = 0;
             for (;;) {
                 DWORD got = 0;
                 if (!WinHttpReadData(r, buf.data(), DWORD(buf.size()), &got)) {
@@ -107,15 +108,17 @@ bool Get(const std::wstring& url, const std::function<bool(const char*, size_t, 
                     break;
                 }
                 if (got == 0) break;
+                received += got;
                 if (!sink(buf.data(), got, total)) {
                     err = "could not write the download";
                     ok = false;
                     break;
                 }
             }
+            if (ok && total && received != total) { err = "incomplete download"; ok = false; }
         }
     } else {
-        err = "could not reach GitHub (offline?)";
+        err = "could not reach the download server (offline?)";
     }
     if (r) WinHttpCloseHandle(r);
     if (c) WinHttpCloseHandle(c);
@@ -168,6 +171,42 @@ bool Download(const std::string& url, const fs::path& to, const std::string& sha
         return false;
     }
     return true;
+}
+
+bool DriveFile(const std::string& id, const fs::path& to,
+               const std::function<bool(uint64_t, uint64_t)>& progress, std::string& err) {
+    if (!std::regex_match(id, std::regex("[A-Za-z0-9_-]+"))) { err = "invalid Drive file ID"; return false; }
+    const std::string base = "https://drive.usercontent.google.com/download?id=" + id + "&export=download&confirm=t";
+    auto fetch = [&](const std::string& url) {
+        std::ofstream out(to, std::ios::binary | std::ios::trunc);
+        if (!out) { err = "cannot create archive in staging folder"; return false; }
+        uint64_t got = 0;
+        bool ok = Get(Wide(url), [&](const char* data, size_t n, uint64_t total) {
+            if (progress && !progress(got, total)) return false;
+            out.write(data, std::streamsize(n));
+            got += n;
+            return bool(out) && (!progress || progress(got, total));
+        }, err);
+        out.close();
+        if (ok && !out) { err = "could not finish writing archive"; return false; }
+        return ok;
+    };
+    if (!fetch(base)) return false;
+    // Drive may return a large-file confirmation form rather than the archive. Retry only the fixed
+    // HTTPS endpoint with a restricted UUID; never follow an arbitrary form action from HTML.
+    std::string head(65536, '\0');
+    {
+        std::ifstream in(to, std::ios::binary);
+        in.read(head.data(), std::streamsize(head.size()));
+        head.resize(size_t(in.gcount()));
+    }
+    if (head.find("<html") != std::string::npos || head.find("<!DOCTYPE html") != std::string::npos) {
+        std::smatch match;
+        if (std::regex_search(head, match, std::regex(R"re(name="uuid"[^>]*value="([A-Za-z0-9_-]{1,128})")re"))) {
+            if (!fetch(base + "&uuid=" + match[1].str())) return false;
+        }
+    }
+    return true; // archive magic and entries are checked before extraction
 }
 
 bool Unpack(const fs::path& zip, const fs::path& dir, const std::wstring& only) {

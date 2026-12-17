@@ -38,11 +38,14 @@ class RtGi {
 public:
     using ReleaseFn = std::function<void(Microsoft::WRL::ComPtr<ID3D12Resource>)>;
     // false when the GPU (DXR 1.1, SM 6.5) or DXC cannot
+    void WarmPipelines(DXGI_FORMAT fmt) {
+        for (int pass = 0; pass < 3; ++pass) Pipeline(pass, fmt);
+    }
     bool Init(ID3D12Device* dev, ID3D12CommandQueue* queue, const DeviceCaps& caps, ReleaseFn release);
 
     struct Params {
-        float inv_vp[16];  // inverse(View x Projection), row major, acting on column vectors
-        float vp[16];      // View x Projection
+        float inv_vp[16];  // inverse jittered, reversed-depth VP, row major
+        float vp[16];      // jittered forward View x Projection, for reprojection
         float eye[3];
         float sun[3];       // toward the sun
         float sun_col[3];   // the game's sun colour (c5) and ambient (c6)
@@ -75,7 +78,7 @@ private:
     };
     static void To(ID3D12GraphicsCommandList* cl, Tex& t, D3D12_RESOURCE_STATES s);
     bool MakeTex(Tex& t, DXGI_FORMAT fmt, uint32_t w, uint32_t h, bool rt);
-    bool Ensure(uint32_t w, uint32_t h);
+    bool Ensure(uint32_t w, uint32_t h, uint32_t divisor);
     ID3D12PipelineState* Pipeline(int pass, DXGI_FORMAT fmt);
 
     static constexpr int kSlots = 3;
@@ -91,6 +94,7 @@ private:
     uint8_t* cb_map_ = nullptr;
     uint32_t cb_slot_ = 0;
     Tex colour_, raw_, hist_[2], meta_[2];
+    uint32_t divisor_ = 0;
     uint32_t w_ = 0, h_ = 0;  // full resolution the textures are for
     bool have_colour_ = false, have_history_ = false;
     int cur_ = 0;

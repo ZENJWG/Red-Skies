@@ -10,15 +10,38 @@ This fork:        https://github.com/ZENJWG/Red-Skies
 You need your own copy of the game (the USA retail disc image or the extracted game folder). Neither the original
 project nor this fork contains any game data or code.
 
+Aircraft water wakes
+--------------------
+Low, fast planes leave surface wave packets and foam trails on the modern ocean.
+Advanced graphics > Water & effects: Aircraft water wakes and Flyby wake altitude.
+Advanced graphics > Performance: Aircraft wake budget. See docs/AIRCRAFT_WATER_WAKES.md.
+
 Support
 -------
 If you enjoy Red Skies, you can support Zeneric's work on it on Patreon: https://www.patreon.com/cw/zeneric09
 
-Texture pack (optional)
------------------------
-Zeneric's texture pack (844 MB): Texture Pack download: https://drive.google.com/file/d/1yJA-WTy0qFWqpZ9VVUMopTEYqU_KFTWj/view?usp=sharing
-Unzip it into the folder with RedSkies.exe, so the images land in textures\replacement, and keep Texture pack
-On (the default). With RecompLauncher, click Logs on the game's page and go up one folder to find it.
+Mesh pack (optional)
+--------------------
+In the launcher or Insert menu, open Graphics and turn on Dump meshes. Play until you see the object.
+Original meshes are automatically saved as OBJ files even with Mesh pack off. Turn off Dump meshes to stop.
+Open the OBJ files in meshes\dumps beside RedSkies.exe. Each file is one draw, so an aircraft may
+have several parts, materials and levels of detail. Edit a copy in Blender and export it with the
+same axes, scale, UVs and normals. Triangulate faces and keep the exact filename.
+Put the edited OBJ in meshes\replacement. Subfolders work. Turn on Mesh pack to load replacements.
+The game checks for changes each second. Remove a replacement to restore the original.
+Only supported depth-writing 3D triangles are saved. The original textures and collision remain.
+
+Optional asset packs
+--------------------
+Open the pre-game launcher > Graphics > Download asset packs, then choose either pack.
+RecompLauncher also offers optional setup checkboxes. Nothing downloads unless selected.
+Mesh replacements: https://drive.google.com/file/d/1X1_m_gFlclwi-FTThhgcoydqnrSYLuSp/view?usp=sharing
+Texture + PBR replacements: https://drive.google.com/file/d/1qUoh5kB0__B4w8zE8b-AdBAzVJjFKAp0/view?usp=sharing
+The installer extracts into meshes\replacement or textures\replacement beside RedSkies.exe.
+Matching asset keys are replaced; unrelated local files are preserved. The pack is enabled on success.
+If Drive blocks automatic download, open its page and choose Install archive from file after downloading.
+Windows tar.exe must support the archive (ZIP, 7z or RAR). Close other Red Skies instances first.
+Allow space for the archive and extracted files. Turn off the corresponding Graphics setting to disable.
 
 Material maps (optional)
 ------------------------
@@ -30,30 +53,71 @@ pbrtools makes them from the pack:
 Settings (modern graphics page, Surfaces and weather): Material maps (PBR) On, Material bumps and Material shine
 (0 to 200%). Texture pack must be On. Textures without a map keep Surface detail.
 
+Watch Red Skies on YouTube
+  https://www.youtube.com/watch?v=ih2cadjtjn0&t
+
+New in 1.23.0
+  Distant meshes and ray-traced shadows now share a depth calculation on matching
+  draws. Fog and mist follow the same camera jitter to reduce visible flicker.
+  Matching replacement meshes stay active at every distance. Dump meshes is off
+  by default. Optional LOD aliases can extend coverage to lower-detail models.
+  Effects Quality offers Manual, Balanced and Performance profiles.
+  Aircraft leave wakes on water and stir nearby smoke, clouds and mist.
+  Real-time cinematics use synchronized side bars and reset history on camera cuts.
+  Updated HDR calibration, DLSS sizing, sky lighting and loading-screen textures.
+  Normal startup is restored. World textures load on demand; matching loading-screen art is prioritized.
+  Optional scenery meshes add coastal ridges, layered mesas, cave walls, rubble and
+  window trim. Build them from your own extracted game with the tools in the source
+  repository. See docs/MESH_PACKS.md and enable Graphics > Mesh pack. Collision stays
+  the same. Extra triangles may affect performance, especially with ray tracing.
+  During single-player, open Insert > Cheats > Campaign missions. The first tab
+  shows five Sea Haven entries. Click another region or press Tab, Shift+Tab,
+  Page Down, Page Up or LB/RB to see the other scenes. Select one of the 20 entries
+  with Enter or A. Resume or press Insert to start it from the beginning.
+  Clear selection cancels the jump. The selection applies once.
+  Save first. Unsaved progress is lost and normal autosaves may affect the active pilot.
+  Subsequent achievements in this session count as Casual.
+  Press Insert during a mission and choose Minimize. Only the winged Red Skies badge stays
+  in the lower left. Press Insert once to restore the menu and again to close it.
+  Modern water combines wind waves and swell with a GPU simulation of shallow water
+  and drifting foam. Adjust wind, choppiness and foam in Graphics.
+
+Optional frame generation
+  Keep an upscaler or native AA active, select Auto for the generator and restart.
+  Available multipliers depend on your GPU and driver.
+  For the experimental RTX 20/30 option, see the requirements and limitations at
+  https://github.com/sdli1995/dlssg_for_sm86/blob/main/README.en.md
+  Use only for offline play on Windows x64 with hardware-accelerated GPU scheduling
+  enabled and NVIDIA driver R580 or newer. Close the game. In the extracted release
+  folder review Install-SM86.ps1 and use PowerShell to run it.
+
+  To disable it, close Red Skies and move the installed version.dll, dlssg_sm86.ini
+  and dlssg_sm86 folder out of the game directory.
+
 What this fork adds
 -------------------
 
 Graphics
-- New D3D12 renderer on Shader Model 6, with native HDR10 output.
+- New D3D12 renderer on Shader Model 6, with native HDR10 output. Auto follows Windows
+  HDR; the in-game HDR tab reports actual output and effective white/peak. Brightness
+  changes apply live in HDR; see docs/HDR_VALIDATION.md.
 - Ray tracing: soft sun shadows (including trees and fences), ambient occlusion and global illumination, and
   reflections on the water and in place of the game's old environment maps. Shadows stay put as the camera turns.
   A Status row in the menu shows the GPU's DXR level, the effects running and their GPU time.
 - Modern sky with volumetric clouds, stars, fog, terrain mist and level weather. The sun has a soft edge and a glow.
   Fog is light near you and heavy far away, so the distance and the far sea fade into the sky at the horizon.
-- New ocean (an FFT simulation) with shallows, spray and foam, and breaking waves along the coasts: they swell, curl
-  and roll in to the beach as foam, each wave with its own height and foam, from a map of the coast made from the
-  level itself.
+- The new ocean combines three FFT wave bands with terrain-driven shallows, spray, wakes and foam
+  that travels with the local current and fades as waves recede.
 - Faster sky, fog and god rays: the light that is the same for the whole screen is worked out once a frame.
 - Effect lights with halos through fog, soft particles, explosion sparks, embers and lingering smoke, shockwaves,
-  a boost effect, contrails and wingtip vapour, light shafts, a colour grade for each region and camera effects.
+  a boost effect, subtle cloud/smoke/mist wingtip vapour (not clear air or low altitude alone), light shafts, a colour grade for each region and camera effects.
+  Moving aircraft and eligible nearby airships/assets stir local clouds, fog and smoke; see docs/ATMOSPHERIC_WAKES.md.
 - Smoke, fire and explosions react to the planes flying through them: pushed aside and swirled in their wake.
 - Glossy planes, caustics and sun glitter on the water, and trees that sway in the wind.
-- Smoother play: new shaders are made on worker threads, every pipeline is kept on disk between runs and levels,
-  and the texture pack loads onto the GPU a little each frame, so new effects, areas and levels don't stall the
-  game.
+- Worker threads compile new shaders and the renderer caches pipelines on disk between runs and levels.
 - Longer draw distance, with trees, smoke, clouds and lights reaching as far.
 - Upscaling and anti-aliasing: DLSS/DLAA, FSR and XeSS, plus RCAS sharpening.
-- Frame generation: DLSS-G (RTX 40 and later), FSR FG or XeSS-FG.
+- Frame generation: DLSS-G (native or optional third-party compatibility package), FSR FG or XeSS-FG.
 
 Screen and aspect
 - Native widescreen at any shape: ultrawide, narrow, portrait. Field of view is correct, with no stretching.
@@ -75,9 +139,8 @@ Subtitles
   speaker is.
 
 Textures and videos
-- Texture packs: images in textures\replacement replace the game's textures at any resolution. Loading starts at
-  game start, in the background.
-- Optional preload: the whole pack loads at start and stays in memory until you quit.
+- Replacement textures in textures\replacement load on demand. The original image may appear
+  briefly while the replacement decodes.
 - Material maps (PBR): a texture pack can carry a material map for any texture (<name>_rs.png: normal, roughness
   and metallic in one image). Those textures get real bumps lit by the sun, the sky and every fire, explosion and
   tracer, a sun highlight sized by how rough they are, and metal that reflects. pbrtools makes them from the pack
@@ -91,7 +154,7 @@ Textures and videos
 
 Launcher and in-game menu
 - Free camera: minimise the in-game menu to fly the camera (the Minimize button in the menu's top right corner, on
-  every tab); the mouse wheel changes its speed. Restore or close the menu to stop.
+  every tab); the mouse wheel changes its speed. Press Insert to restore the menu and again to close.
 - HUD size (50-200%): each part keeps its shape; corner gauges grow from their corner.
 - RedSkies.exe has the Red Skies badge as its icon.
 - FPS counter (F2: full, compact, off), sized for the screen's DPI and in the menu's font. It shows average, worst
@@ -131,3 +194,21 @@ Credits
 
 Full notices: THIRD_PARTY_NOTICES.md. Crimson Skies and Crimson Skies: High Road to Revenge are trademarks of
 Microsoft. Neither project is affiliated with or endorsed by Microsoft.
+
+Advanced graphics > Performance: tune aircraft effects distance and segment budget,
+shore collection interval, coastal simulation/spray, soft shadow rays and ray traced
+cutout geometry. See docs/EFFECTS_PERFORMANCE.md.
+
+
+Mesh performance: see docs/MESH_PERFORMANCE.md for optimized RSM/RSP assets, stable full-distance replacements, matching DXR geometry and benchmarking.
+
+
+Renderer performance
+--------------------
+Advanced graphics > Effects Quality adds Manual, Balanced and Performance profiles, GPU-local geometry caching, unchanged RT scene reuse, adjustable AO/GI, clouds, mist, water, reflections, lighting and post-processing workload. Adaptive effects budgeting is optional. Existing meshes and textures are unchanged. See docs/RENDERER_PERFORMANCE.md for controls, benchmarking and validation limits.
+
+Realtime cinematics: gentle 1.20x bar fade-in, synchronized edge-sliding 4:3 pillarboxes, original fade-out,
+continuous frame generation on valid cinematic frames, and actual camera-cut history resets. See docs/CINEMATIC_TRANSITIONS.md.
+
+Native LOD reuse: see docs/NATIVE_LOD_ALIASES.md for a one-time local alias builder
+that reuses your installed refined RSM/RSP meshes without generating new meshes.

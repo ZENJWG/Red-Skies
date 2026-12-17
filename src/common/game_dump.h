@@ -15,8 +15,8 @@
 
 namespace game_dump {
 
-bool Wanted();  // --dump-game or --prepare (RecompLauncher's setup step) on the command line
-int Run();      // the step asked for (nothing but a progress line for --prepare alone); the process exit code
+bool Wanted();  // --dump-game, --prepare or an optional --install-*-pack setup flag
+int Run();      // selected pack installs and/or dump, with setup progress; the process exit code
 
 bool Done();  // a run wrote everything (textures\dumps\game-dump.txt)
 

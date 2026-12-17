@@ -25,6 +25,9 @@ public:
     virtual void Clear(const State& s, uint32_t count, const uint8_t* rects, uint32_t flags, uint32_t color, float z,
                        uint32_t stencil) = 0;
     // indices: the title's 16 bit indices, null for non indexed draws, then start is the first vertex
+    // Render thread only. Preview queued state without touching guest resources.
+    virtual bool PreviewShaders() const { return false; }
+    virtual void PreviewDraw(const State&, uint32_t, uint32_t) {}
     virtual void Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) = 0;
     // src_kx, src_ky: the source's guest pixels per pixel of its image, above 1 where the console's frame buffer is
     // multisampled or drawn scaled down
@@ -98,6 +101,8 @@ inline std::atomic<bool> g_screenshot{false};
 // the game's HUD hidden: its screen space (pretransformed) draws skipped while set, which the game sets each frame while
 // a mission is played with its HUD option off (not over the game's own menus)
 inline std::atomic<bool> g_hide_hud{false};
+// Set by the game UI on the render thread. Suppress captions as well as the game's own overlays.
+inline bool g_clean_view = false;
 // hud_scale applies (each HUD element sized about its edge or centre): a game that can tell sets it only while the
 // HUD is up (Red Skies: a mission flown, not its menus, whose pieces sized apart, a keyboard's cursor off its keys)
 inline std::atomic<bool> g_hud_scaling{true};
@@ -112,9 +117,21 @@ struct FrameStats {
     uint32_t out_w = 0, out_h = 0;          // the swap chain
     uint32_t world_w = 0, world_h = 0;      // the world as the upscaler took it (0: no upscaler ran lately)
     uint32_t up_w = 0, up_h = 0;            // and as it gave it back
+    uint32_t foliage_draws = 0;             // animated vegetation draws in this frame
+    bool up_failed = false, up_sdk_size = false;
+    float up_gpu_ms = 0;
+    uint32_t mesh_gpu_hits = 0, mesh_gpu_misses = 0;
+    uint64_t mesh_gpu_bytes = 0;
+    uint32_t effects_tier = 0;
+    uint64_t rt_scene_builds=0, rt_scene_reuses=0;
+    float post_gpu_ms=0, env_gpu_ms=0;
+    float mesh_cpu_ms=0, rt_collect_cpu_ms=0, post_cpu_ms=0, light_gpu_ms=0, water_reflect_gpu_ms=0;
+    float rt_gpu_ms = 0, gi_gpu_ms = 0, sky_gpu_ms = 0, water_gpu_ms = 0, fog_gpu_ms = 0;
     uint32_t draws = 0;                     // the game's draws in the last frame
     uint32_t generated = 0;                 // frame generation's frames made per rendered one (0 off)
     bool vsync = false, hdr = false;
+    bool hdr_windows = false, hdr_failed = false;
+    float hdr_display_peak = 0, hdr_effective_paper = 0, hdr_effective_peak = 0;
     uint64_t vram_used = 0, vram_budget = 0;  // bytes of the GPU's own memory: in use by the game, and what Windows allows
     char gpu[128] = {};
     char upscaler[48] = {};                 // the upscaler's name while it runs, else empty
@@ -123,7 +140,6 @@ struct FrameStats {
     // still decoding), and the game's own textures drawn as they are (not replaced)
     uint64_t pack_bytes = 0, game_bytes = 0;
     uint32_t pack_count = 0, pack_files = 0, pack_decoding = 0, game_count = 0;
-    bool preload = false;
 };
 inline std::mutex g_stats_mutex;
 inline FrameStats g_stats;

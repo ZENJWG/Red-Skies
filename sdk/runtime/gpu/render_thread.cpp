@@ -446,6 +446,11 @@ private:
             set(GetCurrentThread(), L"render");
         for (;;) {
             Batch* b;
+            // Submitted batches are immutable until this thread recycles them.
+            // Keep the queue lock out of shader creation and disk cache reads.
+            const Batch* ahead[4];
+            size_t n = 0;
+            const bool preview_enabled = inner_->PreviewShaders();
             {
                 std::unique_lock lock(m_);
                 if (queue_.empty() && !stop_) {  // idle: the game has not handed over its next commands yet
@@ -456,6 +461,23 @@ private:
                 if (queue_.empty()) break;
                 b = queue_.front();
                 queue_.pop_front();
+                if (preview_enabled && b->id > previewed_) {
+                    ahead[n++] = b;
+                    for (const Batch* next : queue_) {
+                        if (n == 4) break;
+                        ahead[n++] = next;
+                    }
+                    previewed_ = ahead[n-1]->id;
+                }
+            }
+            if (n) {
+                State preview = state_;
+                for (size_t i = 0; i < n; ++i) {
+                    for (const Cmd& c : ahead[i]->cmds) {
+                        if (c.op == Op::State) ApplyState(preview, *ahead[i], c);
+                        if (c.op == Op::Draw) inner_->PreviewDraw(preview, c.a, c.c);
+                    }
+                }
             }
             for (const Cmd& c : b->cmds) Execute(*b, c);
             uint64_t id = b->id;
@@ -475,21 +497,23 @@ private:
         done_cv_.notify_all();
     }
 
+    static void ApplyState(State& state, const Batch& b, const Cmd& c) {
+        const uint8_t* data = b.bytes.data() + c.data;
+        uint8_t* s = reinterpret_cast<uint8_t*>(&state);
+        for (const uint8_t* p = data; p < data + c.size;) {
+            uint32_t head[2];
+            std::memcpy(head, p, 8);
+            std::memcpy(s + head[0], p + 8, head[1]);
+            p += 8 + head[1];
+        }
+        if (c.vs >= 0) state.vs = b.vs[size_t(c.vs)];
+        if (c.ps >= 0) state.ps = b.ps[size_t(c.ps)];
+    }
+
     void Execute(const Batch& b, const Cmd& c) {
         const uint8_t* data = b.bytes.data() + c.data;
         switch (c.op) {
-            case Op::State: {
-                uint8_t* s = reinterpret_cast<uint8_t*>(&state_);
-                for (const uint8_t* p = data; p < data + c.size;) {
-                    uint32_t head[2];
-                    std::memcpy(head, p, 8);
-                    std::memcpy(s + head[0], p + 8, head[1]);
-                    p += 8 + head[1];
-                }
-                if (c.vs >= 0) state_.vs = b.vs[size_t(c.vs)];
-                if (c.ps >= 0) state_.ps = b.ps[size_t(c.ps)];
-                break;
-            }
+            case Op::State: ApplyState(state_, b, c); break;
             case Op::Draw: inner_->Draw(state_, c.a, c.b, c.c, c.d ? data : nullptr); break;
             case Op::Clear: inner_->Clear(state_, c.a, c.size ? data : nullptr, c.b, c.c, c.f, c.d); break;
             case Op::Copy: inner_->Copy(c.s1, c.s2, c.a, c.b, c.c, c.f, c.g); break;
@@ -535,6 +559,7 @@ private:
 
     // the render thread
     State state_;
+    uint64_t previewed_ = 0;
 
     std::mutex m_;
     std::condition_variable cv_, done_cv_;

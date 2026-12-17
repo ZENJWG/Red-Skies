@@ -23,12 +23,10 @@ extern uint32_t g_pad_layout;  // free_cam_pad: 0 the left stick moves and the r
 extern bool g_mouse_always;    // free_cam_mouse_always: with the menu minimized the mouse looks without a key held
 
 // the in-game menu's state, set by the menu each frame (render thread)
-enum class Menu { Closed, Open, Minimized };
+enum class Menu { Closed, Open, Minimized, Held };
 void SetMenu(Menu m);
-// the menu open, the cursor off its panel: the look key may turn the camera with the mouse
-void SetMouseOffPanel(bool off);
 
-// the free camera: wanted while the menu is minimized, flies once the game is paused for it
+// Minimized flies the camera, Held preserves its pose until the menu closes.
 bool Wanted();
 bool Paused();  // the game is paused by the menu
 bool Flying();  // the camera is the free camera's

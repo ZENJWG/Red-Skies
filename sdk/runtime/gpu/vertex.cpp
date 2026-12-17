@@ -174,6 +174,10 @@ void ResetAssembled(Assembled& out) {
     out.vertex_count = 0;
     out.topology = Topology::Triangles;
     out.strip = false;
+    out.mesh_revision = 0;
+    out.mesh_source_key = 0;
+    out.mesh_alias_source_key = 0;
+    out.mesh_upload_id = 0;
     out.decode = 0;
     out.buffer_count = 0;
     out.index_src = nullptr;
@@ -456,6 +460,20 @@ void FvfInputs(uint32_t fvf, VertexShader& vs) {
     for (uint32_t i = 0; i < tex && i < 4; i++) add(int(9 + i), kTexType[(fvf >> (16 + i * 2)) & 3]);
     vs.stream_stride.fill(0);
     vs.stream_stride[0] = off;
+}
+
+bool PreviewVertexLayout(const State& s, Assembled& out) {
+    if (!s.vs) return false;
+    int regs[16];
+    int count = CollectRegs(s, *s.vs, regs, out);
+    if (!count) return false;
+    if (RawReadable(s, {*s.vs, regs, count})) {
+        for (int i = 0; i < count; ++i) {
+            int reg = regs[i];
+            out.decode |= uint64_t(HostFormat(s.vs->inputs[size_t(reg)].type).decode) << (reg * 4);
+        }
+    }
+    return true;
 }
 
 bool Assemble(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* ip, Assembled& out) {

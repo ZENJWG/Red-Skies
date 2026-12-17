@@ -74,8 +74,24 @@ void Load() {
     s.replace_movies = t["replace_movies"].value_or(s.replace_movies);
     s.dump_video_codec = std::min(t["dump_video_codec"].value_or(s.dump_video_codec), 2u);
     s.dump_video_format = std::min(t["dump_video_format"].value_or(s.dump_video_format), 1u);
+    s.custom_meshes = t["custom_meshes"].value_or(s.custom_meshes);
+    s.mesh_gpu_cache = t["mesh_gpu_cache"].value_or(s.mesh_gpu_cache);
+    s.rt_reuse_scene = t["rt_reuse_scene"].value_or(s.rt_reuse_scene);
+    s.rt_light_divisor = std::clamp(t["rt_light_divisor"].value_or(s.rt_light_divisor), 2u, 4u);
+    s.cloud_divisor = std::clamp(t["cloud_divisor"].value_or(s.cloud_divisor), 2u, 4u);
+    s.mist_samples = std::clamp(t["mist_samples"].value_or(s.mist_samples), 8u, 32u);
+    s.ocean_hz = std::min(t["ocean_hz"].value_or(s.ocean_hz), 120u);
+    s.coast_hz = std::min(t["coast_hz"].value_or(s.coast_hz), 120u);
+    if (s.ocean_hz) s.ocean_hz = std::max(s.ocean_hz, 30u);
+    if (s.coast_hz) s.coast_hz = std::max(s.coast_hz, 20u);
+    s.post_divisor = std::clamp(t["post_divisor"].value_or(s.post_divisor), 2u, 4u);
+    s.effect_light_budget = std::clamp(t["effect_light_budget"].value_or(s.effect_light_budget), 8u, 48u);
+    s.reflection_quality = std::clamp(t["reflection_quality"].value_or(s.reflection_quality), 0u, 2u);
+    s.effects_profile = std::min(t["effects_profile"].value_or(s.effects_profile),2u);
+    s.adaptive_effects = t["adaptive_effects"].value_or(s.adaptive_effects);
+    s.effects_gpu_budget = std::clamp(t["effects_gpu_budget"].value_or(s.effects_gpu_budget), 4u, 24u);
+    s.dump_meshes = t["dump_meshes"].value_or(s.dump_meshes);
     s.custom_textures = t["custom_textures"].value_or(s.custom_textures);
-    s.preload_textures = t["preload_textures"].value_or(s.preload_textures);
     s.async_shaders = t["async_shaders"].value_or(s.async_shaders);
     s.dump_textures = t["dump_textures"].value_or(s.dump_textures);
     s.texture_dump_sorted = t["texture_dump_sorted"].value_or(s.texture_dump_sorted);
@@ -136,6 +152,8 @@ void Load() {
     s.glossy_planes = t["glossy_planes"].value_or(s.glossy_planes);
     s.water_caustics = t["water_caustics"].value_or(s.water_caustics);
     s.foliage_sway = std::min(t["foliage_sway"].value_or(s.foliage_sway), 200u);
+    s.air_asset_wakes = t["air_asset_wakes"].value_or(s.air_asset_wakes);
+    s.air_wake_budget = std::clamp(t["air_wake_budget"].value_or(s.air_wake_budget), 4u, 12u);
     s.effect_wake = std::min(t["effect_wake"].value_or(s.effect_wake), 200u);
     s.vapour_trails = t["vapour_trails"].value_or(s.vapour_trails);
     s.light_shafts = std::min(t["light_shafts"].value_or(s.light_shafts), 200u);
@@ -148,6 +166,9 @@ void Load() {
     if (s.rain != "on" && s.rain != "off") s.rain = "auto";
     s.exhaust_haze = t["exhaust_haze"].value_or(s.exhaust_haze);
     s.water_spray = t["water_spray"].value_or(s.water_spray);
+    s.aircraft_water_wake = std::min(t["aircraft_water_wake"].value_or(s.aircraft_water_wake), 200u);
+    s.aircraft_wake_height = std::clamp(t["aircraft_wake_height"].value_or(s.aircraft_wake_height), 5u, 40u);
+    s.aircraft_wake_budget = std::clamp(t["aircraft_wake_budget"].value_or(s.aircraft_wake_budget), 4u, 16u);
     s.spray_strength = std::min(t["spray_strength"].value_or(s.spray_strength), 400u);
     s.lens_water_density = std::min(t["lens_water_density"].value_or(s.lens_water_density), 300u);
     s.weather = t["weather"].value_or(s.weather);
@@ -159,9 +180,17 @@ void Load() {
     if (s.hdr != "off") s.hdr = "auto";
     s.hdr_paper_white = std::clamp(t["hdr_paper_white"].value_or(s.hdr_paper_white), 80u, 500u);
     s.hdr_peak = std::min(t["hdr_peak"].value_or(s.hdr_peak), 10000u);
+    if (s.hdr_peak != 0) s.hdr_peak = std::max(s.hdr_peak, 80u);
     s.hdr_highlights = std::min(t["hdr_highlights"].value_or(s.hdr_highlights), 100u);
     s.modern_fog = t["modern_fog"].value_or(s.modern_fog);
     s.fast_clouds = t["fast_clouds"].value_or(s.fast_clouds);
+    s.rt_shadow_samples = std::clamp(t["rt_shadow_samples"].value_or(s.rt_shadow_samples), 1u, 4u);
+    s.rt_cutout_geometry = t["rt_cutout_geometry"].value_or(s.rt_cutout_geometry);
+    s.coast_collect_interval = std::clamp(t["coast_collect_interval"].value_or(s.coast_collect_interval), 1u, 8u);
+    s.coastal_simulation = t["coastal_simulation"].value_or(s.coastal_simulation);
+    s.coastal_spray = t["coastal_spray"].value_or(s.coastal_spray);
+    s.effects_distance = std::clamp(t["effects_distance"].value_or(s.effects_distance), 500u, 3000u);
+    s.effects_segments = std::clamp(t["effects_segments"].value_or(s.effects_segments), 8u, 96u);
     s.fog_distance = std::min(t["fog_distance"].value_or(s.fog_distance), 200000u);
     s.horizon_haze = std::min(t["horizon_haze"].value_or(s.horizon_haze), 100u);
     s.draw_distance = std::clamp(t["draw_distance"].value_or(s.draw_distance), 100u, 500u);
@@ -179,7 +208,7 @@ void Load() {
     s.upscaler_sharpness = std::min(t["upscaler_sharpness"].value_or(s.upscaler_sharpness), 100u);
     s.frame_generation = t["frame_generation"].value_or(s.frame_generation);
     if (s.frame_generation != "auto" && s.frame_generation != "2x" && s.frame_generation != "3x" &&
-        s.frame_generation != "4x")
+        s.frame_generation != "4x" && s.frame_generation != "5x" && s.frame_generation != "6x")
         s.frame_generation = "off";
     s.frame_generator = t["frame_generator"].value_or(s.frame_generator);
     if (s.frame_generator != "dlss" && s.frame_generator != "fsr" && s.frame_generator != "xess")
@@ -234,8 +263,22 @@ toml::table Table() {
                   {"replace_movies", s.replace_movies},
                   {"dump_video_codec", int64_t(s.dump_video_codec)},
                   {"dump_video_format", int64_t(s.dump_video_format)},
+                  {"custom_meshes", s.custom_meshes},
+                  {"mesh_gpu_cache", s.mesh_gpu_cache},
+                  {"rt_reuse_scene", s.rt_reuse_scene},
+                  {"rt_light_divisor", int64_t(s.rt_light_divisor)},
+                  {"cloud_divisor", int64_t(s.cloud_divisor)},
+                  {"mist_samples", int64_t(s.mist_samples)},
+                  {"ocean_hz", int64_t(s.ocean_hz)},
+                  {"coast_hz", int64_t(s.coast_hz)},
+                  {"post_divisor", int64_t(s.post_divisor)},
+                  {"effect_light_budget", int64_t(s.effect_light_budget)},
+                  {"reflection_quality", int64_t(s.reflection_quality)},
+                  {"effects_profile", int64_t(s.effects_profile)},
+                  {"adaptive_effects", s.adaptive_effects},
+                  {"effects_gpu_budget", int64_t(s.effects_gpu_budget)},
+                  {"dump_meshes", s.dump_meshes},
                   {"custom_textures", s.custom_textures},
-                  {"preload_textures", s.preload_textures},
                   {"async_shaders", s.async_shaders},
                   {"dump_textures", s.dump_textures},
                   {"texture_dump_sorted", s.texture_dump_sorted},
@@ -303,12 +346,17 @@ toml::table Table() {
                   {"water_caustics", s.water_caustics},
                   {"foliage_sway", int64_t(s.foliage_sway)},
                   {"effect_wake", int64_t(s.effect_wake)},
+                  {"air_wake_budget", int64_t(s.air_wake_budget)},
+                  {"air_asset_wakes", s.air_asset_wakes},
                   {"vapour_trails", s.vapour_trails},
                   {"light_shafts", int64_t(s.light_shafts)},
                   {"depth_of_field", s.depth_of_field},
                   {"rain", s.rain},
                   {"exhaust_haze", s.exhaust_haze},
                   {"water_spray", s.water_spray},
+                  {"aircraft_water_wake", int64_t(s.aircraft_water_wake)},
+                  {"aircraft_wake_height", int64_t(s.aircraft_wake_height)},
+                  {"aircraft_wake_budget", int64_t(s.aircraft_wake_budget)},
                   {"spray_strength", int64_t(s.spray_strength)},
                   {"lens_water_density", int64_t(s.lens_water_density)},
                   {"hdr", s.hdr},
@@ -317,6 +365,13 @@ toml::table Table() {
                   {"hdr_highlights", int64_t(s.hdr_highlights)},
                   {"modern_fog", s.modern_fog},
                   {"fast_clouds", s.fast_clouds},
+                  {"rt_shadow_samples", int64_t(s.rt_shadow_samples)},
+                  {"rt_cutout_geometry", s.rt_cutout_geometry},
+                  {"coast_collect_interval", int64_t(s.coast_collect_interval)},
+                  {"coastal_simulation", s.coastal_simulation},
+                  {"coastal_spray", s.coastal_spray},
+                  {"effects_distance", int64_t(s.effects_distance)},
+                  {"effects_segments", int64_t(s.effects_segments)},
                   {"fog_distance", int64_t(s.fog_distance)},
                   {"horizon_haze", int64_t(s.horizon_haze)},
                   {"draw_distance", int64_t(s.draw_distance)},

@@ -128,11 +128,12 @@ float4 ps(O i) : SV_Target {
     // the frame around it, a hand's width away. Those hits were lit flat, triangle by triangle, and sparkled white
     // over the glass; anything that near is the surface itself, so the ray starts past it
     r.TMin = 0.25 + dist * 0.004;
-    r.TMax = 30000.0;
+    r.TMax = misc.w>=1.5?30000.0:misc.w>=0.5?10000.0:4000.0;
     RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE> q;
-    q.TraceRayInline(scene, 0, 0x01, r);
-    q.Proceed();
-    if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+    bool traced = r.TMin < r.TMax && (misc.w>=1.5 || (dist < r.TMax && spread < (misc.w>=0.5?0.55:0.30)));
+    bool hit=false;
+    if (traced) { q.TraceRayInline(scene, 0, 0x01, r); q.Proceed(); hit=q.CommittedStatus()==COMMITTED_TRIANGLE_HIT; }
+    if (hit) {
         glint = 0;
         float t = q.CommittedRayT();
         float3 h = r.Origin + R * t;
@@ -152,12 +153,13 @@ float4 ps(O i) : SV_Target {
                     float4 c2 = mul(vp, float4(h + side * (min(spread, 0.6) * 0.6 * t), 1));
                     float ur = c2.w > 0 ? min(length(float2(c2.x / c2.w - c.x / c.w, c2.y / c2.w - c.y / c.w)) * 0.5, 0.04) : 0;
                     if (ur > size.z * 1.5) {
-                        [unroll] for (uint k = 0; k < 8; k++) {
-                            float a = float(k) * 2.39996, s = sqrt((float(k) + 0.5) / 8.0) * ur;
+                        uint samples=misc.w>=1.5?8u:misc.w>=0.5?4u:2u;
+                        [loop] for (uint k = 0; k < samples; k++) {
+                            float a = float(k) * 2.39996, s = sqrt((float(k) + 0.5) / float(samples)) * ur;
                             float2 u2 = uv + float2(cos(a), sin(a) * size.x * size.w) * s;
                             col += colour.SampleLevel(clamp_linear, clamp(u2, size.zw * 0.5, 1 - size.zw * 0.5), 0).rgb;
                         }
-                        col /= 9.0;
+                        col /= float(samples+1);
                     }
                     found = true;
                 }
@@ -170,7 +172,7 @@ float4 ps(O i) : SV_Target {
             n = dot(n, n) > 0 ? normalize(n) : float3(0, 1, 0);
             if (dot(n, R) > 0) n = -n;
             float ndl = saturate(dot(n, sun.xyz));
-            if (ndl > 0) {
+            if (ndl > 0 && misc.w>=0.5) {
                 RayDesc sr;
                 sr.Origin = h + n * 0.3;
                 sr.Direction = sun.xyz;

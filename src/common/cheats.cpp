@@ -42,6 +42,8 @@
 //   screen. Health turned off mid-flight clears the god flag if this set it and lets the plane's health go down
 //   again (its minimum back to 0); the hangar's money, tokens and planes show the change when its screen is next read.
 #include "cheats.h"
+#include "campaign.h"
+#include "kernel/kernel.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -117,6 +119,79 @@ bool Match(const uint8_t* s, const char* t, bool whole) {
     return !whole || *s == 0;
 }
 }  // namespace
+
+namespace campaign {
+namespace {
+// A mission transition restarts the title. Only the Casual marker follows it.
+constexpr wchar_t kUsed[] = L"RED_SKIES_MISSION_SELECT";
+std::atomic<bool> used{false};
+}
+
+bool Used() {
+    static const bool inherited = GetEnvironmentVariableW(kUsed, nullptr, 0) != 0;
+    return inherited || used.load();
+}
+
+void Frame(X86Context& ctx, uint8_t* base, uint32_t game) {
+    // Wait for the title's variable manager, file system and event queue.
+    if (game != Read32(base, 0x3219C8) || !Read32(base, game + 0x100) ||
+        !Read32(base, game + 0x110) || !Read32(base, 0x3219C4) || !Read32(base, 0x3219CC)) return;
+    const Mission* dest = pending.exchange(nullptr);
+    if (!dest) return;
+
+    // Borrow guest stack space below the frame hook. The game's command parser
+    // copies the scene name before scheduling its normal world transition.
+    X86Context call = ctx;
+    call.esp -= 0x100;
+    const uint32_t arg = call.esp, scene = arg + 0x40, name = arg + 0x80, value = arg + 0xC0;
+    auto put = [&](uint32_t addr, const char* s) { std::memcpy(base + addr, s, std::strlen(s) + 1); };
+    auto get = [&](const char* key) {
+        put(name, key);
+        call.ecx = game;
+        return kernel::CallGuest(call, 0x43830, {name});
+    };
+    auto set = [&](const char* key, const char* text) {
+        put(name, key);
+        put(value, text);
+        call.ecx = game;
+        kernel::CallGuest(call, 0x43890, {name, value});
+    };
+
+    uint32_t current = get("gx_MissionName");
+    if (current && Match(base + current, "mp_", false)) {
+        app::PostNote("Leave multiplayer before choosing a campaign mission.");
+        return;
+    }
+    used = true;
+    SetEnvironmentVariableW(kUsed, L"1");
+    LOGR("Campaign selection: starting %s (%s)", dest->title, dest->scene);
+
+    // Mirror the compulsory aircraft choices in the Pandora mission summaries.
+    uint32_t plane = get("g_Player0Plane");
+    if (!std::strcmp(dest->scene, "CH_Escape.scn")) {
+        set("g_Player0Plane", "PF_Brigand");
+    } else if (!plane || !base[plane] || !std::strcmp(dest->scene, "SH_Tutorial.scn") ||
+               !std::strcmp(dest->scene, "AX_Maria.scn")) {
+        set("g_Player0Plane", "PF_Devastator");
+    }
+    set("g_Player0PodWeapon", "none");
+    set("mission", dest->scene);
+    set("gx_MenuAtMissionStart", "");
+
+    // US retail 'mission <scene>' (0x22040), the command used by the tutorial.
+    // Its sole 32-byte argument is read as a guest string at +4. Force the
+    // external buffer form even for short names. This is a fresh scene load,
+    // never the 'restart' command which can restore a checkpoint.
+    put(scene, dest->scene);
+    std::memset(base + arg, 0, 32);
+    Write32(base, arg, 0x28E8BC);
+    Write32(base, arg + 8, scene);
+    Write32(base, arg + 0x18, uint32_t(std::strlen(dest->scene)));
+    Write32(base, arg + 0x1C, 63);
+    call.ecx = game;
+    kernel::CallGuest(call, 0x22040, {arg, 1});
+}
+}  // namespace campaign
 
 // before "test byte ptr [edx+0x158], 0x01" at 0xA5CED in a player's spawn: edx = the console's flags object
 void Cheats_God(X86Context& ctx, uint8_t* base) {

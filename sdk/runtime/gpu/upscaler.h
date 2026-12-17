@@ -24,6 +24,9 @@ enum class UpscalerKind { None, Dlss, Fsr, Xess };
 
 // per axis, output size over render size
 float UpscaleRatio(const std::string& quality);
+// Query the NVIDIA runtime before allocating the world render targets. False means no valid DLSS sizing.
+bool DlssRenderSize(IDXGIAdapter1* adapter, const std::string& quality, uint32_t ow, uint32_t oh,
+                    uint32_t& rw, uint32_t& rh);
 
 struct UpscaleInputs {
     ID3D12GraphicsCommandList* cl;

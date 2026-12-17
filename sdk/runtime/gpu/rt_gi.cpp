@@ -1,3 +1,4 @@
+#include "gpu/effects_budget.h"
 #include "gpu/rt_gi.h"
 #include "gpu/pso_cache.h"
 
@@ -6,6 +7,8 @@
 #include <string>
 
 #include "core/log.h"
+#include "app/app.h"
+#include <algorithm>
 #include "gpu/dxc.h"
 #include "gpu/ext.h"
 
@@ -48,7 +51,7 @@ O vs(uint id : SV_VertexID) {
 }
 float3 WorldAt(float2 px, float d) {
     float2 ndc = float2(px.x / size.z * 2 - 1, 1 - px.y / size.w * 2);
-    float4 h = mul(inv_vp, float4(ndc, 1 - d, 1));
+    float4 h = mul(inv_vp, float4(ndc, d, 1));
     return h.xyz / h.w;
 }
 int2 FullMax() { return int2(size.zw) - 1; }
@@ -67,6 +70,12 @@ float3 NormalAt(int2 p, float3 c) {
     float3 n = cross(dy, dx);
     n = dot(n, n) > 1e-14 ? normalize(n) : float3(0, 1, 0);
     return dot(n, eye.xyz - c) < 0 ? -n : n;
+}
+// Match the sun-shadow pass's world-coordinate precision offset; the AO
+// minimum stays slightly larger for reconstructed depth normals.
+float ReceiverBias(float3 world) {
+    float magnitude = max(max(abs(world.x), abs(world.y)), abs(world.z));
+    return max(0.05, magnitude * (8.0 * 1.192092896e-7));
 }
 float3 Lin(float3 c) { return pow(max(c, 0), 2.2); }
 uint Hash(uint x) {
@@ -104,25 +113,25 @@ bool Sea(float3 p, float3 n) { return abs(p.y) < 1.5 && n.y > 0.8; }
 // 1: half resolution, one hemisphere ray a pixel -> raw (bounce rgb, occlusion). ta the colour copy
 float4 trace(O i) : SV_Target {
     int2 hp = int2(i.p.xy);
-    int2 p = min(hp * 2, FullMax());
+    int2 p = min(hp * int(misc.w), FullMax());
     float d = tdepth.Load(int3(p, 0));
     if (d <= 0) return float4(0, 0, 0, 1);
     float3 P = WorldAt(float2(p) + 0.5, d);
-    float dist = length(P - eye.xyz);
+    if (!all(isfinite(P))) return float4(0, 0, 0, 1);
     float3 N = NormalAt(p, P);
-    if (Sea(P, N) || dist > 6000) return float4(0, 0, 0, 1);
+    if (Sea(P, N)) return float4(0, 0, 0, 1);
     float3 R = CosDir(N, Noise(uint2(hp), uint(eye.w)));
     RayDesc r;
-    r.Origin = P + N * (0.05 + dist * 0.0015);
+    r.Origin = P + N * ReceiverBias(P);
     r.Direction = R;
     r.TMin = 0.02;
-    r.TMax = sun_col.w * (1 + dist * 0.002);
+    r.TMax = sun_col.w;
     RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE> q;
     q.TraceRayInline(scene, 0, 0x01, r);
     q.Proceed();
     if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return float4(0, 0, 0, 1);
     float t = q.CommittedRayT();
-    float radius = amb.w * (1 + dist * 0.004);
+    float radius = amb.w;
     float ao = saturate(t / radius);
     ao = ao * (2 - ao);
     float3 h = r.Origin + R * t;
@@ -159,13 +168,13 @@ float4 trace(O i) : SV_Target {
 // 2: half resolution, accumulation -> hist (rgb, ao), meta (distance, samples). ta raw, tb hist, tc meta (last frame)
 struct T { float4 h : SV_Target0; float2 m : SV_Target1; };
 float DistAtHalf(int2 q) {
-    int2 fp = min(q * 2, FullMax());
+    int2 fp = min(q * int(misc.w), FullMax());
     float qd = DepthAt(fp);
     return qd > 0 ? length(WorldAt(float2(fp) + 0.5, qd) - eye.xyz) : -1;
 }
 T temporal(O i) {
     int2 hp = int2(i.p.xy);
-    int2 p = min(hp * 2, FullMax());
+    int2 p = min(hp * int(misc.w), FullMax());
     float d = tdepth.Load(int3(p, 0));
     T o;
     if (d <= 0) {
@@ -231,10 +240,9 @@ float4 composite(O i) : SV_Target {
     if (d <= 0) discard;
     float3 P = WorldAt(float2(p) + 0.5, d);
     float dist = length(P - eye.xyz);
-    float fade = 1 - smoothstep(2500, 6000, dist);
-    if (fade <= 0) discard;
+    if (!all(isfinite(P))) discard;
     float3 N = NormalAt(p, P);
-    float2 hc = (float2(p) + 0.5) * 0.5 - 0.5;
+    float2 hc = (float2(p) + 0.5) / misc.w - 0.5;
     int2 b = int2(floor(hc)) - 1;
     float tol = 0.03 * dist + 0.1;
     float4 acc = 0;
@@ -260,16 +268,16 @@ float4 composite(O i) : SV_Target {
     }
     float ndl = saturate(dot(N, sun.xyz));
     float lit = 1;
-    if (sun.w < 0.999 && ndl > 0 && Blocked(P + N * (0.05 + dist * 0.0015), sun.xyz)) lit = pow(max(sun.w, 0), 2.2);
+    if (sun.w < 0.999 && ndl > 0 && Blocked(P + N * ReceiverBias(P), sun.xyz)) lit = pow(max(sun.w, 0), 2.2);
     float3 E = (A + S * ndl) * lit;
     float3 albedo = saturate(lin / max(E, 0.04));
-    float ao = lerp(1, g.a, saturate(misc.x) * fade);
-    ao = pow(ao, 1 + max(misc.x - 1, 0) * fade);  // past 100%: a stronger curve
+    float ao = lerp(1, g.a, saturate(misc.x));
+    ao = pow(ao, 1 + max(misc.x - 1, 0));  // past 100%: a stronger curve
     // the bounce, bounded: the game's own lighting (its ambient, the light cubes indoors) already holds most of the
     // bounce, and where its sun and ambient constants are not the light (the hangar) the albedo estimate reads 1
     // everywhere; unbounded, a closed room's light was added again in full and clipped every bright texture flat.
     // At most half the pixel's own light more, at 100%, so the texture's detail is always kept
-    float3 bounce = min(albedo * g.rgb * misc.y * fade, lin * 0.5 * misc.y);
+    float3 bounce = min(albedo * g.rgb * misc.y, lin * 0.5 * misc.y);
     float3 outc = lin - albedo * A * lit * (1 - ao) + bounce;
     outc = max(outc, lin * 0.2);
     return float4(pow(max(outc, 0), 1 / 2.2), 1);
@@ -373,11 +381,11 @@ bool RtGi::MakeTex(Tex& t, DXGI_FORMAT fmt, uint32_t w, uint32_t h, bool rt) {
                                                    IID_PPV_ARGS(&t.res)));
 }
 
-bool RtGi::Ensure(uint32_t w, uint32_t h) {
-    if (w == w_ && h == h_ && raw_.res) return true;
+bool RtGi::Ensure(uint32_t w, uint32_t h, uint32_t divisor) {
+    if (w == w_ && h == h_ && divisor_ == divisor && raw_.res) return true;
     w_ = h_ = 0;
     have_history_ = false;
-    const uint32_t hw = (w + 1) / 2, hh = (h + 1) / 2;
+    const uint32_t hw = (w + divisor - 1) / divisor, hh = (h + divisor - 1) / divisor;
     Tex* rts[5] = {&raw_, &hist_[0], &hist_[1], &meta_[0], &meta_[1]};
     const DXGI_FORMAT fmts[5] = {kRawFormat, kRawFormat, kRawFormat, kMetaFormat, kMetaFormat};
     for (int k = 0; k < 5; k++) {
@@ -388,6 +396,7 @@ bool RtGi::Ensure(uint32_t w, uint32_t h) {
     }
     w_ = w;
     h_ = h;
+    divisor_ = divisor;
     return true;
 }
 
@@ -459,12 +468,13 @@ void RtGi::Apply(ID3D12GraphicsCommandList* cl, uint64_t frame, const Views& vie
     if (!root_ || !have_colour_ || !depth || !w || !h) return;
     D3D12_RESOURCE_DESC cd = colour_.res->GetDesc();
     if (cd.Width != w || cd.Height != h) return;
-    if (!Ensure(w, h)) return;
+    const uint32_t divisor = effects_budget::Divisor(app::Get().rt_light_divisor);
+    if (!Ensure(w, h, divisor)) return;
     ID3D12PipelineState* pso[3] = {Pipeline(0, fmt), Pipeline(1, fmt), Pipeline(2, fmt)};
     if (!pso[0] || !pso[1] || !pso[2]) return;
     const bool history = have_history_ && frame == last_frame_ + 1;
     const int prev = cur_, cur = cur_ ^ 1;
-    const uint32_t hw = (w + 1) / 2, hh = (h + 1) / 2;
+    const uint32_t hw = (w + divisor - 1) / divisor, hh = (h + divisor - 1) / divisor;
 
     Constants c{};
     std::memcpy(c.inv_vp, p.inv_vp, sizeof(c.inv_vp));
@@ -490,6 +500,7 @@ void RtGi::Apply(ID3D12GraphicsCommandList* cl, uint64_t frame, const Views& vie
     c.size[3] = float(h);
     c.misc[0] = p.ao;
     c.misc[1] = p.gi;
+    c.misc[3] = float(divisor);
     c.misc[2] = 16;  // samples kept: about a quarter second at 60 fps
     cb_slot_ = (cb_slot_ + 1) % kSlots;
     std::memcpy(cb_map_ + size_t(cb_slot_) * kCbSize, &c, sizeof(c));

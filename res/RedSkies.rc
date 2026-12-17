@@ -1,2 +1,2 @@
-// the exe's icon: Explorer, the taskbar and every window of the game (LoadIconW(inst, MAKEINTRESOURCEW(1)))
+// Red Skies executable icon (resource ID 1): Explorer, taskbar and game windows.
 1 ICON "RedSkies.ico"

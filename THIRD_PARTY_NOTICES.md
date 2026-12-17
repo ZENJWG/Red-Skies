@@ -117,7 +117,15 @@ Techniques studied from published work, no code or assets taken: Guerrilla Games
 Water" (2001) and Brian Karis's sphere lights (SIGGRAPH 2013). Notes in `docs/NUBIS_CLOUDS.md` and
 `docs/SEA_OF_THIEVES_WATER.md`.
 
+## Optional frame generation package
+
+[dlssg_for_sm86](https://github.com/sdli1995/dlssg_for_sm86) by sdli1995 is a separate download. The optional installer checks the release archive and preserves the upstream notices. Its binaries are distributed by the upstream project.
+
+The [0.4.3-bugfix2 package](https://github.com/sdli1995/dlssg_for_sm86/releases/tag/0.4.3-bugfix2) includes modified NVIDIA-derived kernel packs. The [upstream notices](https://github.com/sdli1995/dlssg_for_sm86/blob/main/THIRD_PARTY_NOTICES.txt) exclude them from the project's MIT grant. Red Skies keeps this optional package separate from the vendor SDKs.
+
 ## Projects studied (no code taken)
+
+- [Gasgiant FFT Ocean](https://github.com/gasgiant/FFT-Ocean) and [Crest](https://github.com/wave-harmonic/crest) informed the ocean spectrum and shoreline interaction.
 
 These informed the work; nothing was copied from them unless listed above.
 

@@ -37,6 +37,9 @@ public:
     using ReleaseFn = std::function<void(Microsoft::WRL::ComPtr<ID3D12Resource>)>;
     static constexpr DXGI_FORMAT kInfoFormat = DXGI_FORMAT_R32G32B32A32_UINT;
     // false when the GPU (DXR 1.1, SM 6.5) or DXC cannot
+    void WarmPipelines(DXGI_FORMAT fmt) {
+        Pipeline(fmt);
+    }
     bool Init(ID3D12Device* dev, const DeviceCaps& caps, ReleaseFn release);
 
     // the info target for a w x h colour target, cleared once a frame (frame: any number that changes each frame);

@@ -1,5 +1,7 @@
+#include "gpu/effects_budget.h"
 #include "gpu/modern_sky.h"
 #include "gpu/pso_cache.h"
+#include "gpu/sky_lighting.h"
 
 #include <wincodec.h>
 
@@ -8,6 +10,7 @@
 #include <cmath>
 #include <filesystem>
 #include <cstring>
+#include <cstdlib>
 #include <string>
 
 #include "app/app.h"
@@ -118,12 +121,14 @@ cbuffer Cloud : register(b1) {
     float4 cloud6;  // the sky dome: its strength, 0, 1 with a texture; the stars' brightness
     float4 cloud7;  // the terrain mist: its field's corner x z, 1 / its span, the mist on high ground
     float4 cloud8;  // the highest ground, the mist's thickness above the ground, 0, the mist lying in valleys
-    float4 cloud9;  // the level's painted clouds: their colour (linear, luminance 1) as a tint, how much of it
+    float4 cloud9;  // the level's painted clouds: display RGB and palette validity
     // the frame's light, the same for every pixel, worked out once on the CPU (ModernSky::SkyLight): the sky's
     // ambient (SkyAmbient) at the cloud layer's middle, the cirrus, the altocumulus and the ground, and the sunlight
     // through the air (SunTransmittance) at the layer's base and top, the cirrus, the altocumulus, the ground, the eye
     float4 amb_mid, amb_cirrus, amb_alto, amb_low;
     float4 str_bot, str_top, str_cirrus, str_alto, str_low, str_eye;
+    float4 air_lo, air_hi;
+    float4 air_rows[36];
 #endif
 };
 float Remap(float v, float lo, float hi, float nlo, float nhi) { return nlo + (v - lo) / (hi - lo) * (nhi - nlo); }
@@ -179,9 +184,10 @@ float2 CloudWeather(float2 xz) {
 // cloud type and with its coverage, so dense cumulus tower over thin stratocumulus, rounded off at the top
 float VerticalProfile(float h, float type, float cov) {
     float top = lerp(0.35, 1.0, type) * lerp(0.7, 1.0, cov);
-    float bottom = saturate(Remap(h, 0.0, 0.035, 0.0, 1.0));
     float t = saturate(h / max(top, 0.05));
-    float dome = saturate(1.0 - t * t * t);  // rounded tops: full through most of the height, closing fast near it
+    // Broader, softly rounded bases prevent the dense layer from reading as a flat ceiling.
+    float bottom = smoothstep(0.0, lerp(0.28, 0.16, type), t);
+    float dome = 1.0 - smoothstep(0.48, 1.0, t);
     return bottom * dome;
 }
 // how much of a finer detail octave the next full sample takes: the march sets it from the distance, 1 close to the
@@ -189,7 +195,8 @@ float VerticalProfile(float h, float type, float cov) {
 static float g_near_detail = 0;
 // density 0 to 1 at p; full adds the detail erosion
 float CloudDensity(float3 p, bool full) {
-    float h = saturate((Altitude(p) - cloud0.x) / (cloud0.y - cloud0.x));
+    float h = (Altitude(p) - cloud0.x) / (cloud0.y - cloud0.x);
+    if (h <= 0.0 || h >= 1.0) return 0;
     float2 wt = CloudWeather(p.xz);
     float cov = wt.x, type = wt.y;
     if (cov <= 0.01) return 0;
@@ -227,6 +234,46 @@ float CloudDensity(float3 p, bool full) {
 }
 )";
 
+const char* kAirSkyHlsl = R"(
+// Reject nearly all distant samples before the capsule loop. No wake can alter the
+// painted sky, atmospheric horizon, or create density where there is no moisture.
+float4 SkyAir(float3 p) {
+    if (air_lo.w <= 0 || any(p < air_lo.xyz) || any(p > air_hi.xyz)) return 0;
+    float4 result = 0;
+    [loop] for (uint k=0; k<min((uint)air_lo.w,12u); ++k)
+        result += AirCapsule(p,air_rows[3*k],air_rows[3*k+1],air_rows[3*k+2]);
+    float len = length(result.xyz);
+    result.xyz *= min(1.0,45.0/max(len,.001));
+    result.w = min(result.w,.78);
+    return result;
+}
+float CloudDensityWake(float3 p, bool full) {
+    // The common case retains the original single density lookup. Only a
+    // point actually inside a moving wake needs the extra layer guard.
+    float4 a = SkyAir(p);
+    if (a.w<=0 && !any(a.xyz)) return CloudDensity(p,full);
+    float h = (Altitude(p)-cloud0.x)/max(cloud0.y-cloud0.x,1.0);
+    if (h<=0 || h>=1) return 0;
+    return CloudDensity(p-a.xyz,full)*(1-a.w);
+}
+float2 AirRange(float3 ro,float3 rd) {
+    if (air_lo.w <= 0) return float2(1,0);
+    float3 safe = float3(rd.x>=0 ? max(rd.x,1e-6) : min(rd.x,-1e-6),
+                         rd.y>=0 ? max(rd.y,1e-6) : min(rd.y,-1e-6),
+                         rd.z>=0 ? max(rd.z,1e-6) : min(rd.z,-1e-6));
+    float3 a=(air_lo.xyz-ro)/safe,b=(air_hi.xyz-ro)/safe;
+    float3 mn=min(a,b),mx=max(a,b);
+    return float2(max(0,max(mn.x,max(mn.y,mn.z))),min(mx.x,min(mx.y,mx.z)));
+}
+bool AirRay(float3 ro,float3 rd) {
+    // Only refresh sky history if a wake can actually touch the cloud layer.
+    // A plane near sea level must not disable checkerboard sky rendering.
+    if (air_lo.w<=0 || air_hi.y<cloud0.x-10 || air_lo.y>cloud0.y+10) return false;
+    float2 span=AirRange(ro,rd);
+    return span.y>span.x;
+}
+)";
+
 const char* kSkyHlsl = R"(
 cbuffer P : register(b0) {
     row_major float4x4 inv_vp;
@@ -234,7 +281,7 @@ cbuffer P : register(b0) {
     float4 eye;      // xyz, w exposure
     float4 sun;      // toward the sun, w its intensity
     float4 sun_col;  // linear, w the sun disk's size (cos of its angular radius)
-    float4 amb;      // linear ambient
+    float4 amb;      // linear ambient, w night classification
     float4 fog;      // linear fog colour, w how far up the horizon it reaches
     float4 size;     // this pass's target: w, h, 1 / w, 1 / h
     float4 misc;     // frame number, last frame's result usable (1 or 0), how much of this frame it takes, horizon haze
@@ -287,6 +334,8 @@ float3 Atmosphere(float alt, float3 rd, float3 sd, out float3 tr) {
         odM += dM;
         odO += OzoneDensity(hh) * dt;
         float bl = dot(p, sd), Ll = length(p);
+        float blocked = bl * bl - (Ll - R) * (Ll + R);
+        if (blocked > 0 && -bl - sqrt(blocked) > 0) continue;  // planet blocks the sun
         float hl = bl * bl - (Ll - top) * (Ll + top);
         float tl = -bl + sqrt(max(hl, 0));
         float lR = 0, lM = 0, lO = 0, ds = tl / M;
@@ -345,14 +394,45 @@ float3 SkyAmbient(float alt) {
 // the level's own sky (gpu/weather.h): the colours its panorama has at this height, as radiance the composite's
 // exposure shows as them, taking cloud4.w of the sky
 float3 LevelSky(float3 sky, float y) {
+    // Even without a valid original panorama, keep a deeper blue-violet night sky.
+    sky += cloud5.w * float3(0.0030, 0.0037, 0.0082);
     if (cloud4.w <= 0) return sky;
     float3 g = lerp(cloud5.rgb, cloud4.rgb, smoothstep(0.0, 0.45, y));
     float3 lin = pow(saturate(g), 2.2);
-    return lerp(sky, -log(1.0 - min(lin, 0.97)) / eye.w, cloud4.w);
+    float3 level = -log(1.0 - min(lin, 0.97)) / eye.w;
+    float lum = dot(level, float3(0.2126, 0.7152, 0.0722));
+    level *= lerp(1.0, min(1.0, 0.075 / max(lum, 0.001)), cloud5.w);
+    // Preserve the level's palette. Night lighting is controlled separately from artwork visibility.
+    return lerp(sky, level, saturate(cloud4.w));
 }
-// the modern clouds' light tinted toward the colour of the level's own painted clouds
-float3 PaintTint() { return lerp(float3(1, 1, 1), cloud9.rgb, cloud9.w); }
-float HorizonFog(float y) { return 0.45 * (1.0 - smoothstep(-0.03, fog.w, y)); }
+float HorizonFog(float y) {
+    float top = fog.w + (0.08 + 0.10 * misc.w) * lerp(0.55, 1.0, cloud5.w);
+    float density = 0.40 + 0.18 * misc.w + 0.17 * cloud5.w;
+    return saturate(density * (1.0 - smoothstep(-0.05, top, y)));
+}
+// The guest fog register may contain a bright daytime/default colour even in a night mission.
+// Work in display space to match the original palette, then invert the sky's display transform.
+float3 DisplayRadiance(float3 L) {
+    return pow(saturate(1.0 - exp(-max(L, 0.0) * eye.w)), 1.0 / 2.2);
+}
+float3 NightFogRadiance() {
+    float3 authored = lerp(float3(0.105, 0.110, 0.155), saturate(cloud5.rgb), saturate(cloud4.w));
+    float authoredPeak = max(authored.r, max(authored.g, authored.b));
+    // Allow very dark levels to remain dark. A fallback only applies without a usable palette.
+    float peakLimit = min(0.20, authoredPeak + 0.015);
+    float3 colour = lerp(authored, DisplayRadiance(fog.rgb), 0.15);
+    float peak = max(colour.r, max(colour.g, colour.b));
+    colour *= min(1.0, peakLimit / max(peak, 0.0001));
+    return -log(1.0 - min(pow(saturate(colour), 2.2), 0.97)) / max(eye.w, 0.001);
+}
+float3 FogColour() { return lerp(fog.rgb, NightFogRadiance(), saturate(cloud5.w)); }
+float3 SharedFogLight(float3 sky, float y) {
+    return lerp(lerp(sky, fog.rgb, HorizonFog(y)), NightFogRadiance(), saturate(cloud5.w));
+}
+float3 SoftClipRadiance(float3 L, float shoulder) {
+    shoulder = max(shoulder, 0.001);
+    return L / (1.0 + L / shoulder);
+}
 float IGN(float2 px) { return frac(52.9829189 * frac(dot(px, float2(0.06711056, 0.00583715)))); }
 
 float3 RayDir(float2 px) {
@@ -363,8 +443,7 @@ float3 RayDir(float2 px) {
 
 // the clouds along rd over seg (distances), Nubis 2015 / 2017: cheap steps until a hit, then full ones, back to cheap
 // after 8 empty samples. Returns in-scattered light and transmittance; first: the first cloud hit, -1 none.
-// sky: what far clouds fade into
-float4 MarchClouds(float3 ro, float3 rd, float2 seg, float jitter, float3 sky, out float first) {
+float4 MarchClouds(float3 ro, float3 rd, float2 seg, float jitter, out float first) {
     float3 sd = sun.xyz;
     float mid = 0.5 * (cloud0.x + cloud0.y);
     // the sun through the air at the layer's base and its top: at dusk the tops catch warm light the bases have lost
@@ -373,7 +452,7 @@ float4 MarchClouds(float3 ro, float3 rd, float2 seg, float jitter, float3 sky, o
     float3 sky_up = amb_mid.rgb;
     float3 game_amb = amb.rgb * sun.w * 0.25;
     // light bounced up from the sea and the land under the clouds
-    float3 bounce = fog.rgb * 0.12 + sunI0 * max(sd.y, 0.0) * 0.02;
+    float3 bounce = FogColour() * 0.12 + sunI0 * max(sd.y, 0.0) * 0.02;
     float3 L = 0;
     float T = 1;
     first = -1;
@@ -389,9 +468,11 @@ float4 MarchClouds(float3 ro, float3 rd, float2 seg, float jitter, float3 sky, o
     int zero = 0;
     for (int k = 0; k < 256 && t < seg.y && T > 0.01; k++) {
         float3 p = ro + rd * t;
-        step = min(seg_step, 8.0 + 0.02 * t);
+        // Reserve enough distance per remaining iteration to finish long horizon rays.
+        step = max(min(seg_step, 8.0 + 0.02 * t), (seg.y - t) / max(256 - k, 1));
+        step = min(step, seg.y - t);
         if (!full) {
-            if (CloudDensity(p, false) > 0) {
+            if (CloudDensityWake(p, false) > 0) {
                 full = true;
                 t = max(t - step, seg.x);
                 continue;
@@ -400,13 +481,13 @@ float4 MarchClouds(float3 ro, float3 rd, float2 seg, float jitter, float3 sky, o
             continue;
         }
         g_near_detail = saturate(1.5 - t / 2500.0);
-        float c = CloudDensity(p, true);
+        float c = CloudDensityWake(p, true);
         g_near_detail = 0;
         if (c > 0) {
             zero = 0;
             if (first < 0) first = t;
             float hf = saturate((Altitude(p) - cloud0.x) / (cloud0.y - cloud0.x));
-            float od = LightDepth(p, sd, T < 0.7);
+            float od = sun.w > 0.001 ? LightDepth(p, sd, T < 0.7) : 0.0;
             // multiple scattering as octaves (Wrenninge 2013; Hillaire 2016): each one weaker, reaching deeper, less
             // forward, which lights the cores and keeps the silver lining at the edges
             float ms = 0, oa = 1, ob = 1, oc = 1;
@@ -447,9 +528,14 @@ float4 MarchClouds(float3 ro, float3 rd, float2 seg, float jitter, float3 sky, o
     }
     // far clouds sink into the haze: aerial perspective
     if (first > 0) {
-        float fade = 1.0 - exp(-first / 30000.0);
-        L = lerp(L, sky * (1.0 - T), fade);
-        T = lerp(T, 1.0, fade * fade);
+        // Fade premultiplied radiance AND opacity by the same visibility.
+        // Adding the background here and again at composite overbrightened distant clouds.
+        float visibility = exp(-first / lerp(48000.0, 28000.0, cloud5.w));
+        float horizon = 1.0 - smoothstep(0.008, 0.22, abs(rd.y));
+        float distant = smoothstep(7000.0, 28000.0, first);
+        visibility *= 1.0 - lerp(0.72, 0.86, cloud5.w) * horizon * distant;
+        L *= visibility;
+        T = 1.0 - (1.0 - T) * visibility;
     }
     return float4(L, T);
 }
@@ -462,25 +548,41 @@ float2 DomeUV(float3 rd) {
     return 0.5 + d * (acos(saturate(rd.y)) / (PI * 0.5)) * 0.49;
 }
 
-// the modern clouds in the level's painted colours: each cloud's colour (its light over its cover) takes the colour
-// of the painting around its direction (a blurred level of the dome: orange by a painted sunset, slate higher up),
-// keeping its own light and shade, and its brightness moves halfway to the painting's there; as far as cloud9.w says.
-// L, T: the march's light and transmittance
+// Invert SkyDisplay once. Compressing each channel again here shifts the
+// painting toward grey and loses the relative brightness of its highlights.
+float3 PaintedRadiance(float3 rgb) {
+    return -log(max(1.0 - pow(saturate(rgb), 2.2), 0.0001)) / max(eye.w, 0.001);
+}
+
+// Evaluate the light source once per direction. Sampling across the halo
+// imprinted cloud silhouettes on it when the painted sunset was elsewhere.
+float4 PaintedSun() {
+    float4 patch = dome_tex.SampleLevel(clamp_linear, DomeUV(sun.xyz), 2.0);
+    float visible = smoothstep(0.48, 0.9, dot(patch.rgb, float3(0.2126, 0.7152, 0.0722)));
+    return float4(patch.rgb, visible * patch.a);
+}
+
+float3 CloudColour(float3 light, float3 rd, float shoulder) {
+    float3 fallback = SoftClipRadiance(light, shoulder);
+    float strength = saturate(cloud6.x);
+    if (cloud6.z <= 0 || strength <= 0) return fallback;
+
+    // Sample a neighbourhood in the viewing direction. A clear patch still
+    // needs some of the mission's actual cloud colour to separate it from the sky.
+    float4 art = dome_tex.SampleLevel(clamp_linear, DomeUV(rd), 3.0);
+    float3 base = lerp(art.rgb, cloud9.rgb, cloud9.w * (0.12 + 0.32 * art.a));
+    // Retain the march's self-shadowing as a scalar, without adding another sun tint.
+    float energy = max(0.0, dot(light, float3(0.2126, 0.7152, 0.0722)));
+    float shade = 0.72 + 0.40 * energy / (energy + 0.55);
+    float peak = max(base.r, max(base.g, base.b));
+    float3 matched = base * min(shade, 0.99 / max(peak, 0.001));
+    return lerp(fallback, PaintedRadiance(matched), strength);
+}
+
 float3 GradeClouds(float3 L, float T, float3 rd) {
-    if (cloud9.w <= 0 || cloud6.x <= 0 || cloud6.z <= 0 || T > 0.999) return L;
-    float3 t = dome_tex.SampleLevel(clamp_linear, DomeUV(max(rd.y, 0.0) == rd.y ? rd : normalize(float3(rd.x, 0, rd.z))), 5.0).rgb;
-    float3 P = -log(1.0 - min(pow(saturate(t), 2.2), 0.97)) / eye.w;  // the painting there, as radiance
-    const float3 Y = float3(0.2126, 0.7152, 0.0722);
-    float cover = 1.0 - T;
-    float3 c = L / cover;
-    float lc = dot(c, Y), lp = max(dot(P, Y), 1e-4);
-    float3 chroma = clamp(P / lp, 0.2, 3.0);
-    // as bright as the painting there: 0.6 x it in their shade to 1.3 x on their lit side (their own light against
-    // the painting's sets which), so they sit in the painted sky instead of glowing white over it
-    float shade = lc / (lc + lp);
-    float lum = lerp(lc, lp * (0.6 + 0.7 * smoothstep(0.2, 0.8, shade)), 0.9);
-    float3 graded = chroma * lum;
-    return lerp(L, graded * cover, cloud9.w);
+    float opacity = saturate(1.0 - T);
+    if (opacity <= 0) return 0;
+    return opacity * CloudColour(L / opacity, rd, lerp(0.70, 0.075, saturate(cloud5.w)));
 }
 
 static float3 g_fog_light = 0;
@@ -494,31 +596,33 @@ float4 SkyAndClouds(float3 rd, float jitter, out float first) {
 
     // the atmosphere and the fog the game's horizon fades to
     float3 tr;
-    float3 rdu = normalize(float3(rd.x, max(rd.y, 0.0), rd.z));  // below the horizon: the sky at the horizon
+    float3 rdu = normalize(float3(rd.x, max(rd.y, 0.0001), rd.z));  // below the horizon: the sky at the horizon
     float3 sky = LevelSky(Atmosphere(alt, rdu, sun.xyz, tr) * sunI, rdu.y);
     // the fog's light this way (the overlay's FogLight), kept for psmarch's second target
-    g_fog_light = lerp(sky, fog.rgb, HorizonFog(rdu.y));
+    g_fog_light = SharedFogLight(sky, rdu.y);
     // the sky dome: the level's own painted sky, in its own colours (display values taken back to the radiance the
     // composite's exposure shows as them); below the horizon its bottom row
     if (cloud6.x > 0 && cloud6.z > 0) {
-        // its painted clouds near the horizon, where a flat painting reads as sky; higher up its strokes would
-        // stretch toward the zenith, so there only its colours (a blurrier level), the modern clouds over them
-        float blur = exp2(6.0 * smoothstep(0.25, 0.75, rd.y));
-        float3 t = dome_tex.SampleGrad(clamp_linear, duv, dgx * blur, dgy * blur).rgb;
-        float3 lin = pow(saturate(t), 2.2);
-        sky = lerp(sky, -log(1.0 - min(lin, 0.97)) / eye.w, cloud6.x);
+        float4 t = dome_tex.SampleGrad(clamp_linear, duv, dgx, dgy);
+        float3 painted = PaintedRadiance(t.rgb);
+        sky = lerp(sky, painted, saturate(cloud6.x));
     }
-    sky = lerp(sky, fog.rgb, HorizonFog(rd.y));
+    first = -1;
+    if (cloud6.y == 2.0 && cloud6.z > 0) return float4(sky, 1.0);
+    // At night, apply the optional haze once, after all cloud/artwork layers.
+    // With haze off retain the ordinary base horizon colour blend.
+    float baseHaze = HorizonFog(rd.y) * (1.0 - saturate(cloud5.w) * step(0.0001, misc.w));
+    sky = lerp(sky, FogColour(), baseHaze * (1.0 - saturate(cloud6.x)));
 
     float3 L = 0;
     float T = 1;
-    first = -1;
+    float upperT = 1;
     // the high layers, 2.5D (Nubis Evolved): cirrus far up, streaked along the wind into fibres, and below it a sheet
     // of altocumulus, rows of small rounded puffs. Both thin out toward the horizon and take the sunset's colour
     float mu = dot(rd, sun.xyz);
     float2 wd = normalize(cloud3.xy + 1e-5);
     float2 wp = float2(-wd.y, wd.x);
-    if (cloud2.w > 0 && cloud3.z > 0 && rd.y > 0.0 && alt < cloud3.w) {
+    if (cloud2.w > 0 && cloud3.z > 0 && rd.y > 0.06 && alt < cloud3.w) {
         float2 cs = RaySphere(eye.xyz, rd, cloud2.x + cloud3.w);
         float3 p = eye.xyz + rd * cs.y;
         float2 xz = p.xz + cloud1.xy * 1.5;
@@ -532,15 +636,16 @@ float4 SkyAndClouds(float3 rd, float jitter, out float first) {
         float shape = n.r * 0.55 + n.g * 0.3 + n.b * 0.15 - d * 0.2;
         float dens = saturate(Remap(shape, 1.0 - cloud3.z * 0.8, 1.0, 0.0, 1.0));
         dens = pow(dens, 1.0 - Remap(cloud3.z, 0.0, 1.0, -0.6, 0.6)) * lerp(0.25, 1.2, strand * strand);
-        dens = saturate(dens) * smoothstep(0.0, 0.12, rd.y) * exp(-cs.y / 150000.0);
+        dens = saturate(dens) * smoothstep(0.06, 0.30, rd.y) * exp(-cs.y / 55000.0);
         if (dens > 0) {
             float3 lit = (sun_col.rgb * sun.w * str_cirrus.rgb * (HG(mu, 0.75) * 4.0 * PI * 0.12 + 0.12) +
-                          amb_cirrus.rgb * 0.5) * PaintTint();
-            sky = lerp(sky, lit, dens * 0.8);
+                          amb_cirrus.rgb * 0.5);
+            sky = lerp(sky, CloudColour(lit, rd, lerp(0.80, 0.085, saturate(cloud5.w))), dens * 0.65);
+            upperT *= 1.0 - dens * 0.65;
         }
     }
     float alto_alt = 0.5 * (cloud0.y + cloud3.w);
-    if (cloud2.w > 0 && cloud3.z > 0 && rd.y > 0.0 && alt < alto_alt) {
+    if (cloud2.w > 0 && cloud3.z > 0 && rd.y > 0.08 && alt < alto_alt) {
         float2 as = RaySphere(eye.xyz, rd, cloud2.x + alto_alt);
         float3 p = eye.xyz + rd * as.y;
         float2 xz = p.xz + cloud1.xy * 1.25;
@@ -550,37 +655,55 @@ float4 SkyAndClouds(float3 rd, float jitter, out float first) {
         if (cov > 0) {
             // rows of puffs: Worley cells squashed across the wind, the rows rippled
             float along = dot(xz, wd), across = dot(xz, wp);
-            float ripple = sin(across / 900.0 + fld.b * 6.0) * 0.5 + 0.5;
-            float3 cell = detail_noise.SampleLevel(wrap, float3(along / 5200.0, 0.13, across / 3400.0), 0).rgb;
+            float ripple = fld.b;  // irregular field instead of periodic bands
+            float3 cell = detail_noise.SampleLevel(wrap, float3(along / 5200.0 + fld.g * 0.8, 0.13, across / 4600.0 + fld.b * 0.8), 0).rgb;
             float puff = cell.r * 0.7 + cell.g * 0.3;
             float dens = saturate(Remap(puff * lerp(0.75, 1.0, ripple), 1.0 - cov * 0.75, 1.0, 0.0, 1.0));
-            dens = smoothstep(0.0, 0.6, dens) * smoothstep(0.02, 0.15, rd.y) * exp(-as.y / 120000.0);
+            dens = smoothstep(0.0, 0.6, dens) * smoothstep(0.08, 0.35, rd.y) * exp(-as.y / 45000.0);
             if (dens > 0) {
                 // a little thicker than cirrus: the cores self-shadow, the rims catch the light
                 float3 sunA = sun_col.rgb * sun.w * str_alto.rgb;
                 float3 lit = (sunA * (HG(mu, 0.65) * 4.0 * PI * 0.16 + 0.2) * lerp(1.0, 0.55, dens) +
-                              amb_alto.rgb * 0.55) * PaintTint();
-                sky = lerp(sky, lit, dens * 0.85);
+                              amb_alto.rgb * 0.55);
+                sky = lerp(sky, CloudColour(lit, rd, lerp(0.80, 0.085, saturate(cloud5.w))), dens * 0.65);
+                upperT *= 1.0 - dens * 0.65;
             }
         }
     }
     if (cloud2.w > 0) {
         float2 seg = CloudSegment(eye.xyz, rd, 60000.0);
         if (seg.y > seg.x) {
-            float4 r = MarchClouds(eye.xyz, rd, seg, jitter, sky, first);
+            float4 r = MarchClouds(eye.xyz, rd, seg, jitter, first);
             L = GradeClouds(r.rgb, r.a, rd);
             T = r.a;
+            // Preserve a share of the painted cloud formations behind distant volume.
+            // Fade both premultiplied radiance and opacity consistently; never thin nearby clouds.
+            if (first > 0 && cloud6.z > 0 && cloud6.x > 0) {
+                float paintedCover = 1.0 - dome_tex.SampleLevel(clamp_linear, duv, 2.0).a;
+                float distant = smoothstep(1000.0, 12000.0, first);
+                float keep = 1.0 - 0.38 * saturate(cloud6.x) * saturate(paintedCover * 1.5) * distant;
+                L *= keep;
+                T = 1.0 - (1.0 - T) * keep;
+            }
         }
     }
     float3 col = sky * T + L;
+    T *= upperT;
     // the horizon haze (the modern fog's): at the horizon the fog's own light, which the far sea and land fade to,
     // thinning out higher up, over the clouds and the painted sky too, so they and the fogged world meet with no line;
     // what shows of the sun and stars behind it (the alpha) thins with it
     if (misc.w > 0) {
-        float spread = 0.012 + 0.2 * misc.w;  // 50%: a third left about 7 degrees up
+        float spread = 0.012 + 0.2 * misc.w;
+        // Keep the horizon join, but do not wipe out the restored artwork higher up.
+        float art = cloud6.z > 0 ? saturate(cloud6.x) : 0.0;
+        spread *= lerp(1.0, 0.55, art);
         float y = max(rd.y, 0.0);
         float h = exp(-y / spread);
         h = h * h * (3.0 - 2.0 * h);  // eased: a soft band rather than a sharp glow at the line
+        // At night the painted rim's compressed horizontal cloud stripes should fade into
+        // dark air, not a luminous layer. Keep the art and its original slider above the band.
+        float nightHaze = 1.0 - smoothstep(0.0, 0.10 + 0.24 * saturate(misc.w), y);
+        h = lerp(h, nightHaze, saturate(cloud5.w));
         col = lerp(col, g_fog_light, h);
         T *= 1.0 - h;
     }
@@ -607,15 +730,16 @@ MO psmarch(O i) {
     // faster clouds (misc.z negative): half the pixels, a checkerboard that swaps each frame, march; the others take
     // last frame's sky where it was on screen (from far away: the clouds' parallax over one frame is small), so the
     // march costs half. The fog's light is worked out for every pixel (cheap beside the clouds)
+    bool airRay = AirRay(eye.xyz, rd);
     if (misc.z < 0 && misc.y > 0 && ((uint(i.p.x) + uint(i.p.y) + uint(misc.x)) & 1u)) {
         float4 q = float4(eye.xyz + rd * 200000.0, 1);
         float w = dot(prev_w, q);
         float2 uv = w > 0 ? float2(dot(prev_x, q), dot(prev_y, q)) / w * float2(0.5, -0.5) + 0.5 : float2(-1, -1);
         if (all(uv > 0) && all(uv < 1)) {
             float3 tr;
-            float3 rdu = normalize(float3(rd.x, max(rd.y, 0.0), rd.z));
+            float3 rdu = normalize(float3(rd.x, max(rd.y, 0.0001), rd.z));
             float3 sky = LevelSky(Atmosphere(Altitude(eye.xyz), rdu, sun.xyz, tr) * sun_col.rgb * sun.w, rdu.y);
-            float3 fl = lerp(sky, fog.rgb, HorizonFog(rdu.y));
+            float3 fl = SharedFogLight(sky, rdu.y);
             MO c;
             c.sky = half_sky.SampleLevel(clamp_linear, uv, 0);
             c.fog_light = float4(pow(1.0 - exp(-fl * eye.w), 1.0 / 2.2), 1);
@@ -631,7 +755,7 @@ MO psmarch(O i) {
         float w = dot(prev_w, q);
         if (w > 0) {
             float2 uv = float2(dot(prev_x, q), dot(prev_y, q)) / w * float2(0.5, -0.5) + 0.5;
-            if (all(uv > 0) && all(uv < 1)) now = lerp(half_sky.SampleLevel(clamp_linear, uv, 0), now, abs(misc.z));
+            if (all(uv > 0) && all(uv < 1)) now = lerp(half_sky.SampleLevel(clamp_linear, uv, 0), now, airRay ? 0.85 : abs(misc.z));
         }
     }
     MO o;
@@ -674,44 +798,55 @@ float3 Stars(float3 rd, float px) {
     }
     return L;
 }
-float4 pscomposite(O i) : SV_Target {
-    float4 c = half_sky.SampleLevel(clamp_linear, i.p.xy * size.zw, 0);
+// Shared final display transform: the far fog must match the same sky the player sees.
+float4 SkyDisplay(float4 c, float3 rd, float2 px) {
     float3 col = c.rgb;
-    float3 rd = RayDir(i.p.xy);
+    if (cloud6.y == 2.0 && cloud6.z > 0)
+        return float4(pow(saturate(1.0 - exp(-max(col, 0.0) * eye.w)), 1.0 / 2.2), 1);
     float mu = dot(rd, sun.xyz);
     // the sun: a disk with a soft, antialiased edge and darkened limb, inside a glow (the aureole the air's haze and
     // the eye scatter around it) that fades into the sky: a bare hard disk read as a white ball pasted on the sky
     float ang = length(rd - sun.xyz);       // the angle from the sun's centre (the chord: equal this close)
     float rs = sqrt(2.0 * (1.0 - sun_col.w));  // the disk's radius, the same way
-    if (ang < 0.9 && rd.y > 0) {
+    float paintedThrough = 1.0;
+    if (cloud6.x > 0 && cloud6.z > 0 && rd.y > 0)
+        paintedThrough = lerp(1.0, saturate(dome_tex.SampleLevel(clamp_linear, DomeUV(rd), 1.0).a), saturate(cloud6.x));
+    if (ang < 0.9 && rd.y > 0 && sun.w > 0.001) {
         float3 tr = str_eye.rgb;  // the air between the eye and the sun: the same over the disk and its glow
-        float px = length(RayDir(i.p.xy + float2(1, 0)) - rd);
-        float edge = 1.0 - smoothstep(rs - px, rs + px * 1.5, ang);
+        float pixelAngle = length(RayDir(px + float2(1, 0)) - rd);
+        float edge = 1.0 - smoothstep(rs - pixelAngle, rs + pixelAngle * 1.5, ang);
         float r = saturate(ang / rs);
         float limb = 1.0 - 0.55 * (1.0 - sqrt(1.0 - r * r));
         float out_of = max(ang - rs, 0.0);
         float glow = 1.2 * exp(-out_of / (rs * 0.5)) + 0.05 * exp(-ang / 0.04) + 0.008 * exp(-ang / 0.2);
-        // behind the level's painted sky: its painted clouds dim it as they cross it (the dome's alpha), never
-        // below a quarter, so the sun stays in sight through them; clear through its clear sky
-        float through = 1.0;
-        if (cloud6.x > 0 && cloud6.z > 0)
-            through = lerp(1.0, max(dome_tex.SampleLevel(clamp_linear, DomeUV(rd), 1.0).a, 0.25), saturate(cloud6.x));
-        col += sun_col.rgb * sun.w * tr * (10.0 * limb * edge + glow * (1.0 - edge)) * c.a * through *
-               saturate(rd.y * 60.0);  // behind the clouds, and soft at the horizon
+        // The painted sunset may be far from the game's directional light.
+        // Keep the procedural disc out of dark patches of the original sky.
+        float3 direct = sun_col.rgb * sun.w * tr * (10.0 * limb * edge + glow * (1.0 - edge));
+        if (cloud6.z > 0 && cloud6.x > 0) {
+            float4 source = PaintedSun();
+            float3 painted = PaintedRadiance(source.rgb) * source.a * (limb * edge + glow * 0.15);
+            direct = lerp(direct, painted, saturate(cloud6.x));
+        }
+        col += direct * c.a * saturate(rd.y * 60.0);
     }
     // the stars, from about 8 degrees of sun down to dark, behind the clouds and through the air
     float night = max(smoothstep(0.14, -0.1, sun.y), cloud5.w);  // a low sun, or a level painted dark
     if (night > 0 && rd.y > 0) {
         float3 tr;
         Atmosphere(Altitude(eye.xyz), rd, sun.xyz, tr);
-        float px = length(RayDir(i.p.xy + float2(1, 0)) - rd);
-        col += Stars(rd, px) * night * tr * c.a / eye.w;
+        float pixelAngle = length(RayDir(px + float2(1, 0)) - rd);
+        col += Stars(rd, pixelAngle) * night * tr * c.a * paintedThrough * paintedThrough / eye.w;
         // the sky dome's stars (fixed: the sky does not turn with the wind)
         if (cloud6.w > 0) col += star_tex.SampleLevel(clamp_linear, DomeUV(rd), 0).rgb * cloud6.w * night * tr * c.a / eye.w;
     }
     // exposure, then display gamma: the game's targets hold display values
     col = 1.0 - exp(-col * eye.w);
     return float4(pow(col, 1.0 / 2.2), 1);
+}
+
+float4 pscomposite(O i) : SV_Target {
+    float4 c = half_sky.SampleLevel(clamp_linear, i.p.xy * size.zw, 0);
+    return SkyDisplay(c, RayDir(i.p.xy), i.p.xy);
 }
 
 // pass 3, after the world, full resolution, blended as target * alpha + colour: the clouds between the camera and
@@ -722,9 +857,9 @@ float4 pscomposite(O i) : SV_Target {
 // at sea level, height scale, a floor of density everywhere
 float3 FogLight(float3 rd) {
     float3 tr;
-    float3 rdu = normalize(float3(rd.x, max(rd.y, 0.0), rd.z));
+    float3 rdu = normalize(float3(rd.x, max(rd.y, 0.0001), rd.z));
     float3 sky = LevelSky(Atmosphere(Altitude(eye.xyz), rdu, sun.xyz, tr) * sun_col.rgb * sun.w, rdu.y);
-    return lerp(sky, fog.rgb, HorizonFog(rdu.y));  // the sky at the horizon, below it too
+    return SharedFogLight(sky, rdu.y);  // same palette as sky march and checkerboard
 }
 float FogDepth(float3 v, float dist) {
     float H = prev_y.y;
@@ -736,6 +871,29 @@ float FogDepth(float3 v, float dist) {
     // as the cube of the distance over the fog's end, so the far land is wholly in the fog at any height and its
     // edge against the sky never shows (high up the height fog alone left a fifth of the far land showing)
     float near_fog = dist * (prev_y.x * saturate(mean) + prev_y.z) * 0.3;
+    // Clear only the short section of local height haze actually intersecting
+    // the wake, never the cubic distance fog that hides the horizon/sea edge.
+    float3 rd=v/max(dist,.001);
+    float2 ar=AirRange(eye.xyz,rd);
+    ar.y=min(ar.y,min(dist,1500.0));
+    if (ar.y>ar.x) {
+        float clearDepth=0;
+        [loop] for(uint k=0;k<min((uint)air_lo.w,12u);++k) {
+            float4 a=air_rows[k*3],b=air_rows[k*3+1],e=air_rows[k*3+2];
+            float3 r=a.xyz-eye.xyz;
+            float B=dot(b.xyz,rd), C=dot(b.xyz,b.xyz);
+            float along=saturate((dot(r,rd)*B-dot(r,b.xyz))/max(C-B*B,.001));
+            float3 center=a.xyz+b.xyz*along;
+            float t=clamp(dot(center-eye.xyz,rd),ar.x,ar.y);
+            float3 p=eye.xyz+rd*t;
+            float strength=AirCapsule(p,a,b,e).w;
+            if(strength<=0) continue;
+            // A bounded effective chord; overlapping wakes cannot erase all fog.
+            float chord=min(2*a.w,ar.y-ar.x);
+            clearDepth+=strength*chord*(prev_y.x*exp(-max(p.y,0.0)/H)+prev_y.z)*.3;
+        }
+        near_fog-=min(clearDepth,near_fog*.65);
+    }
     float x = dist * prev_y.w;
     return near_fog + 4.0 * x * x * x;
 }
@@ -755,18 +913,21 @@ float MistDensity(float3 p) {
     // the high ground's mist, and the valleys' fog: low over low ground
     // only over land: the open sea keeps the game's own haze (f.x is 0 there, nothing stands out)
     float land = saturate(f.x / 6.0);
-    float high = cloud7.w * smoothstep(0.05, 0.6, f.y) * hug;
-    float valley = cloud8.w * land * (1.0 - f.y) * exp(-max(p.y, 0.0) / (cloud8.y * 0.6)) * saturate(above / 6.0 + 1.0);
+    float night_boost = lerp(1.0, 1.8, cloud5.w);
+    float high = cloud7.w * smoothstep(0.05, 0.6, f.y) * hug * lerp(1.0, 1.25, cloud5.w);
+    float valley = cloud8.w * land * (1.0 - f.y) * exp(-max(p.y, 0.0) / (cloud8.y * 0.85)) *
+                   saturate(above / 6.0 + 1.0) * night_boost;
     float amount = saturate(high + valley);
     if (amount <= 0.002) return 0;
     // drifting: the wind's offset, slowed, and a slow churn upward along the slopes
-    float3 q = (p + float3(cloud1.x * 0.35, -cloud1.x * 0.02, cloud1.y * 0.35)) / 380.0;
+    float4 air = SkyAir(p);
+    float3 q = (p - air.xyz + float3(cloud1.x * 0.35, -cloud1.x * 0.02, cloud1.y * 0.35)) / 380.0;
     float4 n = base_noise.SampleLevel(wrap, q, 0);
     float4 n2 = base_noise.SampleLevel(wrap, q * 3.1 + 0.37, 0);
     float fbm = n.r * 0.5 + n.g * 0.3 + n2.g * 0.2;
     // a soft ramp: the banks thin out at their edges rather than end in a hard outline
     float shape = saturate((fbm - (1.0 - amount)) * 1.6 + amount * 0.1);
-    return shape * edge;
+    return shape * edge * (1-air.w);
 }
 // the mist along rd from ro over [0, tmax]: in-scattered light (radiance) in rgb, transmittance in a
 float4 MarchMist(float3 ro, float3 rd, float tmax, float jitter) {
@@ -786,21 +947,37 @@ float4 MarchMist(float3 ro, float3 rd, float tmax, float jitter) {
     if (t1 <= t0) return float4(0, 0, 0, 1);
     // steps no farther apart than 32 over the whole 3500 units: a short stretch of mist (the ground near, a ray
     // leaving the slab soon) takes as few as 4, where every pixel took 32
-    int N = clamp(int(ceil((t1 - t0) / 110.0)), 4, 32);
+    int budget = clamp(int(prev_w.z), 8, 32);
+    int N = clamp(int(ceil((t1 - t0) / 110.0)), 4, budget);
     float dt = (t1 - t0) / N;
+    float2 airSpan=AirRange(ro,rd);
+    airSpan=float2(max(t0,airSpan.x),min(t1,airSpan.y));
     float cosang = dot(rd, sun.xyz);
     float3 sunI = sun_col.rgb * sun.w * str_low.rgb * 1.6 * max(sun.y + 0.1, 0.0);
     // a gentle forward glow: toward the sun the mist brightens, not blows out to white (it read as a bright hole
     // cut in the sky), and away from it the sky's light all round keeps it pale mist rather than grey smoke
     float phase = min(HG(cosang, 0.3) * 4.0 * PI, 2.0) * 0.4 + 0.4;
     float3 ambient = amb_low.rgb + amb.rgb * sun.w * 0.25;
-    float3 light = sunI * phase * 0.3 + ambient * 1.15;
-    const float ext = 0.010;  // per unit at full density: a bank veils what is behind it, 100 units of it hide it
+    float3 night_tint = lerp(float3(1.0, 1.0, 1.0), float3(0.80, 0.88, 1.08), cloud5.w);
+    float3 light = (sunI * phase * 0.22 + ambient * lerp(1.15, 1.30, cloud5.w)) * night_tint;
+    // Mist cannot introduce a bright halo into a dark level. Limit its source radiance
+    // to the same night palette; preserve the existing daylight lighting.
+    float3 mistLimit = NightFogRadiance();
+    float lum = dot(light, float3(0.2126, 0.7152, 0.0722));
+    float limit = dot(mistLimit, float3(0.2126, 0.7152, 0.0722));
+    light *= lerp(1.0, min(1.0, limit / max(lum, 0.000001)), saturate(cloud5.w));
+    const float ext = lerp(0.010, 0.014, cloud5.w);  // denser, darker banks at night
     float3 L = 0;
     float T = 1;
     [loop] for (int k = 0; k < N; k++) {
         float3 p = ro + rd * (t0 + (k + jitter) * dt);
-        float d = MistDensity(p) * (1.0 - smoothstep(1500.0, 3500.0, t0 + (k + jitter) * dt));
+        float d = MistDensity(p);
+        float a=max(t0+k*dt,airSpan.x),b=min(t0+(k+1)*dt,airSpan.y);
+        if (b>a && (t0+(k+jitter)*dt<a || t0+(k+jitter)*dt>b)) {
+            // Resolve narrow wakes that would otherwise fall between coarse mist samples.
+            d=lerp(d,MistDensity(ro+rd*((a+b)*.5)),saturate((b-a)/dt));
+        }
+        d *= (1.0 - smoothstep(1500.0, 3500.0, t0 + (k + jitter) * dt));
         if (d <= 0) continue;
         float tr = exp(-d * ext * dt);
         L += T * (1 - tr) * light;
@@ -816,23 +993,39 @@ float4 psoverlay(O i) : SV_Target {
     float T = 1;        // their transmittance
     float3 fogd = 0;    // the fog, as displayed
     float tf = 1;       // what of the world shows through it
+    float horizonJoin = 0; // far surfaces converge to the same composited sky, not a second fog colour
     float4 mist = float4(0, 0, 0, 1);  // the terrain mist in front of it all: radiance, transmittance
     if (cloud7.w + cloud8.w > 0.001) {
         float2 ndc = float2(i.p.x * size.z * 2 - 1, 1 - i.p.y * size.w * 2);
         bool world = d > 0 && d < 1;
-        float4 h = mul(inv_vp, float4(ndc, world ? 1 - d : 0.5, 1));
+        float4 h = mul(inv_vp, float4(ndc, world ? d : 0.5, 1));
         float3 v = h.xyz / h.w - eye.xyz;
         float dist = world ? length(v) : 6000.0;
         mist = MarchMist(eye.xyz, v / max(length(v), 1e-3), dist, IGN(i.p.xy + 17.0));
     }
     if (d > 0 && d < 1) {
         float2 ndc = float2(i.p.x * size.z * 2 - 1, 1 - i.p.y * size.w * 2);
-        float4 h = mul(inv_vp, float4(ndc, 1 - d, 1));
+        float4 h = mul(inv_vp, float4(ndc, d, 1));
         float3 v = h.xyz / h.w - eye.xyz;
         float dist = length(v);
         float3 rd = v / max(dist, 1e-3);
         if (prev_y.x > 0) {
             tf = exp(-FogDepth(v, dist));
+            // Beer-Lambert never reaches zero by itself. Close the last part of the fog range
+            // smoothly so the finite sea mesh / far plane cannot leave an exposed edge.
+            tf *= 1.0 - smoothstep(0.72, 0.98, dist * prev_w.y);
+            float4 farH = mul(inv_vp, float4(ndc, 0.0, 1.0)); // reversed far plane
+            if (abs(farH.w) > 1e-7) {
+                float3 farV = farH.xyz / farH.w - eye.xyz;
+                float farDist = length(farV);
+                // Ignore infinite/invalid or inconsistent projections.
+                if (farDist > 1.0 && dot(farV, rd) > 0.99 * farDist && farDist >= dist * 0.999)
+                    tf *= 1.0 - smoothstep(0.78, 0.99, dist / farDist);
+            }
+            // Below the horizon, including when viewed from high altitude, use the visible
+            // sky as the far boundary. Above it, preserve the artwork and volumetric sky.
+            horizonJoin = (1.0 - smoothstep(0.02, 0.14, rd.y)) *
+                          smoothstep(0.55, 0.98, 1.0 - tf);
             // the fog's light this way from the half resolution march (it is smooth across the screen); worked
             // out here per pixel it took a 96 step atmosphere for every pixel of the world
             fogd = fog_tex.SampleLevel(clamp_linear, i.p.xy * size.zw, 0).rgb * (1.0 - tf);
@@ -840,7 +1033,7 @@ float4 psoverlay(O i) : SV_Target {
             // Six points along the view ray, each looking up the sun's way to the middle of the cloud layer: the haze
             // in a cloud's shadow dims and the sunlit haze between brightens, so the sun falls in shafts where the
             // clouds open
-            if (prev_w.x > 0 && cloud2.w > 0 && sun.y > 0.05 && tf < 0.97) {
+            if (prev_w.x > 0 && cloud2.w > 0 && sun.y > 0.05 && sun.w > 0.001 && tf < 0.97) {
                 float mid = 0.5 * (cloud0.x + cloud0.y);
                 float L = min(dist, 6000.0);
                 float jit = IGN(i.p.xy + 31.0);
@@ -854,19 +1047,32 @@ float4 psoverlay(O i) : SV_Target {
                     lit += 1.0 - saturate(CloudDensity(q + sun.xyz * ((mid - q.y) / sun.y), false) * 2.5);
                 }
                 lit /= 6.0;
-                fogd *= max(lerp(1.0, 0.4 + 0.8 * lit, min(prev_w.x, 1.5)), 0.0);
+                fogd *= max(lerp(1.0, 0.4 + 0.8 * lit, min(prev_w.x, 1.5) * (1.0 - saturate(cloud5.w))), 0.0);
+            }
+            if (horizonJoin > 0.001) {
+                float4 skySample = half_sky.SampleLevel(clamp_linear, i.p.xy * size.zw, 0);
+                float3 skyDisplay = SkyDisplay(skySample, RayDir(i.p.xy), i.p.xy).rgb;
+                // Both terms are in display space, as required by this render target's blend.
+                fogd = lerp(fogd, skyDisplay * (1.0 - tf), horizonJoin);
             }
         }
         float2 seg = cloud2.w > 0 ? CloudSegment(eye.xyz, rd, 60000.0) : float2(0, 0);
         seg.y = min(seg.y, dist);
-        if (seg.y > seg.x) {
+        // The sky already contains clouds when the far boundary is fully fogged.
+        if (seg.y > seg.x && horizonJoin < 0.999) {
             float first;
-            float4 r = MarchClouds(eye.xyz, rd, seg, IGN(i.p.xy), fog.rgb, first);
-            L = GradeClouds(r.rgb, r.a, rd);
-            T = r.a;
+            float4 r = MarchClouds(eye.xyz, rd, seg, IGN(i.p.xy), first);
+            L = GradeClouds(r.rgb, r.a, rd) * (1.0 - horizonJoin);
+            T = lerp(r.a, 1.0, horizonJoin);
         }
     }
-    if (prev_x.z > 0) {
+    float3 shaftLight = 0;
+    float3 sourceLight = sun_col.rgb;
+    if (prev_x.z > 0 && cloud6.z > 0 && cloud6.x > 0) {
+        float4 source = PaintedSun();
+        sourceLight = lerp(sourceLight, source.rgb * source.a, saturate(cloud6.x));
+    }
+    if (prev_x.z > 0 && any(sourceLight > 0)) {
         float2 uv = i.p.xy * size.zw;
         float2 to_sun = prev_x.xy - uv;
         const int N = 16;  // was 32: the same span and fade with half the depth reads
@@ -884,13 +1090,25 @@ float4 psoverlay(O i) : SV_Target {
             }
             decay *= 0.8836;  // 0.94 squared: each tap stands for two of the old ones
         }
-        L += sun_col.rgb * sun.w * 0.05 * rays / N * prev_x.z * prev_x.w * T;  // a glow, well under the sun disk
+        shaftLight = sourceLight * sun.w * 0.05 * rays / N * prev_x.z * prev_x.w;  // a glow, well under the sun disk
     }
     // the mist is nearest: what is behind it seen through it
-    L = mist.rgb + mist.a * L;
+
+    float mistOpacity = saturate(1.0 - mist.a);
+    float cloudOpacity = saturate(1.0 - T);
+    // Display-space target with ONE / SRC_ALPHA blending: gamma/exposure must be
+    // applied to straight colour BEFORE premultiplication. Otherwise a nearly
+    // transparent bank produces an overbright veil.
+    float3 mistDisplay = DisplayRadiance(mist.rgb / max(mistOpacity, 1e-6)) * mistOpacity;
+    float3 cloudDisplay = DisplayRadiance(L / max(cloudOpacity, 1e-6)) * cloudOpacity;
+    // ONE / SRC_ALPHA: reserve room for scattering by reducing transmission
+    // through the same air. An additive gamma-encoded term clipped the UNORM target.
+    float3 scatter = 1.0 - exp(-max(shaftLight, 0.0) * eye.w);
+    float opacity = max(scatter.r, max(scatter.g, scatter.b));
+    cloudDisplay += T * scatter;
+    T *= 1.0 - opacity;
+    float3 disp = mistDisplay + mist.a * cloudDisplay;
     T *= mist.a;
-    float3 disp = pow(1.0 - exp(-L * eye.w), 1.0 / 2.2);
-    // clouds over the fogged world: blended as ONE + dest x alpha
     return float4(disp + T * fogd, T * tf);
 }
 )";
@@ -956,6 +1174,8 @@ void SkyUpCpu(float R, float alt, const float sd[3], float out[3]) {
         odM += dM;
         odO += OzoneDensity(hh) * dt;
         float bl = p[0] * sd[0] + p[1] * sd[1] + p[2] * sd[2], Ll = Len(p);
+        float blocked = bl * bl - (Ll - R) * (Ll + R);
+        if (blocked > 0 && -bl - std::sqrt(blocked) > 0) continue;
         float hl = bl * bl - (Ll - top) * (Ll + top);
         float tl = -bl + std::sqrt(std::max(hl, 0.0f));
         float lR = 0, lM = 0, lO = 0, ds = tl / M;
@@ -1021,7 +1241,7 @@ bool ModernSky::Init(ID3D12Device* dev, ID3D12CommandQueue* queue, const DeviceC
     dev_ = dev;
     release_ = std::move(release);
     std::string err;
-    std::string sky = std::string("#define CLOUD_LEVEL 1\n") + kCloudHlsl + kSkyHlsl;
+    std::string sky = std::string("#define CLOUD_LEVEL 1\n") + kCloudHlsl + airflow::kKernelHlsl + kAirSkyHlsl + kSkyHlsl;
     ComPtr<ID3DBlob> cs;
     cs.Attach(dxc::Compile(kNoiseHlsl, "main", "cs_6_0", err));
     if (cs) vs_.Attach(dxc::Compile(sky.c_str(), "vs", "vs_6_0", err));
@@ -1289,13 +1509,34 @@ float ModernSky::DensityAt(const float p[3], const CloudConstants& c) const {
     NoiseAt(q[0] * c.base_scale, q[1] * c.base_scale, q[2] * c.base_scale, nz);
     float fbm = nz[1] * 0.625f + nz[2] * 0.25f + nz[3] * 0.125f;
     float top = (0.35f + 0.65f * type) * (0.7f + 0.3f * cov);
-    float bottom = sat(remap(h, 0.0f, 0.035f, 0.0f, 1.0f));
     float t = sat(h / std::max(top, 0.05f));
-    float profile = bottom * sat(1.0f - t * t * t);
+    float bottom = smooth(0.0f, 0.28f - 0.12f * type, t);
+    float profile = bottom * (1.0f - smooth(0.48f, 1.0f, t));
     if (profile <= 0) return 0.0f;
     float base = sat(remap(nz[0], fbm - 1.0f, 1.0f, 0.0f, 1.0f)) * profile;
     float d = sat(remap(base, 1.0f - cov, 1.0f, 0.0f, 1.0f)) * cov;
     return d * sat(remap(h, 0.0f, 0.2f, 0.6f, 1.0f));
+}
+
+// CPU mirror of MistDensity in the sky overlay, including the drifting noise and land mask.
+float ModernSky::MistDensityAt(const float p[3], const CloudConstants& c, float ground, float stand, float edge) const {
+    if (noise_cpu_.empty() || !c.on || p[1]-ground < -4.0f) return 0.0f;
+    auto sat=[](float x){return std::clamp(x,0.0f,1.0f);};
+    const float above=p[1]-ground, night=sat(c.level_horizon[3]);
+    stand=sat(stand);
+    const float t=sat((stand-0.05f)/0.55f);
+    const float thick=std::max(c.mist[5]*(0.6f+0.8f*stand),1.0f);
+    const float high=c.mist[3]*t*t*(3-2*t)*std::exp(-std::max(above,0.0f)/thick)*(1+0.25f*night);
+    const float valley=c.mist[7]*sat(ground/6.0f)*(1-stand)*std::exp(-std::max(p[1],0.0f)/std::max(c.mist[5]*0.85f,1.0f))*
+                       sat(above/6.0f+1)*(1+0.8f*night);
+    const float amount=sat(high+valley);
+    if (amount<=0.002f) return 0;
+    const float q[3]={(p[0]+c.wind_x*0.35f)/380.0f,(p[1]-c.wind_x*0.02f)/380.0f,(p[2]+c.wind_z*0.35f)/380.0f};
+    float n[4], n2[4];
+    NoiseAt(q[0],q[1],q[2],n);
+    NoiseAt(q[0]*3.1f+0.37f,q[1]*3.1f+0.37f,q[2]*3.1f+0.37f,n2);
+    const float fbm=n[0]*0.5f+n[1]*0.3f+n2[1]*0.2f;
+    return sat((fbm-(1-amount))*1.6f+amount*0.1f)*sat(edge);
 }
 
 ID3D12PipelineState* ModernSky::Pipeline(DXGI_FORMAT fmt, Pass pass) {
@@ -1388,7 +1629,8 @@ void ModernSky::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, D3D12_CPU_DE
                      const Views& views, uint32_t w, uint32_t h, const Params& p, const CloudConstants& cloud) {
     if (!made_ || !w || !h) return;
     ReadNoise(cl, frame);
-    uint32_t hw = std::max(1u, (w + 1) / 2), hh = std::max(1u, (h + 1) / 2);
+    const uint32_t divisor = effects_budget::Divisor(app::Get().cloud_divisor);
+    uint32_t hw = (w + divisor - 1) / divisor, hh = (h + divisor - 1) / divisor;
     if (!EnsureHalf(hw, hh)) return;
     ID3D12PipelineState* march = Pipeline(kHalfFormat, Pass::March);
     ID3D12PipelineState* comp = Pipeline(fmt, Pass::Composite);
@@ -1397,21 +1639,34 @@ void ModernSky::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, D3D12_CPU_DE
     c = {};
     std::memcpy(c.inv_vp, p.inv_vp, sizeof(c.inv_vp));
     float len = std::sqrt(p.sun[0] * p.sun[0] + p.sun[1] * p.sun[1] + p.sun[2] * p.sun[2]);
-    if (len <= 0) return;
+    if (!std::isfinite(len) || len <= 0) return;
     // the sun's colour keeps a share of the game's tint: all of it turns Rayleigh's blue to olive
-    float lin[3], top = 1e-3f;
-    for (int k = 0; k < 3; k++) top = std::max(top, lin[k] = Linear(p.sun_col[k]));
+    float lin[3], top = 1e-3f, guestSun = 0, guestAmbient = 0;
+    for (int k = 0; k < 3; k++) {
+        const float sc = std::isfinite(p.sun_col[k]) ? std::clamp(p.sun_col[k], 0.0f, 1.0f) : 0.0f;
+        const float ac = std::isfinite(p.ambient[k]) ? std::clamp(p.ambient[k], 0.0f, 1.0f) : 0.0f;
+        top = std::max(top, lin[k] = Linear(sc));
+        guestSun = std::max(guestSun, sc);
+        guestAmbient = std::max(guestAmbient, ac);
+    }
     for (int k = 0; k < 3; k++) {
         c.eye[k] = p.eye[k];
         c.sun[k] = p.sun[k] / len;
         c.sun_col[k] = 0.65f + 0.35f * lin[k] / top;
-        c.amb[k] = Linear(p.ambient[k]);
+        c.amb[k] = Linear(std::isfinite(p.ambient[k]) ? p.ambient[k] : 0.0f);
         c.fog[k] = Linear(p.fog[k]);
     }
     c.eye[3] = 1.1f;                          // exposure
-    c.sun[3] = 22.0f * (1.0f - 0.85f * cloud.level_horizon[3]);  // sun intensity, dimmed in a level painted dark
+    const SkyLightingPolicy light = EvaluateSkyLighting(c.sun[1], guestSun, guestAmbient, cloud.level_horizon[3]);
+    c.sun[3] = light.direct;
+    c.amb[3] = light.night;
+    static float lastNight = -2.0f, lastDirect = -2.0f;
+    if (std::abs(lastNight - light.night) > 0.08f || std::abs(lastDirect - light.direct) > 2.0f) {
+        LOGR("modern sky lighting: night %.2f, direct %.2f, ambient %.4f, sunY %.2f", light.night, light.direct, light.ambientFloor, c.sun[1]);
+        lastNight = light.night; lastDirect = light.direct;
+    }
     c.sun_col[3] = std::cos(0.0093f * 1.25f);  // the sun disk, a little larger than the real one
-    c.fog[3] = 0.08f;                         // how far above the horizon the fog colour reaches
+    c.fog[3] = 0.08f + 0.10f * light.night;    // how far above the horizon the fog colour reaches
     // last frame's View x Projection, when last frame drew the sky at this size
     bool prev_ok = have_prev_ && frame == last_frame_ + 1;
     std::memcpy(c.prev_x, prev_vp_, 16);
@@ -1448,7 +1703,19 @@ void ModernSky::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, D3D12_CPU_DE
         dome_name_.clear();
     }
     cc.dome[0] = dome_tex_ ? dome_strength_ * dome_fade_ : 0.0f;
-    cc.dome[1] = 0.0f;  // unused: the dome does not turn
+    // Runtime diagnostics, set before launch. No new constants or descriptors.
+    static const int sky_debug = [] {
+        const char* v = std::getenv("XBE_SKY_DEBUG");
+        return v ? std::clamp(std::atoi(v), 0, 7) : 0;
+    }();
+    cc.dome[1] = float(sky_debug);
+    cc.level_horizon[3] = light.night;
+    if (sky_debug == 1 || sky_debug == 3) { cc.dome[0] = 0; cc.paint[3] = 0; }
+    if (sky_debug == 2 || sky_debug == 3) cc.on = 0;
+    if (sky_debug == 2 && dome_tex_) cc.dome[0] = dome_fade_;
+    if (sky_debug == 4) cc.cirrus = 0;
+    if (sky_debug == 6 || sky_debug == 7) c.misc[3] = 0; // no extra sky haze; world fog unchanged
+    if (sky_debug != 0) { c.misc[1] = 0; c.misc[2] = 1; }
     cc.dome[2] = dome_tex_ ? 1.0f : 0.0f;
     cc.dome[3] = 0.0f;  // no star texture: the procedural stars
     if (mist_new_) UploadMist(cl);
@@ -1457,17 +1724,25 @@ void ModernSky::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, D3D12_CPU_DE
     } else {
         cc.mist[3] = cc.mist[7] = 0;  // no field yet: no mist
     }
+    if (sky_debug == 5 || sky_debug == 7) cc.mist[3] = cc.mist[7] = 0;
     // the frame's light, once here instead of in every pixel
     static_assert(sizeof(CloudConstants) == 160, "SkyLight follows cloud9 in the shaders' cbuffer");
-    static_assert(sizeof(CloudConstants) + sizeof(SkyLight) <= kCbSlotSize);
+    static_assert(sizeof(SkyLight) == 160);
+    static_assert(sizeof(CloudConstants) + sizeof(SkyLight) + sizeof(airflow::Volume) == 928);
+    static_assert(sizeof(CloudConstants) + sizeof(SkyLight) + sizeof(airflow::Volume) <= kCbSlotSize);
     SkyLight sl{};
     {
         const float R = cc.planet_radius, mid = 0.5f * (cc.bottom + cc.top), alto = 0.5f * (cc.top + cc.cirrus_alt);
         const float eye_rel[3] = {c.eye[0], c.eye[1] + R, c.eye[2]};
         const float eye_alt = Len(eye_rel) - R;
         auto ambient = [&](float alt, float out[4]) {
-            SkyUpCpu(R, alt, c.sun, out);
-            for (int k = 0; k < 3; k++) out[k] *= c.sun_col[k] * c.sun[3];
+            if (c.sun[3] > 0.001f) SkyUpCpu(R, alt, c.sun, out);
+            for (int k = 0; k < 3; k++) {
+                out[k] *= c.sun_col[k] * c.sun[3];
+                // Low, cool ambient independent of direct solar illumination.
+                const float tint = k == 0 ? 0.68f : k == 1 ? 0.82f : 1.0f;
+                out[k] += light.ambientFloor * tint;
+            }
         };
         ambient(mid, sl.amb_mid);
         ambient(cc.cirrus_alt, sl.amb_cirrus);
@@ -1482,6 +1757,7 @@ void ModernSky::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, D3D12_CPU_DE
     }
     std::memcpy(cb_map_ + (frame % kCbSlots) * kCbSlotSize, &cc, sizeof(cc));
     std::memcpy(cb_map_ + (frame % kCbSlots) * kCbSlotSize + sizeof(cc), &sl, sizeof(sl));
+    std::memcpy(cb_map_ + (frame % kCbSlots) * kCbSlotSize + sizeof(cc) + sizeof(sl), &p.air, sizeof(p.air));
     D3D12_GPU_VIRTUAL_ADDRESS cb = cb_->GetGPUVirtualAddress() + (frame % kCbSlots) * kCbSlotSize;
     auto view = [&](D3D12_CPU_DESCRIPTOR_HANDLE at, ID3D12Resource* r) {
         D3D12_SHADER_RESOURCE_VIEW_DESC v{};
@@ -1761,11 +2037,14 @@ void ModernSky::NullDepthView(D3D12_CPU_DESCRIPTOR_HANDLE at) const {
 
 void ModernSky::Overlay(ID3D12GraphicsCommandList* cl, uint32_t frame, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
                         DXGI_FORMAT fmt, const Views& views, uint32_t w, uint32_t h, const float vp[16],
-                        float fog_distance) {
+                        const float inv_depth_vp[16], float fog_distance) {
     if (!made_ || drawn_frame_ != frame || w != drawn_w_ || h != drawn_h_) return;
     ID3D12PipelineState* pso = Pipeline(fmt, Pass::Overlay);
     if (!pso) return;
     Consts c = c_;
+    // Fog and mist sample the jittered reversed depth target. RayDir uses
+    // mid-depth (0.5) which is unchanged by reversing the clip range.
+    std::memcpy(c.inv_vp, inv_depth_vp, sizeof(c.inv_vp));
     c.size[0] = float(w);
     c.size[1] = float(h);
     c.size[2] = 1.0f / float(w);
@@ -1784,16 +2063,19 @@ void ModernSky::Overlay(ID3D12GraphicsCommandList* cl, uint32_t frame, D3D12_CPU
     c.prev_x[0] = u;
     c.prev_x[1] = v;
     c.prev_x[2] = vis;
-    c.prev_x[3] = 0.35f;  // god ray strength
+    float night = std::clamp(c.amb[3], 0.0f, 1.0f);
+    c.prev_x[3] = 0.35f * (1.0f - 0.45f * night);  // god ray strength
     // the fog: density at sea level so that a level ray over fog_distance keeps 4% (ln 25 = 3.2); its height scale; a
     // thin floor of it everywhere, so that the far land fades even high up
-    c.prev_y[0] = fog_distance > 0 ? 3.2f / fog_distance : 0.0f;
-    c.prev_y[1] = 1500.0f;
-    c.prev_y[2] = fog_distance > 0 ? 0.5f / fog_distance : 0.0f;
-    c.prev_y[3] = fog_distance > 0 ? 1.0f / fog_distance : 0.0f;  // over the fog's end: its far part
+    c.prev_y[0] = fog_distance > 0 ? (3.2f / fog_distance) * (1.0f + 0.45f * night) : 0.0f;
+    c.prev_y[1] = 1500.0f - 550.0f * night;
+    c.prev_y[2] = fog_distance > 0 ? (0.5f / fog_distance) * (1.0f + 0.55f * night) : 0.0f;
+    c.prev_y[3] = fog_distance > 0 ? (1.0f / fog_distance) * (1.0f + 1.15f * night) : 0.0f;  // over the fog's end: its far part
     // prev_w here: the light shafts' strength (the march's reprojection row is not read by this pass)
     c.prev_w[0] = float(app::Get().light_shafts) / 100.0f;
-    c.prev_w[1] = c.prev_w[2] = c.prev_w[3] = 0.0f;
+    c.prev_w[1] = fog_distance > 0 ? 1.0f / fog_distance : 0.0f; // far fog closure
+    c.prev_w[2] = float(effects_budget::Mist(app::Get().mist_samples));
+    c.prev_w[3] = 0.0f;
     auto at = [&](uint32_t k) { return D3D12_CPU_DESCRIPTOR_HANDLE{views.cpu.ptr + k * SIZE_T(views.inc)}; };
     WriteNoiseViews(at(0), views.inc);
     D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
@@ -1802,7 +2084,7 @@ void ModernSky::Overlay(ID3D12GraphicsCommandList* cl, uint32_t frame, D3D12_CPU
     sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     sv.Texture2D.MipLevels = 1;
     dev_->CreateShaderResourceView(half_[cur_].res.Get(), &sv, at(2));
-    // at(3): the caller's depth view; at(4) to at(6) the sky dome's (unread here) and the terrain mist's field, at(7)
+    // at(3): the caller's depth view; at(4) to at(6) the sky dome's and the terrain mist's field, at(7)
     // the march's fog light
     DomeViews(at(4), views.inc);
     MistView(at(6));

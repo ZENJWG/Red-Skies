@@ -55,7 +55,7 @@ constexpr DWORD kPackChanges = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE
 using Clock = std::chrono::steady_clock;
 
 // a material map (<name>_rs: R normal x, G normal y up, B roughness, A metallic) is listed under its texture's key
-// mixed with this, so it loads, preloads and uploads as any pack image does
+// mixed with this, so it loads and uploads as any pack image does
 constexpr uint64_t kMaterialSalt = 0x5265645369657321ull;
 
 // the settings as Update latched them, the render thread's
@@ -64,7 +64,6 @@ struct Latched {
     bool dumping = false;
     bool sorted = false;     // texture_dump_sorted: into a folder by what the game draws with it
     uint32_t format = 0;
-    bool preload_all = false;  // preload_textures: no budget, every image decoded at the listing
     bool operator==(const Latched&) const = default;
 };
 
@@ -83,15 +82,13 @@ struct Pack {
     std::condition_variable wake;
     std::deque<std::function<void()>> jobs;
     std::unordered_set<uint64_t> asked;
-    std::unordered_set<uint64_t> hurried;  // asked by a draw while still queued for the preload: loaded at once too
+    std::unordered_set<uint64_t> immediate;  // render-thread claims; workers must not publish duplicate images
     std::unordered_map<uint64_t, std::optional<Image>> loaded;  // empty: the file did not load
-    uint64_t loaded_bytes = 0;  // of the images in loaded, not taken yet: the preload stops at kPreloadBudget
     std::unordered_set<uint64_t> dumped;
 };
 
 Pack g;
-std::atomic<bool> g_preload_all{false};  // preload_textures, for the workers
-std::atomic<size_t> g_decoding{0};       // preload jobs queued or running
+std::atomic<size_t> g_decoding{0};       // on-demand jobs queued or running
 
 // Worker
 
@@ -110,7 +107,7 @@ void Work() {
 }
 
 // several workers: a pack of large (upscaled) images decodes in parallel. urgent: ahead of the queue (an image a
-// draw is waiting for, before the preload's and the dumps')
+// draw is waiting for, before the dumps)
 void Post(std::function<void()> job, bool urgent = false) {
     std::call_once(g.worker, [] {
         unsigned n = std::clamp(std::thread::hardware_concurrency() / 2, 2u, 6u);
@@ -483,8 +480,8 @@ bool WritePng(const fs::path& path, const Image& img, bool rgb = false) {
     return SUCCEEDED(hr);
 }
 
-bool ReadPng(const fs::path& path, Image& img) {
-    IWICImagingFactory* wic = Wic();
+bool ReadPng(const fs::path& path, Image& img, IWICImagingFactory* factory = nullptr) {
+    IWICImagingFactory* wic = factory ? factory : Wic();
     ComPtr<IWICBitmapDecoder> decoder;
     ComPtr<IWICBitmapFrameDecode> frame;
     ComPtr<IWICBitmapSource> bgra;
@@ -543,31 +540,9 @@ void AddMipmaps(Image& img) {
 
 // Loading
 
-size_t Bytes(const Image& img) {
-    size_t n = 0;
-    for (const Level& l : img.levels) n += l.px.size();
-    return n;
-}
-
-// images decoded ahead of their first draw, from the pack's listing on: up to this much waiting in memory, the rest
-// when first drawn
-constexpr uint64_t kPreloadBudget = 1536ull << 20;
-
-void Load(uint64_t key, const fs::path& path, uint32_t revision, bool preload = false) {
-    {
-        std::lock_guard l(g.lock);
-        if (revision != g.revision || g.loaded.count(key)) return;  // the other copy of the job got there first
-    }
-    if (preload) {
-        std::lock_guard l(g.lock);
-        if (!g_preload_all.load(std::memory_order_relaxed) && g.loaded_bytes >= kPreloadBudget) {  // later: on draw
-            g.asked.erase(key);
-            return;
-        }
-    }
-    Image img;
+bool ReadPackImage(const fs::path& path, Image& img, IWICImagingFactory* factory = nullptr) {
     bool dds = _wcsicmp(path.extension().c_str(), L".dds") == 0;
-    bool ok = dds ? ReadDds(path, img) : ReadPng(path, img);
+    bool ok = dds ? ReadDds(path, img) : ReadPng(path, img, factory);
     // a BC texture's top level is whole blocks
     if (ok && !Uncompressed(img.format) && ((img.width | img.height) & 3)) ok = false;
     // a material map without alpha has no metal: its alpha 0, not the opaque 1 the decoder gives (a BC1 file's is
@@ -580,11 +555,19 @@ void Load(uint64_t key, const fs::path& path, uint32_t revision, bool preload = 
     } else {
         LOGE("texture pack: %s did not load", Utf8(path).c_str());
     }
+    return ok;
+}
+
+void Load(uint64_t key, const fs::path& path, uint32_t revision) {
+    {
+        std::lock_guard l(g.lock);
+        if (revision != g.revision || g.immediate.count(key)) return;
+    }
+    Image img;
+    bool ok = ReadPackImage(path, img);
     std::lock_guard l(g.lock);
-    if (revision != g.revision) return;
-    if (g.loaded.count(key)) return;  // decoded twice (hurried): the first kept
+    if (revision != g.revision || g.immediate.count(key)) return;
     if (ok) {
-        g.loaded_bytes += Bytes(img);
         g.loaded[key] = std::move(img);
     } else {
         g.loaded[key] = std::nullopt;
@@ -607,9 +590,8 @@ Image Decode(const TextureDesc& d, const uint8_t* guest, const uint32_t* palette
 // the settings into g.set; false when none changed
 bool LatchSettings() {
     const app::Settings& s = app::Get();
-    Latched now{s.custom_textures, s.dump_textures, s.texture_dump_sorted, s.texture_dump_format, s.preload_textures};
+    Latched now{s.custom_textures, s.dump_textures, s.texture_dump_sorted, s.texture_dump_format};
     if (now == g.set) return false;
-    g_preload_all.store(now.preload_all, std::memory_order_relaxed);
     g.set = now;
     fs::path root = app::ExeDir() / "textures";
     g.pack_dir = root / "replacement";
@@ -657,37 +639,11 @@ bool UpdatePackFiles() {
     if (!g.changed || now - *g.changed < kSettle) return false;
     g.changed.reset();
     ListPack(g.pack_dir);
-    std::vector<std::pair<uint64_t, fs::path>> preload;
-    {
-        std::lock_guard l(g.lock);
-        g.revision++;
-        g.asked.clear();
-        g.hurried.clear();
-        g.loaded.clear();
-        g.loaded_bytes = 0;
-        // every image decoded now, in the background, so it is ready by its first draw instead of the original
-        // showing until it loads; smaller images first (the most of them for the time)
-        for (const auto& [key, path] : g.files) {
-            g.asked.insert(key);
-            preload.emplace_back(key, path);
-        }
-    }
-    std::sort(preload.begin(), preload.end(), [](const auto& a, const auto& b) {
-        std::error_code ea, eb;
-        return fs::file_size(a.second, ea) < fs::file_size(b.second, eb);
-    });
-    const uint32_t revision = g.revision;
-    g_decoding.fetch_add(preload.size());
-    for (auto& [key, path] : preload)
-        Post([key, path, revision] {
-            // below the game's and the renderer's threads: the preload takes only spare CPU time, so play does not
-            // stutter while it runs (an image a draw asks for is posted urgent and decodes at normal priority)
-            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
-            Load(key, path, revision, true);
-            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
-            g_decoding.fetch_sub(1);
-        });
-    if (!preload.empty()) LOGR("texture pack: decoding its %zu images in the background", preload.size());
+    std::lock_guard l(g.lock);
+    ++g.revision;
+    g.asked.clear();
+    g.immediate.clear();
+    g.loaded.clear();
     return true;
 }
 
@@ -702,19 +658,6 @@ bool Update() {
 
 uint32_t Generation() { return g.generation; }
 
-bool TakeDecoded(uint64_t& key, Image& out) {
-    std::lock_guard l(g.lock);
-    for (auto it = g.loaded.begin(); it != g.loaded.end(); ++it) {
-        if (!it->second) continue;  // a file that did not load: Take answers None for it
-        key = it->first;
-        out = std::move(*it->second);
-        g.loaded_bytes -= std::min<uint64_t>(g.loaded_bytes, Bytes(out));
-        g.loaded.erase(it);
-        return true;
-    }
-    return false;
-}
-
 size_t PackFiles() { return g.files.size(); }
 size_t MaterialMaps() { return g.set.replacing ? g_material_maps : 0; }
 
@@ -723,7 +666,7 @@ uint64_t MaterialKey(uint64_t key) {
     uint64_t k = key ^ kMaterialSalt;
     return g.files.count(k) ? k : 0;
 }
-size_t PackDecoding() { return g_decoding.load(std::memory_order_relaxed); }
+size_t PackDecoding() { return g_decoding.load(std::memory_order_acquire); }
 
 bool Replacing() { return g.set.replacing && !g.files.empty(); }
 
@@ -881,7 +824,7 @@ void DumpScreen(const TextureDesc& d, const uint8_t* guest, const uint32_t* pale
     });
 }
 
-Lookup Take(uint64_t key, Image& out) {
+Lookup Take(uint64_t key, Image& out, bool immediate) {
     auto file = g.files.find(key);
     if (!g.set.replacing || file == g.files.end()) return Lookup::None;
     uint32_t revision = 0;
@@ -891,17 +834,35 @@ Lookup Take(uint64_t key, Image& out) {
         if (it != g.loaded.end()) {
             if (!it->second) return Lookup::None;
             out = std::move(*it->second);
-            g.loaded_bytes -= std::min<uint64_t>(g.loaded_bytes, Bytes(out));
             g.loaded.erase(it);
             return Lookup::Ready;
         }
         revision = g.revision;
-        if (!g.asked.insert(key).second) {
-            // queued behind the preload: a draw wants it now
-            if (!g.hurried.insert(key).second) return Lookup::Loading;
-        }
+        if (immediate) {
+            if (!g.immediate.insert(key).second) return Lookup::None;
+            g.asked.insert(key);
+        } else if (!g.asked.insert(key).second) return Lookup::Loading;
     }
-    Post([key, path = file->second, revision] { Load(key, path, revision); }, true);
+    if (immediate) {
+        // A loading screen may be drawn once and held while the guest blocks. Decode the matched
+        // image now, without waiting on the async queue. Only this calling thread owns its COM factory.
+        HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        bool ok = false;
+        if (SUCCEEDED(co) || co == RPC_E_CHANGED_MODE) {
+            ComPtr<IWICImagingFactory> factory;
+            const bool dds = _wcsicmp(file->second.extension().c_str(), L".dds") == 0;
+            if (dds || SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                                  IID_PPV_ARGS(&factory))))
+                ok = ReadPackImage(file->second, out, factory.Get());
+        }
+        if (SUCCEEDED(co)) CoUninitialize();
+        return ok ? Lookup::Ready : Lookup::None;
+    }
+    ++g_decoding;
+    Post([key, path = file->second, revision] {
+        Load(key, path, revision);
+        --g_decoding;
+    }, true);
     return Lookup::Loading;
 }
 

@@ -1,3 +1,4 @@
+#include "gpu/airflow.h"
 #include "gpu/shaders.h"
 #include "gpu/vertex.h"
 
@@ -32,6 +33,7 @@ struct VOut {
     float4 tc2 : TEXCOORD2;
     float4 tc3 : TEXCOORD3;
     float fogamt : TEXCOORD4;
+    float3 wake_world : TEXCOORD6;
 };
 cbuffer VC : register(b0) { float4 c[192]; };
 cbuffer DC : register(b1) {
@@ -62,40 +64,43 @@ const char* kCommonTail = R"(    float4 spread[4];
     float4 sway;
     float4 matc[6];
     float4 wake[73];
+    float4 mesh_depth;
 };
-// the planes' wakes (DrawConstants::wake) at a blended effect's vertex: how far it moves across the screen, in clip
-// units. Its place in the world from its clip place and the camera (matc), then each segment of disturbed air near it:
-// pushed out from the plane's path, swirled around it (one way each side, like the wingtip vortices) and drawn along
-// it, each falling off with distance as a soft tube that widens with age. Across the screen only: its depth is kept
-static float2 WakeShift(float4 q) {
-    uint n = min((uint)wake[0].w, 24u);
-    if (n == 0 || q.w <= 0.5) return 0;
-    float3 ax = matc[3].xyz, ay = matc[4].xyz, az = matc[5].xyz;
-    float3 p = wake[0].xyz + ax * (q.x * matc[0].x) + ay * (q.y * matc[0].y) + az * q.w;
-    float3 sum = 0;
-    float wsum = 0;
-    [loop] for (uint i = 0; i < n; i++) {
-        float4 a = wake[1 + 3 * i], b = wake[2 + 3 * i], e = wake[3 + 3 * i];
-        float l2 = max(dot(b.xyz, b.xyz), 1e-4);
-        float t = saturate(dot(p - a.xyz, b.xyz) / l2);
-        float3 r = p - (a.xyz + b.xyz * t);
-        float f = exp(-dot(r, r) / max(a.w * a.w, 1e-2));
-        if (f < 0.01) continue;
-        float3 dir = b.xyz * rsqrt(l2);
-        float3 rr = r - dir * dot(r, dir);
-        float dp = length(rr);
-        float3 rn = rr / max(dp, 1e-3);
-        float3 side = cross(dir, float3(0, 1, 0));
-        side = dot(side, side) > 1e-4 ? normalize(side) : float3(1, 0, 0);
-        float th = e.x * clamp(dot(rn, side) * 3, -1, 1) * f;
-        float3 u = rn * b.w * smoothstep(0, a.w * 0.15, dp) + (rr * cos(th) + cross(dir, rr) * sin(th) - rr) + dir * e.y;
-        sum += u * f * f;
-        wsum += f;
-    }
-    if (wsum <= 0) return 0;
-    float3 d = sum / max(wsum, 1e-3);
-    return float2(dot(d, ax) / max(matc[0].x, 1e-6), dot(d, ay) / max(matc[0].y, 1e-6));
+// Perspective-scaled foliage motion, shared by guest vertex programs and fixed-function vertices.
+// Cap the screen displacement close to the camera, so near cards cannot tear across the view.
+static float2 FoliageShift(float4 clip, float3 local) {
+    if (sway.x <= 0 || clip.w <= 0.01) return 0;
+    float ph = dot(local, float3(0.11, 0.05, 0.09)) + sway.w;
+    float t = sway.y;
+    float d = sin(t * 0.45 + ph * 0.3) * 0.5 + sin(t * 1.4 + ph) * 0.35 + sin(t * 3.3 + ph * 2.3) * 0.15;
+    float2 shift = sway.x * sway.z * float2(d, 0.18 * sin(t * 2.1 + ph * 3.1));
+    float limit = clip.w * 0.025;
+    return clamp(shift, -limit, limit);
 }
+)";
+const char* kAirDrawHlsl = R"(
+// All moving-air effects use the same capsule field as the volumetric sky.
+float3 WakeWorld(float4 q) {
+    if (wake[0].w<=0 || q.w<=.5) return 0;
+    return wake[0].xyz + matc[3].xyz*(q.x*matc[0].x) + matc[4].xyz*(q.y*matc[0].y) + matc[5].xyz*(q.w*matc[0].z);
+}
+float4 WakeAt(float3 p) {
+    uint n = min((uint)wake[0].w,12u);
+    if (n==0 || any(p<wake[71].xyz) || any(p>wake[72].xyz)) return 0;
+    float4 sum = 0;
+    [loop] for(uint i=0;i<n;++i)
+        sum += AirCapsule(p,wake[1+3*i],wake[2+3*i],wake[3+3*i]);
+    sum.xyz *= min(1.0,45.0/max(length(sum.xyz),.001));
+    sum.w = min(sum.w,.78);
+    return sum;
+}
+float2 WakeShift(float4 q, float3 p) {
+    if (wake[0].w<=0 || q.w<=.5) return 0;
+    float3 d = WakeAt(p).xyz;
+    float2 shift = float2(dot(d,matc[3].xyz)/max(matc[0].x,1e-6),dot(d,matc[4].xyz)/max(matc[0].y,1e-6));
+    return clamp(shift,-q.w*.12,q.w*.12);
+}
+
 )";
 
 const ShaderHooks& Hooks() {
@@ -103,7 +108,7 @@ const ShaderHooks& Hooks() {
     return g_shader_hooks ? *g_shader_hooks : plain;
 }
 
-std::string Common() { return kCommonHead + Hooks().Constants() + kCommonTail; }
+std::string Common() { return kCommonHead + Hooks().Constants() + kCommonTail + airflow::kKernelHlsl + kAirDrawHlsl; }
 
 // vertex programs
 
@@ -277,20 +282,14 @@ const char* kVsEpilogue = R"(
     precise float wz = q.w - q.z;
     if (all(clip_zv == clip_wv)) {
         float scale = c[58].z * surf.z;
-        wz = scale * dot(clip_wv, clip_wr - clip_zr) + q.w * (1 - scale - c[59].z * surf.z);
+        precise float clipDepth = dot(clip_wv, clip_wr - clip_zr);
+        if (jitter.z != 0 && all(clip_zr == c[98]) && all(clip_wr == c[99]))
+            clipDepth = dot(clip_wv, mesh_depth);
+        wz = scale * clipDepth + q.w * (1 - scale - c[59].z * surf.z);
     }
-    q.xy += WakeShift(q);  // a blended effect stirred by a plane's wake
-    // foliage sway (sway.x the amplitude in world units, 0 for anything not a tree or bush; y the time; z clip x
-    // per world unit): each leaf card moved side to side by slow gusts and a quicker flutter, its phase from its own
-    // place so neighbours move apart
-    if (sway.x != 0) {
-        float3 sp0 = SWAY_POS.xyz;
-        float ph = dot(sp0, float3(0.11, 0.05, 0.09));
-        float t = sway.y;
-        float d = sin(t * 0.45 + ph * 0.3) * 0.5 + sin(t * 1.4 + ph) * 0.35 + sin(t * 3.3 + ph * 2.3) * 0.15;
-        q.x += sway.x * sway.z * d;
-        q.y += sway.x * sway.z * 0.2 * sin(t * 2.1 + ph * 3.1);
-    }
+    o.wake_world = WakeWorld(q);
+    q.xy += WakeShift(q,o.wake_world);  // a blended effect stirred by a plane's wake
+    q.xy += FoliageShift(q, SWAY_POS.xyz);
     q.xy += jitter.xy * q.w;  // an upscaler's sub-pixel offset (DLSS, FSR, XeSS), 0 otherwise
     o.pos = q;
     o.d0 = saturate(oD0);
@@ -1210,15 +1209,9 @@ std::string FixedVertexHlsl(uint16_t regs, bool pretransformed, uint64_t decode,
     if (pretransformed) return s + kVsEpilogue;
     s += R"(
     VOut o;
-    cp.xy += WakeShift(cp);  // a blended effect stirred by a plane's wake, as kVsEpilogue's
-    if (sway.x != 0) {  // foliage sway, as kVsEpilogue's
-        float3 sp0 = SWAY_POS.xyz;
-        float ph = dot(sp0, float3(0.11, 0.05, 0.09));
-        float t = sway.y;
-        float d = sin(t * 0.45 + ph * 0.3) * 0.5 + sin(t * 1.4 + ph) * 0.35 + sin(t * 3.3 + ph * 2.3) * 0.15;
-        cp.x += sway.x * sway.z * d;
-        cp.y += sway.x * sway.z * 0.2 * sin(t * 2.1 + ph * 3.1);
-    }
+    o.wake_world = WakeWorld(cp);
+    cp.xy += WakeShift(cp,o.wake_world);  // a blended effect stirred by a plane's wake, as kVsEpilogue's
+    cp.xy += FoliageShift(cp, SWAY_POS.xyz);
     // like the pretransformed ones, target sized passes end half a console pixel short of the far edges
     float2 sp = (float2(cp.x, -cp.y) / cp.w + 1) * 0.5 * surf.xy;
     if (surf.w == 0 && abs(sp.x - (surf.x - 0.5)) < 1e-3) cp.x = cp.w;
@@ -1248,6 +1241,45 @@ std::string PixelHlsl(const PixelKey& k) {
         const char* type = t.shadow ? "Texture2D<float>" : t.kind == kTex3D ? "Texture3D" : t.kind == kTexCube ? "TextureCube" : "Texture2D";
         s += F("%s tex%d : register(t%d);\n%s smp%d : register(s%d);\n", type, i, i, t.shadow ? "SamplerComparisonState" : "SamplerState", i, i);
     }
+    if (k.cloud) s += R"(
+float BankHash(float3 p) {
+    p = frac(p * float3(.1031, .1030, .0973));
+    p += dot(p, p.yzx + 33.33);
+    return frac((p.x + p.y) * p.z);
+}
+float BankNoise(float3 p) {
+    float3 b = floor(p), f = frac(p);
+    f = f*f*(3-2*f);
+    float4 a = float4(BankHash(b), BankHash(b+float3(1,0,0)), BankHash(b+float3(0,1,0)), BankHash(b+float3(1,1,0)));
+    b.z += 1;
+    float4 c = float4(BankHash(b), BankHash(b+float3(1,0,0)), BankHash(b+float3(0,1,0)), BankHash(b+float3(1,1,0)));
+    float4 z = lerp(a,c,f.z);
+    return lerp(lerp(z.x,z.y,f.x), lerp(z.z,z.w,f.x), f.y);
+}
+// The original vertices provide motion, projection and scale. The texture
+// contributes only a coverage envelope, never the old cloud colour.
+float4 MarchBank(float2 uv, float mask, float seed) {
+    if (mask < 0.004) return 0;
+    float3 pos = float3(uv * (seed == 4 ? 18 : 5), seed*13);
+    float3 light = normalize(float3(sunfx.xy, .65));
+    float tr = 1, radiance = 0;
+    [loop] for (int j=0; j<8; ++j) {
+        float h = (j+.5)*.25-1;
+        float3 q = pos + float3(.32*h, .14*h, 1.8*h);
+        float shape = BankNoise(q);
+        float d = saturate(mask*1.35 + shape*.78 + BankNoise(q*2.83)*.32 - .86 - h*h*.69);
+        float a = 1-exp(-d*.49);
+        float shade = exp(-2.6*max(0, BankNoise(q+light*.62)+.4*d-.36));
+        radiance += tr*a*(.52+.38*shade-.08*h);
+        tr *= 1-a;
+    }
+    float3 hue = lerp(float3(.96,.98,1), float3(.18,.24,.34), saturate(sunfx.z));
+    float lighting = radiance / max(.0001, 1-tr);
+    float3 painted = sunfx2.rgb * clamp(.48 + .70 * lighting, .72, 1.10);
+    float3 colour = lerp(hue * lighting, painted, saturate(sunfx2.w));
+    return float4(colour, (1-tr)*mask*(.34+.52*saturate(sunfx.w)));
+}
+)";
     if (k.env) s += kEnvHlsl;
     if (k.soft) s += "Texture2D<float> soft_depth : register(t4);\n";
     if (k.material) s += kMaterialHlsl;
@@ -1364,7 +1396,11 @@ std::string PixelHlsl(const PixelKey& k) {
         if (k.env & kEnvModulate)
             body += F("outc.rgb = saturate(outc.rgb + env_w * %s);\n", k.env & kEnvModulate2x ? "0.5" : "1.0");
     }
-    if (k.alphatest) body += "alphatest(outc.a);\n";
+    if (k.cloud) {
+        // Replace the colour combiner and alpha test, keeping the game's fade.
+        body = F("float4 outc = MarchBank(tc0.xy, saturate(tex0.Sample(smp0, tc0.xy).a), %u.0);\n", k.cloud);
+        if (k.cloud != 4) body += "outc.a *= saturate(v0.a);\n";
+    } else if (k.alphatest) body += "alphatest(outc.a);\n";
     if (k.soft) {
         // the scene's distance here from the depth copy. A z buffer reversed: d = 1 - z/w ~ near / w, so
         // w_scene = w * d / d_scene. A w buffer: d = zparams.x * (zparams.y / w - 1), so w = x y / (d + x).
@@ -1418,7 +1454,11 @@ std::string PixelHlsl(const PixelKey& k) {
                 "    float gl = length(gs);\n"
                 "    float2 dir = gl > 1e-6 ? gs / gl : float2(0, 0);\n"
                 "    float shade = clamp(1 - sunfx.z * 3.0 * length(dh) * dot(dir, sunfx.xy), 0.65, 1.35);\n"
-                "    outc.rgb = saturate(outc.rgb * lerp(1, shade, saturate(fogin.a)));\n"
+                // Relief inferred from albedo is not a band-limited normal map. Fade the extra light
+                // when a pixel covers several source texels (also with the modern fog replacing fogin).
+                "    float footprint = max(length(rdx / tx), length(rdy / tx));\n"
+                "    float detail = 1 - smoothstep(0.75, 3.0, footprint);\n"
+                "    outc.rgb = saturate(outc.rgb * lerp(1, shade, saturate(fogin.a) * detail));\n"
                 "}\n";
     }
     if (k.material) {
@@ -1447,6 +1487,14 @@ std::string PixelHlsl(const PixelKey& k) {
                 "    outc.rgb = lerp(outc.rgb, lerp(lit, outc.rgb, fire), sunfx.w * near_fx);\n"
                 "}\n";
     }
+    if (k.airflow && !k.env && !k.material) body += R"(
+    if (wake[0].w > 0) {
+        float clear = WakeAt(i.wake_world).w;
+        // Alpha-blended smoke/clouds thin out; additive sprites use colour too.
+        outc.a *= 1-clear;
+        if (wake[72].w > 1.5) outc.rgb *= 1-clear;
+    }
+)";
     body += Hooks().Output();
     if (k.material & kMaterialOut)
         body += "MatOut mo;\nmo.c = outc;\nmo.m = matpack(mat_n, mat_r, mat_m, i.pos.z);\nreturn mo;\n}\n";

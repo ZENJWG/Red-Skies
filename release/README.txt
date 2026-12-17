@@ -5,14 +5,60 @@ Red Skies is an unofficial native Windows port of Crimson Skies: High Road to Re
 recompilation with Xbox XBE Recomp. No emulator. This download contains none of the game's data or code: you need
 your own copy of the game, and the game's code is translated on your own PC from your own copy.
 
+Watch Red Skies on YouTube
+  https://www.youtube.com/watch?v=ih2cadjtjn0&t
+
+New in 1.23.0
+  Distant meshes and ray-traced shadows now share a depth calculation on matching
+  draws. Fog and mist follow the same camera jitter to reduce visible flicker.
+  Matching replacement meshes stay active at every distance. Dump meshes is off
+  by default. Optional LOD aliases can extend coverage to lower-detail models.
+  Effects Quality offers Manual, Balanced and Performance profiles.
+  Aircraft leave wakes on water and stir nearby smoke, clouds and mist.
+  Real-time cinematics use synchronized side bars and reset history on camera cuts.
+  Updated HDR calibration, DLSS sizing, sky lighting and loading-screen textures.
+  Normal startup is restored. Texture packs load individual images as the game needs them.
+  Optional scenery meshes add coastal ridges, layered mesas, cave walls, rubble and
+  window trim. Build them from your own extracted game with the tools in the source
+  repository. See docs/MESH_PACKS.md and enable Graphics > Mesh pack. Collision stays
+  the same. Extra triangles may affect performance, especially with ray tracing.
+  During single-player, open Insert > Cheats > Campaign missions. The first tab
+  shows five Sea Haven entries. Click another region or press Tab, Shift+Tab,
+  Page Down, Page Up or LB/RB to see the other scenes. Select one of the 20 entries
+  with Enter or A. Resume or press Insert to start it from the beginning.
+  Clear selection cancels the jump. The selection applies once.
+  Save first. Unsaved progress is lost and normal autosaves may affect the active pilot.
+  Subsequent achievements in this session count as Casual.
+  Press Insert during a mission and choose Minimize. Only the winged Red Skies badge stays
+  in the lower left. Press Insert once to restore the menu and again to close it.
+  Modern water combines wind waves and swell with a GPU simulation of shallow water
+  and drifting foam. Adjust wind, choppiness and foam in Graphics.
+
+Optional frame generation
+  Keep an upscaler or native AA active, select Auto for the generator and restart.
+  Available multipliers depend on your GPU and driver.
+  For the experimental RTX 20/30 option, see the requirements and limitations at
+  https://github.com/sdli1995/dlssg_for_sm86/blob/main/README.en.md
+  Use only for offline play on Windows x64 with hardware-accelerated GPU scheduling
+  enabled and NVIDIA driver R580 or newer. Close the game. In the extracted release
+  folder review Install-SM86.ps1 and use PowerShell to run it.
+
+  To disable it, close Red Skies and move the installed version.dll, dlssg_sm86.ini
+  and dlssg_sm86 folder out of the game directory.
+
 Support
   If you enjoy Red Skies, you can support Zeneric's work on it on Patreon: https://www.patreon.com/cw/zeneric09
 
-Texture pack (optional)
-  Zeneric's texture pack (844 MB): Texture Pack download: https://drive.google.com/file/d/1yJA-WTy0qFWqpZ9VVUMopTEYqU_KFTWj/view?usp=sharing
-  Unzip it into this folder (the one with RedSkies.exe), so the images land in textures\replacement\, and
-  keep Texture pack On (the default). With RecompLauncher, click Logs on the game's page and go up one
-  folder to find this folder. To remove it, delete textures\replacement\ or set Texture pack to Off.
+Optional asset packs
+  Open the pre-game launcher > Graphics > Download asset packs, then choose either pack.
+  RecompLauncher also offers optional setup checkboxes. Nothing downloads unless selected.
+  Mesh replacements: https://drive.google.com/file/d/1X1_m_gFlclwi-FTThhgcoydqnrSYLuSp/view?usp=sharing
+  Texture + PBR replacements: https://drive.google.com/file/d/1qUoh5kB0__B4w8zE8b-AdBAzVJjFKAp0/view?usp=sharing
+  The installer extracts into meshes\replacement or textures\replacement beside RedSkies.exe.
+  Matching asset keys are replaced; unrelated local files are preserved. The pack is enabled on success.
+  If Drive blocks automatic download, open its page and choose Install archive from file after downloading.
+  Windows tar.exe must support the archive (ZIP, 7z or RAR). Close other Red Skies instances first.
+  Allow space for the archive and extracted files. Turn off the corresponding Graphics setting to disable.
 
 What you need
   - Your own Crimson Skies: High Road to Revenge disc for the original Xbox (the USA retail release), dumped to a

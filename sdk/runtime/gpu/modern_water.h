@@ -1,19 +1,5 @@
 #pragma once
-// The modern water: an FFT ocean after Sea of Thieves (docs/SEA_OF_THIEVES_WATER.md), drawn in place of the title's
-// sea.
-//
-// Simulation, by compute shaders each frame (Tessendorf 2001): a Phillips spectrum per cascade, made once (three
-// cascades of kN x kN, each keeping its own band of wavelengths); the spectrum at time t; inverse FFTs (Stockham,
-// radix 2, in group shared memory, rows then columns) of height, choppy displacement and their derivatives, two real
-// fields per complex FFT; then a pass that writes each cascade's displacement and slopes and keeps its foam: injected
-// where the Jacobian folds, faded and blurred with feedback each frame (Rare's foam buffer).
-//
-// Drawing: a camera centred grid whose cells grow geometrically to the game's draw distance, displaced by the
-// cascades, drawn at the first of the sea's draws in a frame with the game's reversed depth, so the game's later
-// draws, the ray traced shadows and the cloud overlay see it as they saw the old sea. Its colour follows Rare's
-// paper: deep and subsurface colours blended by view angle, sun direction and a wave peak mask from the choppiness;
-// Fresnel reflection of the modern sky's environment; the sun as a sphere light (Karis 2013); Jacobian foam and
-// shore foam from a copy of the depth buffer; then the game's fog.
+// Directional FFT ocean, terrain-driven shallow water and advected foam. See docs/OCEAN.md.
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -39,13 +25,19 @@ struct DeviceCaps;
 class ModernWater {
 public:
     using ReleaseFn = std::function<void(Microsoft::WRL::ComPtr<ID3D12Resource>)>;
+    void WarmPipelines(DXGI_FORMAT fmt, bool reflect) {
+        Pipeline(fmt);
+        Pipeline(fmt, true);
+        Pipeline(fmt, false, true);
+        if (reflect && Reflects()) ReflectPipeline(fmt);
+    }
     bool Init(ID3D12Device* dev, ID3D12CommandQueue* queue, const DeviceCaps& caps, ReleaseFn release);
     // the sea's wind in m/s (gpu/weather.h), 0: the water_wind setting; in steps of half a metre a second, as each
     // change makes the spectrum again
     void SetWind(float mps) { wind_ = mps > 0 ? std::round(mps * 2.0f) / 2.0f : 0.0f; }
 
     // descriptors in the shader visible heap: kViews of them a frame
-    static constexpr uint32_t kViews = 25;
+    static constexpr uint32_t kViews = 5 * 4 + 1 + 2 * 2 * 4 + 6;  // FFT, waves, up to two coastal steps, drawing
     struct Views {
         D3D12_CPU_DESCRIPTOR_HANDLE cpu;
         D3D12_GPU_DESCRIPTOR_HANDLE gpu;
@@ -58,7 +50,9 @@ public:
         float sun[3], sun_col[3], ambient[3];  // c4, c5, c6 as the title keeps them
         float fog[3];                          // fog colour 0 to 1
         float fog_start, fog_end;              // linear fog by distance; end <= start: none
+        float horizon_fog_distance = 0;       // modern overlay range, for mesh extent only
         double seconds;
+        float sky_night = 0, overcast = 0, cloud_coverage = 0; // blended level weather
         // wakes of what moves low over the sea (Spray::Wakes): 2 float4 each, at most kWakes
         const float* wakes = nullptr;
         uint32_t wake_count = 0;
@@ -68,12 +62,12 @@ public:
     void CopyDepth(ID3D12GraphicsCommandList* cl, ID3D12Resource* depth);
     // simulates the frame's ocean and draws it over rtv and dsv (the game's targets, w x h, depth reversed in
     // D32_FLOAT_S8X24_UINT, in DEPTH_WRITE). env: the modern sky's environment (ModernSky::Env) or null. Leaves the
-    // list's root signatures, pipeline and targets changed
-    void Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, const Views& views, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
+    // list's root signatures, pipeline and targets changed; false if the original draw should be kept
+    bool Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, const Views& views, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
               DXGI_FORMAT fmt, D3D12_CPU_DESCRIPTOR_HANDLE dsv, uint32_t w, uint32_t h, ID3D12Resource* env,
               const Params& p);
     const GpuTimer& Timer() const { return timer_; }
-    // the shore map (terrain_mist.h's ShoreField: kShoreN x kShoreN x 2 floats, ground height and distance to land,
+    // the shore map (terrain_mist.h's ShoreField: kShoreN x kShoreN x 4 floats: bed, obstacle distance, coast distance, authored flag,
     // its corner and cell size), uploaded at the next Draw. Until one is given the surf reads the depth buffer alone
     static constexpr uint32_t kShoreN = 1024;
     void SetShore(std::vector<float> rg, float x0, float z0, float cell);
@@ -99,10 +93,10 @@ private:
         Microsoft::WRL::ComPtr<ID3D12Resource> res;
         D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
     };
-    bool MakeArray(Tex& t, DXGI_FORMAT fmt, uint32_t layers);
+    bool MakeArray(Tex& t, DXGI_FORMAT fmt, uint32_t layers, uint32_t n = kN);
     void To(ID3D12GraphicsCommandList* cl, Tex& t, D3D12_RESOURCE_STATES s);
-    void Simulate(ID3D12GraphicsCommandList* cl, const Views& views, uint32_t& slot, double seconds);
-    ID3D12PipelineState* Pipeline(DXGI_FORMAT fmt, bool swash = false);
+    void Simulate(ID3D12GraphicsCommandList* cl, const Views& views, uint32_t& slot, double seconds, float level);
+    ID3D12PipelineState* Pipeline(DXGI_FORMAT fmt, bool swash = false, bool spray = false);
     bool EnsureDepthCopy(ID3D12Resource* depth);
     bool EnsureCopy(Tex& t, ID3D12Resource* of);
     bool EnsureInfo(uint32_t w, uint32_t h);
@@ -116,12 +110,18 @@ private:
     std::unordered_map<uint32_t, Microsoft::WRL::ComPtr<ID3D12PipelineState>> psos_;
     Microsoft::WRL::ComPtr<ID3DBlob> swash_vs_, swash_ps_;  // the swash up the beach
     std::unordered_map<uint32_t, Microsoft::WRL::ComPtr<ID3D12PipelineState>> swash_psos_;
+    Microsoft::WRL::ComPtr<ID3DBlob> spray_vs_, spray_ps_;
+    std::unordered_map<uint32_t, Microsoft::WRL::ComPtr<ID3D12PipelineState>> spray_psos_;
     Tex h0_;            // RGBA32F x kCascades: h0(k), conj(h0(-k))
     Tex spec_[2];       // RGBA32F x 2 kCascades: the spectra, then (in place by ping-pong) their transforms
     Tex disp_[2];       // RGBA16F x kCascades: displacement xyz, foam; this frame's and last frame's by frame & 1
     Tex deriv_;         // RGBA16F x kCascades: height slopes x z, Jacobian, 0
     Tex depth_copy_;    // the game's depth before the sea, for the shore
-    Tex shore_;         // RG32F kShoreN x kShoreN: the shore map
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> cs_flow_, cs_coast_;
+    Tex coast_[2];  // surface, two face velocities, persistent foam
+    bool coast_ready_ = false, coast_valid_ = false;
+    float coast_x_ = 0, coast_z_ = 0, coast_cell_ = 0, coast_level_ = 0;
+    Tex shore_;         // RGBA32F kShoreN x kShoreN: the shore map
     Microsoft::WRL::ComPtr<ID3D12Resource> shore_up_;  // its upload buffer
     std::vector<float> shore_new_;
     bool shore_dirty_ = false, shore_have_ = false;
@@ -146,7 +146,8 @@ private:
     static constexpr uint32_t kCbSlots = 8, kCbSize = 1280;
     bool made_spectrum_ = false;
     float spectrum_wind_ = -1;
-    double last_seconds_ = -1;
+    double last_seconds_ = -1, last_coast_seconds_ = -1;
+    uint32_t sim_chop_ = ~0u, sim_foam_ = ~0u;
     uint32_t sim_frame_ = 0;
     GpuTimer timer_;
 };

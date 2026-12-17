@@ -1,4 +1,4 @@
-#include "gpu/upscaler.h"
+#include "gpu/framegen.h"
 
 #include <algorithm>
 #include <cmath>
@@ -61,6 +61,7 @@ struct SlApi {
     PFun_slFreeResources* free = nullptr;
     PFun_slUpgradeInterface* upgrade = nullptr;
     // DLSS-G and Reflex
+    bool fg_requested = false;
     bool fg = false;  // loaded and supported
     PFun_slDLSSGSetOptions* fg_set = nullptr;
     PFun_slDLSSGGetState* fg_get = nullptr;
@@ -75,7 +76,6 @@ struct SlApi {
     // the frame's token, shared by everything for the frame
     sl::FrameToken* token_ptr = nullptr;
     uint32_t token_frame = ~0u;
-    uint32_t constants_frame = ~0u;
 } g_sl;
 
 sl::FrameToken* Token(uint32_t frame) {
@@ -95,8 +95,10 @@ void SlLog(sl::LogType type, const char* msg) {
 
 }  // namespace
 
-void StreamlineBeforeDevice(uint32_t vendor, const std::string& want, bool frame_gen) {
-    if (vendor != 0x10DE || (want != "auto" && want != "dlss" && !frame_gen) || g_sl.dll) return;
+void StreamlineBeforeDevice(uint32_t vendor, const std::string& /*want*/, bool frame_gen) {
+    // Prepare SR even when the initial selection is Off/FSR/XeSS: a later live switch to DLSS
+    // cannot initialize Streamline after the D3D12 device has already been created.
+    if (vendor != 0x10DE || g_sl.dll) return;
     std::filesystem::path p = ExeDir() / L"sl.interposer.dll";
     if (!std::filesystem::exists(p)) return;
     // Streamline loads its plugins from here: only NVIDIA's own signed copy
@@ -148,6 +150,7 @@ void StreamlineBeforeDevice(uint32_t vendor, const std::string& want, bool frame
         return;
     }
     g_sl.up = true;
+    g_sl.fg_requested = frame_gen;
 }
 
 void StreamlineSetDevice(ID3D12Device* device, IDXGIAdapter1* adapter) {
@@ -158,8 +161,12 @@ void StreamlineSetDevice(ID3D12Device* device, IDXGIAdapter1* adapter) {
         return;
     }
     g_sl.device = true;
+    if (!g_sl.fg_requested) return;
     bool loaded = false;
-    if (!g_sl.loaded || g_sl.loaded(sl::kFeatureDLSS_G, loaded) != sl::Result::eOk || !loaded) return;
+    if (!g_sl.loaded || g_sl.loaded(sl::kFeatureDLSS_G, loaded) != sl::Result::eOk || !loaded) {
+        LOGR("DLSS frame generation: plugin unavailable, trying another generator");
+        return;
+    }
     LUID luid{};
     DXGI_ADAPTER_DESC1 ad{};
     if (adapter && SUCCEEDED(adapter->GetDesc1(&ad))) luid = ad.AdapterLuid;
@@ -194,6 +201,27 @@ void StreamlineSetDevice(ID3D12Device* device, IDXGIAdapter1* adapter) {
         g_sl.fg_max = std::max(1u, st.numFramesToGenerateMax);
         g_sl.fg_vsync = st.bIsVsyncSupportAvailable == sl::Boolean::eTrue;
     }
+    // dlssg_for_sm86 is optional. Observe the package Windows loaded at process start.
+    // Never enable a feature that Streamline did not report as supported.
+    auto ini = ExeDir() / L"dlssg_sm86.ini";
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(ini, ec) && GetPrivateProfileIntW(L"General", L"Enabled", 1, ini.c_str())) {
+        wchar_t path[MAX_PATH]{};
+        bool loaded_local = false;
+        for (auto name : {L"version.dll", L"winmm.dll", L"dbghelp.dll", L"dinput8.dll", L"dxgi.dll", L"d3d12.dll"}) {
+            HMODULE module = GetModuleHandleW(name);
+            if (module && GetModuleFileNameW(module, path, MAX_PATH) &&
+                std::filesystem::equivalent(path, ExeDir() / name, ec)) {
+                loaded_local = true;
+                break;
+            }
+        }
+        if (loaded_local && std::filesystem::is_regular_file(ExeDir() / L"dlssg_sm86/backend/sm86_backend.dll", ec)) {
+            UINT limit = GetPrivateProfileIntW(L"FrameGeneration", L"MaxGeneratedFrames", 3, ini.c_str());
+            g_sl.fg_max = std::min(g_sl.fg_max, std::clamp(limit, 1u, 5u));
+            LOGR("dlssg_for_sm86: local proxy detected, INI limit %u generated frames", limit);
+        } else LOGR("dlssg_for_sm86: INI present but package incomplete or proxy not loaded");
+    }
     g_sl.fg = true;
     LOGR("DLSS frame generation: available, up to %ux, Reflex low latency on, VSync %s", g_sl.fg_max + 1,
          g_sl.fg_vsync ? "supported" : "not supported with it");
@@ -222,8 +250,11 @@ sl::float4x4 SlMatrix(const float* m) {  // rows acting on column vectors to Str
     return o;
 }
 
-// the frame's camera, for DLSS and DLSS-G alike
-bool SetConstants(const UpscaleInputs& in, const sl::FrameToken& token) {
+// SR runs before the guest HUD. FG learns about disappearing bars only
+// at presentation. Separate viewport IDs let each submit constants once
+// on the same frame token without overwriting the other feature's history.
+constexpr uint32_t kSrView = 1;
+bool SetConstants(const UpscaleInputs& in, const sl::FrameToken& token, const sl::ViewportHandle& view) {
     sl::Constants c{};
     Camera cam = Decompose(in.vp);
     // view to clip in Streamline's convention (row vector x matrix)
@@ -261,53 +292,99 @@ bool SetConstants(const UpscaleInputs& in, const sl::FrameToken& token) {
     c.orthographicProjection = sl::Boolean::eFalse;
     c.motionVectorsDilated = sl::Boolean::eFalse;
     c.motionVectorsJittered = sl::Boolean::eFalse;
-    sl::ViewportHandle view(0u);
     if (g_sl.constants(c, token, view) != sl::Result::eOk) return false;
-    g_sl.constants_frame = in.frame;
     return true;
+}
+
+sl::DLSSMode DlssMode(const std::string& q) {
+    if (q == "native") return sl::DLSSMode::eDLAA;
+    if (q == "balanced") return sl::DLSSMode::eBalanced;
+    if (q == "performance") return sl::DLSSMode::eMaxPerformance;
+    if (q == "ultra_performance") return sl::DLSSMode::eUltraPerformance;
+    return sl::DLSSMode::eMaxQuality;
+}
+sl::DLSSOptions DlssOptions(const std::string& q, uint32_t ow, uint32_t oh) {
+    sl::DLSSOptions o{};
+    o.mode = DlssMode(q);
+    o.outputWidth = ow;
+    o.outputHeight = oh;
+    o.colorBuffersHDR = sl::Boolean::eFalse; // DLSS runs before HDR10 presentation conversion
+    o.useAutoExposure = sl::Boolean::eTrue; // no scene exposure texture is supplied
+    return o;
+}
+bool DlssOptimal(IDXGIAdapter1* adapter, const sl::DLSSOptions& o, sl::DLSSOptimalSettings& opt) {
+    if (!g_sl.device || !adapter || !o.outputWidth || !o.outputHeight) return false;
+    DXGI_ADAPTER_DESC1 ad{};
+    if (FAILED(adapter->GetDesc1(&ad))) return false;
+    sl::AdapterInfo ai{};
+    ai.deviceLUID = reinterpret_cast<uint8_t*>(&ad.AdapterLuid);
+    ai.deviceLUIDSizeInBytes = sizeof(ad.AdapterLuid);
+    if (g_sl.supported(sl::kFeatureDLSS, ai) != sl::Result::eOk) return false;
+    void* f = nullptr;
+    if (g_sl.function(sl::kFeatureDLSS, "slDLSSGetOptimalSettings", f) != sl::Result::eOk || !f) return false;
+    auto r = reinterpret_cast<PFun_slDLSSGetOptimalSettings*>(f)(o, opt);
+    if (r != sl::Result::eOk) {
+        LOGW("DLSS: optimal settings query failed (%d)", int(r));
+        return false;
+    }
+    if (o.mode == sl::DLSSMode::eDLAA) {
+        opt.optimalRenderWidth = o.outputWidth;
+        opt.optimalRenderHeight = o.outputHeight;
+    }
+    return opt.optimalRenderWidth && opt.optimalRenderHeight &&
+           opt.optimalRenderWidth <= o.outputWidth && opt.optimalRenderHeight <= o.outputHeight;
 }
 
 class Dlss final : public Upscaler {
 public:
     static std::unique_ptr<Upscaler> Make(const UpscalerDesc& d) {
-        if (!g_sl.device) return nullptr;
-        LUID luid{};
-        DXGI_ADAPTER_DESC1 ad{};
-        if (d.adapter && SUCCEEDED(d.adapter->GetDesc1(&ad))) luid = ad.AdapterLuid;
-        sl::AdapterInfo ai{};
-        ai.deviceLUID = reinterpret_cast<uint8_t*>(&luid);
-        ai.deviceLUIDSizeInBytes = sizeof(luid);
-        sl::Result r = g_sl.supported(sl::kFeatureDLSS, ai);
-        if (r != sl::Result::eOk) {
-            LOGR("DLSS: not supported on this GPU or driver (%d)", int(r));
+        sl::DLSSOptions o = DlssOptions(d.quality, d.out_w, d.out_h);
+        sl::DLSSOptimalSettings opt{};
+        if (!DlssOptimal(d.adapter, o, opt)) return nullptr;
+        if (d.render_w != opt.optimalRenderWidth || d.render_h != opt.optimalRenderHeight) {
+            LOGW("DLSS: refusing mismatched input %ux%u (SDK expects %ux%u)", d.render_w, d.render_h,
+                 opt.optimalRenderWidth, opt.optimalRenderHeight);
             return nullptr;
         }
         void* f = nullptr;
         if (g_sl.function(sl::kFeatureDLSS, "slDLSSSetOptions", f) != sl::Result::eOk || !f) return nullptr;
         auto u = std::make_unique<Dlss>();
         u->set_options_ = reinterpret_cast<PFun_slDLSSSetOptions*>(f);
-        u->mode_ = Mode(d.quality);
+        u->mode_ = o.mode;
+        u->options_ = o;
+        // Current Streamline DLSS does not support the deprecated sharpness field.
+        u->rw_ = d.render_w; u->rh_ = d.render_h;
+        // MakeUp runs during loading when possible. Configure SR here rather than
+        // waiting for the first cinematic's Evaluate. If refused, Evaluate retries.
+        sl::ViewportHandle view(kSrView);
+        u->configured_ = u->set_options_(view, u->options_) == sl::Result::eOk;
         return u;
     }
     UpscalerKind Kind() const override { return UpscalerKind::Dlss; }
     const char* Name() const override { return mode_ == sl::DLSSMode::eDLAA ? "DLAA" : "DLSS"; }
 
+    ~Dlss() override {
+        // The backend drains its queue before replacing the upscaler.
+        if (configured_ && g_sl.device) {
+            sl::ViewportHandle view(kSrView);
+            auto off = options_;
+            off.mode = sl::DLSSMode::eOff;
+            set_options_(view, off);
+            if (g_sl.free) g_sl.free(sl::kFeatureDLSS, view);
+        }
+    }
     bool Evaluate(const UpscaleInputs& in) override {
+        if (in.render_w != rw_ || in.render_h != rh_ || in.out_w != options_.outputWidth ||
+            in.out_h != options_.outputHeight) return false;
         sl::FrameToken* token = Token(in.frame);
         if (!token) return false;
-        sl::ViewportHandle view(0u);
-        if (in.out_w != out_w_ || in.out_h != out_h_) {
-            sl::DLSSOptions o{};
-            o.mode = mode_;
-            o.outputWidth = in.out_w;
-            o.outputHeight = in.out_h;
-            o.colorBuffersHDR = sl::Boolean::eFalse;
-            o.useAutoExposure = sl::Boolean::eFalse;
-            if (set_options_(view, o) != sl::Result::eOk) return false;
-            out_w_ = in.out_w;
-            out_h_ = in.out_h;
+        sl::ViewportHandle view(kSrView);
+        if (!configured_) {
+            auto r = set_options_(view, options_);
+            if (r != sl::Result::eOk) { if (!failed_++) LOGW("DLSS: options refused (%d)", int(r)); return false; }
+            configured_ = true;
         }
-        if (!SetConstants(in, *token)) return false;
+        if (!SetConstants(in, *token, view)) return false;
 
         constexpr uint32_t kRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         sl::Resource color(sl::ResourceType::eTex2d, in.color, kRead);
@@ -333,26 +410,28 @@ public:
     }
 
 private:
-    static sl::DLSSMode Mode(const std::string& q) {
-        if (q == "native") return sl::DLSSMode::eDLAA;
-        if (q == "balanced") return sl::DLSSMode::eBalanced;
-        if (q == "performance") return sl::DLSSMode::eMaxPerformance;
-        if (q == "ultra_performance") return sl::DLSSMode::eUltraPerformance;
-        return sl::DLSSMode::eMaxQuality;
-    }
     PFun_slDLSSSetOptions* set_options_ = nullptr;
     sl::DLSSMode mode_ = sl::DLSSMode::eMaxQuality;
-    uint32_t out_w_ = 0, out_h_ = 0;
+    sl::DLSSOptions options_{};
+    uint32_t rw_ = 0, rh_ = 0;
+    bool configured_ = false;
     uint32_t failed_ = 0;
 };
 
 }  // namespace
 
+bool DlssRenderSize(IDXGIAdapter1* adapter, const std::string& quality, uint32_t ow, uint32_t oh,
+                    uint32_t& rw, uint32_t& rh) {
+    sl::DLSSOptimalSettings opt{};
+    if (!DlssOptimal(adapter, DlssOptions(quality, ow, oh), opt)) return false;
+    rw = opt.optimalRenderWidth; rh = opt.optimalRenderHeight;
+    return true;
+}
+
 bool DlssgAvailable() { return g_sl.fg; }
 
 uint32_t DlssgFrames(const std::string& setting) {
-    uint32_t n = setting == "4x" ? 3 : setting == "3x" ? 2 : 1;
-    return std::min(n, g_sl.fg_max);
+    return RequestedFrames(setting, g_sl.fg_max);
 }
 
 void DlssgMarker(FrameMarker m, uint32_t frame) {
@@ -387,8 +466,7 @@ bool DlssgFrame(const FrameGenInputs* in) {
     }
     sl::FrameToken* t = Token(in->frame);
     if (!t) return false;
-    // the camera, unless DLSS gave it while upscaling this frame
-    if (g_sl.constants_frame != in->frame && !SetConstants(in->cam, *t)) return false;
+    if (!SetConstants(in->cam, *t, view)) return false;
     sl::DLSSGOptions o{};
     o.mode = sl::DLSSGMode::eOn;
     o.numFramesToGenerate = in->frames;
@@ -422,7 +500,7 @@ bool DlssgFrame(const FrameGenInputs* in) {
     constexpr uint32_t kRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     sl::Resource depth(sl::ResourceType::eTex2d, in->depth, kRead);
     sl::Resource motion(sl::ResourceType::eTex2d, in->motion, kRead);
-    sl::Resource hudless(sl::ResourceType::eTex2d, in->hudless, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    sl::Resource hudless(sl::ResourceType::eTex2d, in->hudless, kRead);
     sl::Extent re{0, 0, in->render_w, in->render_h};
     sl::Extent box{in->box.top, in->box.left, in->box.right - in->box.left, in->box.bottom - in->box.top};
     sl::ResourceTag tags[] = {
@@ -458,6 +536,7 @@ void StreamlineSetDevice(ID3D12Device*, IDXGIAdapter1*) {}
 void ShutdownStreamline() {}
 bool StreamlineActive() { return false; }
 bool StreamlineUpgrade(void**) { return false; }
+bool DlssRenderSize(IDXGIAdapter1*, const std::string&, uint32_t, uint32_t, uint32_t&, uint32_t&) { return false; }
 bool DlssgAvailable() { return false; }
 uint32_t DlssgFrames(const std::string&) { return 0; }
 void DlssgMarker(FrameMarker, uint32_t) {}
