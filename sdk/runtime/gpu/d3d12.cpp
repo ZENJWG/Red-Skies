@@ -70,6 +70,7 @@
 #include "gpu/texturedumper.h"
 #include "gpu/vertex.h"
 #include "kernel/kernel.h"
+#include "gpu/gpu_fault.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -1246,6 +1247,11 @@ private:
     void Begin();
     void Submit(bool wait);
     void WaitFence(uint64_t value);
+    uint64_t CompletedFence() {
+        const auto done = fence_->GetCompletedValue();
+        if (done == UINT64_MAX) fault::Stop(dev_.Get(), DXGI_ERROR_DEVICE_REMOVED, "fence completion");
+        return done;
+    }
     void SetFullViewport(uint32_t w, uint32_t h);
     void SetBlitTarget(D3D12_CPU_DESCRIPTOR_HANDLE rtv, uint32_t w, uint32_t h);
     void Blit(ID3D12Resource* src, DXGI_FORMAT fmt, const float uvrect[4], bool gamma, bool alpha, uint32_t taps = 1,
@@ -1345,6 +1351,9 @@ private:
         D3D12Backend* b;
         const char* name;
         PerfClock::time_point t = PerfClock::now();
+        SpanScope(D3D12Backend* backend, const char* pass) : b(backend), name(pass) {
+            if (fault::markers && b->cl_) b->cl_->SetMarker(1, pass, UINT(std::strlen(pass) + 1));
+        }
         ~SpanScope() { b->NoteSpan(name, PerfMs(t)); }
     };
     uint64_t frame_upload_bytes_ = 0;  // every texture upload, the game's own included
@@ -2370,6 +2379,7 @@ bool D3D12Backend::Init(uint32_t width, uint32_t height) {
 }
 
 bool D3D12Backend::CreateDevice() {
+    fault::Configure();
     if (GetEnvironmentVariableW(L"XBE_D3D12_DEBUG", nullptr, 0)) {
         ComPtr<ID3D12Debug> dbg;
         if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&dbg)))) dbg->EnableDebugLayer();
@@ -2567,21 +2577,22 @@ void D3D12Backend::Begin() {
 void D3D12Backend::Submit(bool wait) {
     last_vsc_gpu_ = 0;
     last_dc_gpu_ = 0;
-    cl_->Close();
+    fault::Check(dev_.Get(), cl_->Close(), "command list close");
     ID3D12CommandList* lists[] = {cl_.Get()};
     queue_->ExecuteCommandLists(1, lists);
-    queue_->Signal(fence_.Get(), ++fence_value_);
+    fault::Check(dev_.Get(), queue_->Signal(fence_.Get(), ++fence_value_), "queue signal");
     Frame& f = CurrentFrame();
     f.fence = fence_value_;
     if (wait) {
         WaitFence(fence_value_);
-        f.alloc->Reset();
+        fault::Check(dev_.Get(), f.alloc->Reset(), "allocator reset");
         f.garbage.clear();
         f.used = 0;
         f.mesh_uploads.clear();
         f.srv = 0;
+        soft_src_ = nullptr;
         view_sets_.clear();
-        cl_->Reset(f.alloc.Get(), nullptr);
+        fault::Check(dev_.Get(), cl_->Reset(f.alloc.Get(), nullptr), "command list reset");
         Begin();
     }
 }
@@ -2593,10 +2604,11 @@ void D3D12Backend::Flush() {
 }
 
 void D3D12Backend::WaitFence(uint64_t value) {
-    if (fence_->GetCompletedValue() >= value) return;
+    if (CompletedFence() >= value) return;
     MsScope gpu_ms{frame_gpu_wait_ms_};
-    fence_->SetEventOnCompletion(value, event_);
-    WaitForSingleObject(event_, INFINITE);
+    fault::Check(dev_.Get(), fence_->SetEventOnCompletion(value, event_), "fence event");
+    if (WaitForSingleObject(event_, INFINITE) != WAIT_OBJECT_0 || CompletedFence() < value)
+        fault::Stop(dev_.Get(), E_FAIL, "frame wait");
 }
 
 void D3D12Backend::SetFullViewport(uint32_t w, uint32_t h) {
@@ -2639,10 +2651,10 @@ D3D12Backend::Alloc D3D12Backend::Upload(uint64_t size, uint64_t align) {
 uint32_t D3D12Backend::AllocSrvSlots(uint32_t n) {
     Frame& f = CurrentFrame();
     const uint32_t per = kSrvCount / kFrames;
-    if (f.srv + n > per) {
-        LOG_FIRST(4, "d3d12: descriptor ring wrapped within a frame");
-        f.srv = 0;
-        view_sets_.clear();
+    // Mid-pass submission would break existing root tables and upload references.
+    if (n > per - f.srv) {
+        LOGE("d3d12: SRV range exhausted (%u used, %u requested)", f.srv, n);
+        fault::Stop(dev_.Get(), E_OUTOFMEMORY, "descriptor allocation");
     }
     uint32_t i = uint32_t(frame_ % kFrames) * per + f.srv;
     f.srv += n;
@@ -3525,6 +3537,7 @@ ComPtr<ID3D12PipelineState> CreateDrawPipeline(ID3D12Device* dev, const D3D12_GR
              dxc::IsDxil(desc.VS.pShaderBytecode, desc.VS.BytecodeLength) ? "DXC" : "FXC",
              unsigned(desc.PrimitiveTopologyType), unsigned(desc.RTVFormats[0]), unsigned(desc.RTVFormats[1]),
              unsigned(desc.DSVFormat));
+        if (FAILED(dev->GetDeviceRemovedReason())) fault::Stop(dev, hr, "draw pipeline");
         return {};
     }
     library.Store(key, pso.Get());
@@ -5218,7 +5231,7 @@ void D3D12Backend::DeliverReports() {
     constexpr uint32_t kTimeHigh = 4;
     constexpr uint32_t kCount = 8;
     constexpr uint32_t kStatus = 12;
-    uint64_t done = fence_->GetCompletedValue();
+    uint64_t done = CompletedFence();
     while (!reports_.empty() && reports_.front().fence <= done) {
         const Report& r = reports_.front();
         double pixels = 0;
@@ -8876,6 +8889,8 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
         Draw(SpriteStageZero(s), prim, start, count, indices);
         return;
     }
+    // Reserve headroom for compound effects and the final present at a draw boundary.
+    if (CurrentFrame().srv > kSrvCount / kFrames - 2048) Submit(true);
     PerfScope perf_draw{g_perf.draw};
     g_perf.draws++;
     // a light's glow: taken first, so a draw that ends early does not pass it on to the next
@@ -9490,6 +9505,7 @@ void D3D12Backend::BindSoftDepth() {
     bool stale = soft_src_ != ds || soft_writes_ != depth_writes_;
     if (stale && soft_copies_ < kSoftCopies && ds && ds->res) {
         if (!soft_tex_ || soft_w_ != ds->w || soft_h_ != ds->h) {
+            soft_src_ = nullptr;
             if (soft_tex_) Release(std::move(soft_tex_));
             D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
             D3D12_RESOURCE_DESC td{};
@@ -9529,7 +9545,8 @@ void D3D12Backend::BindSoftDepth() {
             soft_copies_++;
         }
     }
-    if (soft_src_ != ds) {
+    if (!ds || soft_src_ != ds) {
+        soft_src_ = nullptr;
         // no copy of this target's depth: a null view, which reads 0 (no fade)
         soft_slot_ = AllocSrvSlots(1);
         D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
@@ -10425,17 +10442,17 @@ void D3D12Backend::ReleaseOldTextures() {
 
 void D3D12Backend::ResetFrame() {
     Frame& f = CurrentFrame();
-    if (f.fence && fence_->GetCompletedValue() < f.fence) {
+    if (f.fence && CompletedFence() < f.fence) {
         auto perf_wait = PerfClock::now();
         WaitFence(f.fence);
         g_perf.wait += PerfMs(perf_wait);
     }
-    f.alloc->Reset();
+    fault::Check(dev_.Get(), f.alloc->Reset(), "allocator reset");
     f.garbage.clear();
     f.used = 0;
     f.mesh_uploads.clear();
     f.srv = 0;
-    cl_->Reset(f.alloc.Get(), nullptr);
+    fault::Check(dev_.Get(), cl_->Reset(f.alloc.Get(), nullptr), "command list reset");
     Begin();
 }
 
@@ -10747,6 +10764,7 @@ void D3D12Backend::Present(const Surface& front) {
         MsScope swap_ms{frame_swap_ms_};
         HRESULT hr = swap_->Present(vsync ? 1 : 0, !vsync && tearing_ ? DXGI_PRESENT_ALLOW_TEARING : 0);
         if (FAILED(hr)) {
+            if (FAILED(dev_->GetDeviceRemovedReason())) fault::Stop(dev_.Get(), hr, "Present");
             static unsigned failures = 0;
             if (failures++ < 3)
                 LOGE("d3d12: Present failed (hr %08lX, device %08lX)", hr, dev_->GetDeviceRemovedReason());
@@ -11087,7 +11105,10 @@ void D3D12Backend::LogFrameTime(double ms) {
 // the slot is not reused before the caller's wait: the title runs at most one present ahead
 void D3D12Backend::WaitGpuFrame(uint64_t n) {
     uint64_t fence = present_fence_[n % (kFrames + 1)].load();
-    if (fence > fence_->GetCompletedValue()) fence_->SetEventOnCompletion(fence, nullptr);
+    if (fence > CompletedFence()) {
+        fault::Check(dev_.Get(), fence_->SetEventOnCompletion(fence, nullptr), "present fence");
+        if (CompletedFence() < fence) fault::Stop(dev_.Get(), E_FAIL, "present wait");
+    }
 }
 
 void D3D12Backend::ApplySettings() {
@@ -11219,7 +11240,7 @@ bool D3D12Backend::DeliverLate(uint32_t data) {
     auto it = late_.find(data);
     if (it == late_.end()) return false;
     Late& l = it->second;
-    uint64_t done = fence_->GetCompletedValue();
+    uint64_t done = CompletedFence();
     uint64_t now = presents_seen_.load();
     int best = -1;
     for (int i = 0; i < kFrames; i++) {
@@ -11318,7 +11339,7 @@ void D3D12Backend::RecordLate(uint32_t data) {
     }
     // a copy for a later lock, unless the GPU is a whole ring behind
     uint32_t slot = l.next;
-    if (l.fence[slot] > fence_->GetCompletedValue()) return;
+    if (l.fence[slot] > CompletedFence()) return;
     ID3D12Resource* src = PrepareLateSource(t, l);
     if (!src) return;
     RecordLateCopy(l, slot, src);
