@@ -3,9 +3,7 @@ Red Skies
 
 <a href="https://recomplauncher.com/game/red-skies"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-[![Watch Red Skies on YouTube](https://i.ytimg.com/vi/ih2cadjtjn0/hqdefault.jpg)](https://www.youtube.com/watch?v=ih2cadjtjn0&t)
-
-[Watch Red Skies on YouTube](https://www.youtube.com/watch?v=ih2cadjtjn0&t) · [Changelog](changelog.txt) · [Ocean](docs/OCEAN.md) · [Mesh packs](docs/MESH_PACKS.md) · [Terrain stability](docs/TERRAIN_STABILITY.md)
+[Changelog](changelog.txt) · [Ocean](docs/OCEAN.md) · [Mesh packs](docs/MESH_PACKS.md) · [Terrain stability](docs/TERRAIN_STABILITY.md)
 
 Red Skies is a fork by Zeneric of "Crimson Skies High Road To Revenge Repo", nacholuver1's native PC recompilation
 of Crimson Skies: High Road to Revenge (Xbox, 2003), renamed Red Skies for this fork. The recompilation, the port
@@ -28,6 +26,17 @@ In the pre-game launcher, select **Graphics → Download asset packs** and choos
 - [Texture and PBR replacements](https://drive.google.com/file/d/1qUoh5kB0__B4w8zE8b-AdBAzVJjFKAp0/view?usp=sharing) — installed under `textures/replacement/`.
 
 The installer downloads and extracts the archive, replaces matching asset keys, preserves unrelated local files, and enables the corresponding graphics settings. If Drive requires a browser confirmation, open the download page and use **Install mesh/texture archive from file**. ZIP, 7z and RAR support depends on Windows' built-in `tar.exe`. Close other running Red Skies instances first and allow space for both the archive and extracted files. The packs are not included in the release. Disable them from Graphics (including the in-game Insert menu) without deleting them.
+
+## What's new in 1.24.0
+
+- **Storms** — With **Modern Sky** enabled, branching lightning and sparks light up clouds, aircraft, buildings and terrain. Thunder keeps its original timing. Rain spreads outward during forward flight and follows turns and rolls.
+- **Terrain and shadows** — The renderer skips damaged Lost City texture mip levels and briefly keeps stationary scenery in the DXR shadow calculation as it comes back into view.
+- **Cutscene exits** — If the scene goes black as the bars retract, the renderer can briefly show the last lit scene. See [cinematic transitions](docs/CINEMATIC_TRANSITIONS.md) for details.
+
+- **Lighting** — Open **Graphics > Advanced graphics > Lighting mode** in the launcher or the **Insert** menu. **Auto** (default) selects **DXR** when the active GPU supports DXR 1.1 and Shader Model 6.5. Otherwise it selects **Raster**. You can also choose a mode manually. Raster provides cascaded sun shadows, XeGTAO ambient occlusion, indirect lighting and water reflections without hardware ray tracing. Restart after changing modes in game. **Active effects** shows which effects are running and their GPU time.
+- **Shorelines** — Waves advance up the beach and recede. Foam and wet sand follow the waterline, and underwater light patterns fade near the edge.
+- **Mission startup** — The game now ships with 19 precompiled sky and water shaders and prepares more lighting pipelines during loading to reduce first-frame stalls.
+- **Free camera** — Fixed a case where controls moved an invisible camera. During a mission, press **Insert** and choose **Minimize** to fly. Press **Insert** to hold the view and reopen the menu, then **Insert** again to return to the plane.
 
 ## What's new in 1.23.0
 
@@ -251,7 +260,7 @@ Graphics
 - New D3D12 renderer on Shader Model 6, with native HDR10 output. In Advanced graphics > HDR, Auto follows Windows Use HDR on the game display; Output status reports the active mode and effective white/peak. Paper white, peak and highlight strength apply live in HDR. See [HDR validation](docs/HDR_VALIDATION.md).
 - Ray tracing: soft sun shadows (including trees and fences), ambient occlusion and global illumination, and
   reflections on the water and in place of the game's old environment maps. Shadows stay put as the camera turns.
-  A Status row in the menu shows the GPU's DXR level, the effects running and their GPU time.
+  The Active effects row shows the current renderer, enabled effects and GPU time.
 - Modern sky with volumetric clouds, stars, fog, terrain mist and level weather. The sun has a soft edge and a glow.
   Fog is light near you and heavy far away, so the distance and the far sea fade into the sky at the horizon.
 - The new ocean combines three FFT wave bands with terrain-driven shallows, spray, wakes and foam

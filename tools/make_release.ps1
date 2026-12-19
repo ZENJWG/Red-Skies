@@ -89,6 +89,8 @@ $lic = Join-Path $stage "licenses"
 New-Item -ItemType Directory -Force $lic | Out-Null
 Copy-Item (Join-Path $root "LICENSE") (Join-Path $lic "crimson-skies-recomp.txt")
 Copy-Item (Join-Path $root "THIRD_PARTY_NOTICES.md") $lic
+Copy-Item (Join-Path $root "vendor\lighting\XeGTAO-LICENSE.txt") $lic
+Copy-Item (Join-Path $root "vendor\lighting\SSSR-LICENSE.txt") $lic
 Copy-Item (Join-Path $root "sdk\LICENSE") (Join-Path $lic "xboxxberecomp.txt")
 Copy-Item (Join-Path $root "sdk\THIRD_PARTY.txt") (Join-Path $lic "xboxxberecomp-third-party.txt")
 Copy-Item (Join-Path $compiler "LLVM-LICENSE.txt") (Join-Path $lic "llvm.txt")

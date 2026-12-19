@@ -1,5 +1,12 @@
 # Third-party notices
 
+## Raster lighting
+
+The renderer includes adapted shaders from Intel XeGTAO and AMD FidelityFX
+Stochastic Screen Space Reflections (SSSR). Both use the MIT license.
+The license texts are in `vendor/lighting/` in the source tree and in
+`licenses/XeGTAO-LICENSE.txt` and `licenses/SSSR-LICENSE.txt` in the player download.
+
 ## Xbox XBE Recomp
 
 https://github.com/TGP482/XboxXBERecomp — MIT License, Copyright (c) 2026 TGP482. The recompiler and the runtime

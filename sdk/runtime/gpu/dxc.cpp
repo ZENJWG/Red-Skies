@@ -13,6 +13,8 @@
 
 #include <cstring>
 #include <mutex>
+#include <semaphore>
+#include <thread>
 #include <vector>
 
 #include "app/app.h"
@@ -28,6 +30,7 @@ struct State {
     std::once_flag once;
     bool ok = false;
     std::string version;
+    DxcCreateInstanceProc create = nullptr;
     std::mutex lock;  // IDxcCompiler3 is used from one thread at a time
     ComPtr<IDxcUtils> utils;
     ComPtr<IDxcCompiler3> compiler;
@@ -70,6 +73,7 @@ void Load() {
             CoTaskMemFree(commit);
         }
     }
+    g.create = create;
     g.ok = true;
     LOGR("shaders: DXC %s", g.version.c_str());
 }
@@ -94,7 +98,7 @@ bool Available() {
 
 const std::string& Version() { return g.version; }
 
-ID3DBlob* Compile(const std::string& src, const char* entry, const char* profile, std::string& err) {
+ID3DBlob* Compile(const std::string& src, const char* entry, const char* profile, std::string& err, bool worker) {
     if (!Available()) {
         err = "DXC not loaded";
         return nullptr;
@@ -107,8 +111,23 @@ ID3DBlob* Compile(const std::string& src, const char* entry, const char* profile
     DxcBuffer buf{src.data(), src.size(), DXC_CP_UTF8};
     ComPtr<IDxcResult> res;
     {
-        std::lock_guard<std::mutex> l(g.lock);
-        if (FAILED(g.compiler->Compile(&buf, args.data(), UINT32(args.size()), nullptr, IID_PPV_ARGS(&res)))) {
+        // Leave the foreground compiler available for immediate draws. Each
+        // preview worker owns its own DXC instance, with bounded parallelism.
+        static std::counting_semaphore<3> slots(std::thread::hardware_concurrency() >= 8 ? 3 : 1);
+        struct Permit {
+            bool held;
+            explicit Permit(bool acquire) : held(acquire) { if (held) slots.acquire(); }
+            ~Permit() { if (held) slots.release(); }
+        } permit(worker);
+        thread_local ComPtr<IDxcCompiler3> local;
+        if (worker && !local) g.create(CLSID_DxcCompiler, IID_PPV_ARGS(&local));
+        std::unique_lock<std::mutex> lock(g.lock, std::defer_lock);
+        IDxcCompiler3* compiler = worker ? local.Get() : nullptr;
+        if (!compiler) {
+            lock.lock();
+            compiler = g.compiler.Get();
+        }
+        if (FAILED(compiler->Compile(&buf, args.data(), UINT32(args.size()), nullptr, IID_PPV_ARGS(&res)))) {
             err = "IDxcCompiler3::Compile failed";
             return nullptr;
         }

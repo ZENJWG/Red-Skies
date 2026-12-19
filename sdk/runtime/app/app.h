@@ -63,6 +63,17 @@ struct Settings {
     bool coastal_spray = true; // particle spray along the coast, separate from aircraft wakes
     uint32_t effects_distance = 1500; // world units for aircraft effects tracking
     uint32_t effects_segments = 48; // cap on visible vapour/spray segments
+    std::string lighting_mode = "auto"; // saved preference, resolved on each device creation
+    bool raster_lighting = false; // active renderer, never serialized
+    bool raster_bent_normals = true;
+    bool raster_ssilvb = true;
+    bool raster_probes = true;
+    bool raster_sky_ibl = true;
+    bool raster_sssr = true;
+    bool raster_planar = true;
+    bool raster_hiz = true;
+    bool raster_temporal = true;
+    bool anisotropic_ggx = true;
     bool rt_shadows = true;           // ray traced sun shadows (DXR 1.1); F4 toggles them in game
     uint32_t rt_shadow_strength = 45;  // how much a ray traced shadow darkens, 0 to 100%
     bool rt_soft_shadows = true;       // penumbras from the sun's disc: sharp at contact, softer with distance

@@ -367,19 +367,98 @@ float4 pshaze(float4 pos : SV_Position) : SV_Target {
     return t0.SampleLevel(ls, uv + off * k[6].y, 0);
 }
 
-// ---- rain: k0-3 inverse(View x Projection), k4 eye, amount; k5 1 / size, depth scale; k6 time, slant x, y, -;
-// k7 the sky's colour (linear); t0 scene, t1 depth
-float streaks(float2 uv, float scale, float speed, float2 slant, float time, float seed) {
-    float2 p = uv * float2(scale, scale * 0.25);
-    p.x += p.y * slant.x * 4;
-    p.y -= time * speed;
-    float2 cell = floor(p), f = frac(p);
-    float h = hash13(float3(cell, seed));
-    float x = frac(h * 13.7) * 0.8 + 0.1;
-    float on = step(0.55, h);
-    float w = 0.035 + 0.02 * frac(h * 7.3);
-    float stroke = smoothstep(w, 0, abs(f.x - x)) * smoothstep(0, 0.3, f.y) * smoothstep(1, 0.6, f.y);
-    return stroke * on;
+// Rain: k6 projected lateral velocity, forward velocity and aspect.
+// k8..13 are pairs of overlapping inverse flow maps at three depths.
+float streaks(float2 q, float2 flow, float scale, float4 field, float seed) {
+    float2 p = (q*field.z + field.xy)*scale;
+    float h = hash13(float3(floor(p),seed));
+    float2 center = 0.31 + 0.38*frac(h*float2(13.7,29.3));
+    float2 delta = frac(p)-center;
+    float speed = length(flow);
+    float2 axis = speed>1e-5 ? flow/speed : float2(0,1);
+    float along = dot(delta,axis);
+    float across = abs(dot(delta,float2(-axis.y,axis.x)));
+    float size = scale*field.z;
+    float width = max(k[5].y*0.8,0.00085)*size;
+    float halfLen = min(0.26, max(width*1.5, speed*size*0.014));
+    float alpha = (1-smoothstep(0,width,across))*(1-smoothstep(0.15*halfLen,halfLen,abs(along)));
+    return alpha * step(0.48,h) * field.w;
+}
+)" R"(
+// Lightning in a fixed vertical plane through the world strike. All strokes
+// share a seed so the channel stays put through the secondary pulse.
+float arcNoise(float h, float seed) {
+    float cell = floor(h);
+    return lerp(hash13(float3(cell,seed,1)), hash13(float3(cell+1,seed,1)), frac(h)) - 0.5;
+}
+float channelX(float h, float seed) {
+    return (arcNoise(h*6,seed)*0.15 + arcNoise(h*23,seed+1)*0.054 +
+            arcNoise(h*89,seed+2)*0.018 + arcNoise(h*201,seed+3)*0.006) * saturate(h*9);
+}
+float4 pslightning(float4 pos : SV_Position) : SV_Target {
+    float4 src = t0.Load(int3(pos.xy,0));
+    float2 ndc = pos.xy*k[5].xy*float2(2,-2)+float2(-1,1);
+    float depth = t1.Load(int3(int2(pos.xy*k[5].zw),0)).r;
+    float3 eye = k[4].xyz, top = k[6].xyz;
+    float3 p = world(0,ndc,depth);
+    float3 ray = normalize(world(0,ndc,0.5)-eye);
+    float3 c = lin(src.rgb);
+    float3 tint = float3(0.59,0.76,1);
+    float power = k[4].w, age = k[6].w, seed = k[7].z;
+    float3 normal = cross(ddx(p),ddy(p));
+    if (depth > 0) {
+        float3 n = normal * rsqrt(max(dot(normal,normal),1e-20));
+        if (dot(n,ray)>0) n = -n;
+        // A broad source in the clouds plus the closest portion of the channel.
+        float3 sky = top-p;
+        float3 bolt = sky;
+        bolt.y = clamp(p.y+65,0,top.y)-p.y;
+        float r2 = dot(bolt,bolt);
+        float3 l = bolt * rsqrt(max(1,r2));
+        float3 upLight = sky * rsqrt(max(1,dot(sky,sky)));
+        float diffuse = (0.12+0.88*saturate(dot(n,upLight)))/(1+dot(sky,sky)/1700000);
+        float direct = saturate(dot(n,l))/(1+r2/240000);
+        float spec = pow(saturate(dot(reflect(ray,n),l)),28)*direct;
+        float3 light = (0.035+sqrt(c))*(diffuse*0.78+direct*1.8)+spec*0.65;
+        c += (1-saturate(c))*(1-exp(-light*tint*power));
+    }
+    float2 facing = k[7].xy;
+    float denom = dot(ray.xz,facing);
+    float dist = dot(top.xz-eye.xz,facing)/max(denom,0.001);
+    float2 local = float2(dot(eye.xz+ray.xz*dist-top.xz,float2(facing.y,-facing.x)),eye.y+ray.y*dist)/top.y;
+    float aa = clamp(dist*k[5].y/top.y,0.0005,0.009);
+    [branch] if (denom > 0.01 && dist > 0 && (depth <= 0 || length(p-eye) > dist) &&
+                 abs(local.x)<0.45 && local.y>=0 && local.y<1.08) {
+        float h = local.y;
+        float dx = abs(local.x-channelX(h,seed));
+        float core = exp(-dx/(0.0012+aa)) * 4.5;
+        float halo = 0.64*exp(-dx*83)+0.08*exp(-dx*14);
+        float sparks = 0;
+        [loop] for (uint i=0; i<6; ++i) {
+            float s = seed+i*11;
+            float start = 0.23+i*0.135+0.08*hash13(float3(s,2,3));
+            float t = (start-h)/(0.10+0.22*hash13(float3(s,3,4)));
+            if (t>=0 && t<1) {
+                float f = channelX(start,seed)+((i&1u)==0 ? -1 : 1)*t*0.16;
+                f += (arcNoise(t*10,s)+0.27*arcNoise(t*34,s))*0.042*saturate(t*8);
+                float d = abs(local.x-f);
+                core += exp(-d/(0.00055+aa))*(1-t)*1.15;
+                halo += exp(-d*110)*(1-t)*0.10;
+            }
+            // Ionized flecks leave the channel, then fall and fade.
+            [unroll] for (int j=0; j<3; ++j) {
+                float y = start-0.09*j;
+                if (abs(h-y)>0.27*age+0.04) continue;
+                float2 v = float2(hash13(float3(s,j,5))-0.5,hash13(float3(s,j,6))-0.34)*0.45;
+                float2 delta = local-float2(channelX(y,seed),y)-v*age+float2(0,age*age*0.42);
+                delta -= v*clamp(dot(delta,v)/max(dot(v,v),0.0001),-0.012,0.0);
+                sparks += exp(-length(delta)/(aa+0.0009));
+            }
+        }
+        float veil = (1-smoothstep(0.88,1.08,h))*exp(-dist*0.00032);
+        c += veil*((power*(core+halo)+sparks*age*exp(-age*12)*22)*tint + 0.28*core*power);
+    }
+    return float4(srgb(c),src.a);
 }
 float4 psrain(float4 pos : SV_Position) : SV_Target {
     float2 uv = pos.xy * k[5].xy;
@@ -406,12 +485,16 @@ float4 psrain(float4 pos : SV_Position) : SV_Target {
     }
     // falling rain: three layers, each hidden behind what is nearer than it
     const float depthL[3] = {6, 18, 45};
-    const float scaleL[3] = {28, 55, 110};
-    const float speedL[3] = {2.4, 1.9, 1.5};
+    const float scaleL[3] = {15, 30, 56};
+    float2 q = (uv-0.5)*float2(k[6].w,1);
+    float2 projected = k[6].xy + q*k[6].z;
     float r = 0;
     [unroll] for (int i = 0; i < 3; i++) {
         if (dist < depthL[i]) continue;
-        r += streaks(uv * float2(k[6].w, 1), scaleL[i], speedL[i], k[6].yz, k[6].x, i * 17.0) * (0.55 - 0.13 * i);
+        float2 flow = projected/depthL[i];
+        float drops = streaks(q, flow, scaleL[i], k[8+2*i], i*17.0)
+                    + streaks(q, flow, scaleL[i], k[9+2*i], i*17.0+8.0);
+        r += drops*(0.55-0.13*i);
     }
     c = lerp(c, k[7].rgb * 1.2 + 0.15, saturate(r * amount * 0.35));
     return float4(srgb(c), c0.a);

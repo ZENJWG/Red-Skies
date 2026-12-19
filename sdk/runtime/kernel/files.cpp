@@ -334,6 +334,12 @@ void NoteOpenedFile(const std::string& name) {
     if (base.size() < 5 || base.compare(base.size() - 4, 4, ".bin") != 0) return;
     int region = base.rfind("sh_", 0) == 0 ? 1 : base.rfind("ax_", 0) == 0 ? 2 : base.rfind("ch_", 0) == 0 ? 3
                : base.rfind("lc_", 0) == 0 ? 4 : base.rfind("final_", 0) == 0 ? 5 : 0;
+    // The Sea Haven boss sky is a solid colour. Its texture carries no cloud information.
+    if (region) g_level_thunderstorm.store(base == "sh_boss.bin");
+    // Bundles containing LightningFlash.tga and the storm sound set.
+    if (region || base.rfind("mp_", 0) == 0)
+        g_level_lightning.store(base == "sh_boss.bin" || base == "sh_seacave.bin" ||
+                                base == "final_boss.bin" || base == "mp_ss1.bin");
     if (region && g_level_region.exchange(region) != region) LOGR("level: %s (region %d)", base.c_str(), region);
 }
 

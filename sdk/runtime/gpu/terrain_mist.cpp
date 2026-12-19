@@ -172,9 +172,9 @@ ShoreField BuildShoreField(const std::vector<float>& tris, float cx, float cz, f
     // the distance to that land, exact (Euclidean: Felzenszwalb and Huttenlocher's squared distance transform, rows
     // then columns), in cells squared: a chamfer distance drew octagons round every island
     constexpr double kFar = 1e12, kInf = 1e20;
-    auto distanceField = [&](bool includeSmall) {
+    auto distanceField = [&](bool includeSmall, bool toWater = false) {
         std::vector<double> d(size_t(N) * N);
-        for (size_t i = 0; i < d.size(); i++) d[i] = (land[i] == 3 || (includeSmall && land[i] == 4)) ? 0.0 : kFar;
+        for (size_t i = 0; i < d.size(); i++) d[i] = (toWater ? land[i] == 0 : (land[i] == 3 || (includeSmall && land[i] == 4))) ? 0.0 : kFar;
         std::vector<double> fv(N), out(N), zv(size_t(N) + 1);
         std::vector<int> v(N);
         auto pass = [&]() {  // the lower envelope of the parabolas (q - p)^2 + fv[p], read back at each q
@@ -215,6 +215,8 @@ ShoreField BuildShoreField(const std::vector<float>& tris, float cx, float cz, f
     const bool haveLand = std::find(land.begin(),land.end(),uint8_t(3)) != land.end();
     const auto coastDistance = haveLand ? distanceField(false) : std::vector<double>(size_t(N)*N,kFar);
     const bool haveSmall = std::find(land.begin(),land.end(),uint8_t(4)) != land.end();
+    // Continue wave phase inland. Keep the obstacle distance unsigned for the flow solver.
+    const auto inland = haveLand ? distanceField(false, true) : std::vector<double>{};
     const auto d = haveSmall ? distanceField(true) : coastDistance;
     f.rg.resize(size_t(N) * N * 4);
     for (size_t i = 0; i < d.size(); i++) {
@@ -227,7 +229,8 @@ ShoreField BuildShoreField(const std::vector<float>& tris, float cx, float cz, f
         float coastDist = std::min(float(std::sqrt(coastDistance[i])) * cell, 1e5f);
         f.rg[i * 4] = raw[i] < -1e8f ? sea_level - std::min(60.0f, 0.25f + coastDist * 0.065f) : raw[i];
         f.rg[i * 4 + 1] = dist;
-        f.rg[i * 4 + 2] = coastDist;
+        f.rg[i * 4 + 2] = land[i] == 3 ? -std::min(24.0f, (float(std::sqrt(inland[i]))-0.5f)*cell)
+                                         : std::max(0.0f, coastDist-0.5f*cell);
         f.rg[i * 4 + 3] = raw[i] < -1e8f ? 0.0f : 1.0f;
     }
     return f;

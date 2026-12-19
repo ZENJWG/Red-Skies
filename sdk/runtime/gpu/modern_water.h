@@ -25,11 +25,16 @@ struct DeviceCaps;
 class ModernWater {
 public:
     using ReleaseFn = std::function<void(Microsoft::WRL::ComPtr<ID3D12Resource>)>;
-    void WarmPipelines(DXGI_FORMAT fmt, bool reflect) {
+    void WarmTargets(uint32_t w, uint32_t h) { EnsureInfo(w, h); }
+    void WarmPipelines(DXGI_FORMAT fmt, bool reflect, bool planar = false) {
         Pipeline(fmt);
         Pipeline(fmt, true);
         Pipeline(fmt, false, true);
-        if (reflect && Reflects()) ReflectPipeline(fmt);
+        if (reflect && Reflects()) {
+            if (resolve_water_) { ReflectPipeline(DXGI_FORMAT_R16G16B16A16_FLOAT); ReflectPipeline(fmt,true); }
+            else ReflectPipeline(fmt);
+            if (resolve_water_ && planar) InitMirror();
+        }
     }
     bool Init(ID3D12Device* dev, ID3D12CommandQueue* queue, const DeviceCaps& caps, ReleaseFn release);
     // the sea's wind in m/s (gpu/weather.h), 0: the water_wind setting; in steps of half a metre a second, as each
@@ -75,12 +80,12 @@ public:
     // ray traced reflections (DXR 1.1), after the world: Reflects() whether the GPU can. CopyColor first, with the
     // colour target in COPY_SOURCE; then Reflect over rtv (that target, back in RENDER_TARGET), with depth in
     // PIXEL_SHADER_RESOURCE. views: kReflectViews descriptors. The scene from RtShadows::Built
-    static constexpr uint32_t kReflectViews = 3;
+    static constexpr uint32_t kReflectViews = 15;
     bool Reflects() const { return refl_root_ != nullptr; }
     void CopyColor(ID3D12GraphicsCommandList* cl, ID3D12Resource* colour);
     void Reflect(ID3D12GraphicsCommandList* cl, uint32_t frame, const Views& views, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
                  DXGI_FORMAT fmt, ID3D12Resource* depth, uint32_t w, uint32_t h, D3D12_GPU_VIRTUAL_ADDRESS tlas,
-                 D3D12_GPU_VIRTUAL_ADDRESS positions, D3D12_GPU_VIRTUAL_ADDRESS indices);
+                 D3D12_GPU_VIRTUAL_ADDRESS positions, D3D12_GPU_VIRTUAL_ADDRESS indices, UINT mirrorCount, ID3D12Resource* probes);
     const GpuTimer& ReflectTimer() const { return refl_timer_; }
 
     static constexpr uint32_t kN = 256;        // FFT size
@@ -100,7 +105,7 @@ private:
     bool EnsureDepthCopy(ID3D12Resource* depth);
     bool EnsureCopy(Tex& t, ID3D12Resource* of);
     bool EnsureInfo(uint32_t w, uint32_t h);
-    ID3D12PipelineState* ReflectPipeline(DXGI_FORMAT fmt);
+    ID3D12PipelineState* ReflectPipeline(DXGI_FORMAT fmt, bool resolve=false);
 
     Microsoft::WRL::ComPtr<ID3D12Device> dev_;
     ReleaseFn release_;
@@ -137,6 +142,17 @@ private:
     Microsoft::WRL::ComPtr<ID3D12RootSignature> refl_root_;
     Microsoft::WRL::ComPtr<ID3DBlob> refl_vs_, refl_ps_;
     std::unordered_map<uint32_t, Microsoft::WRL::ComPtr<ID3D12PipelineState>> refl_psos_;
+    Microsoft::WRL::ComPtr<ID3DBlob> resolve_water_;
+    Tex mirror_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> mirror_depth_;
+    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> mirror_heap_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> mirror_pipeline_;
+    bool InitMirror();
+    Tex reflection_history_[2];
+    uint32_t reflection_options_=0;
+    uint32_t reflection_frame_=~0u, reflection_index_=0;
+    float water_vp_[16]{}, water_eye_[3]{};
+    struct ReflectionCamera { float vp[16], eye[4]; } previous_water_{};
     D3D12_GPU_VIRTUAL_ADDRESS cb_drawn_ = 0;  // this frame's draw constants
     uint32_t drawn_frame_ = ~0u;
     GpuTimer refl_timer_;

@@ -418,7 +418,7 @@
         }
       ],
       "defaults": {
-        "show_fps": "true"
+        "show_fps": "false"
       }
     },
     {

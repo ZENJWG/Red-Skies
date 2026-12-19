@@ -559,7 +559,7 @@ const char* Note(int row) {
             return note.c_str();
         }
         case kDrawDistance: return "How far the world is drawn, and its fog pushed back with it. 100% is the original; far settings cost frame rate.";
-        case kModernPage: return "Upscaling, frame generation, ray tracing, the modern sky and water, effects and HDR.";
+        case kModernPage: return "Lighting, XeGTAO, reflections, shadows, upscaling, sky, water and HDR.";
         case kSubsPage: return "Subtitles under the speaker's plane or on the screen's edge toward them, captions for sounds and music.";
         case kVsync: return "Wait for the monitor's refresh. Off can tear.";
         case kFrameRate: return "The game was made for 30. Higher is smoother; set it to your monitor's refresh.";
@@ -996,6 +996,10 @@ std::vector<PageOpt> Sorted(std::vector<PageOpt> o) {
         return r;
     };
     std::stable_sort(keys.begin(), keys.end(), [&](const auto& x, const auto& y) {
+        // Keep the lighting controls together in dependency order, first in Advanced graphics.
+        const bool a = std::strcmp(x.first, "LIGHTING") == 0;
+        const bool b = std::strcmp(y.first, "LIGHTING") == 0;
+        if (a || b) return a && !b;
         int c = std::strcmp(x.first, y.first);
         if (c != 0) return c < 0;
         return lower(o[x.second].label) < lower(o[y.second].label);
@@ -1010,6 +1014,7 @@ std::vector<PageOpt> Sorted(std::vector<PageOpt> o) {
     return out;
 }
 
+bool g_page_dirty = true;
 bool g_in_game = false;                                 // drawn over the game (Insert), not in the launcher's window
 
 std::vector<PageOpt> ModernOptions() {
@@ -1039,25 +1044,48 @@ std::vector<PageOpt> ModernOptions() {
     o.push_back(Pick(nullptr, "Frame generator", "Auto uses DLSS-G where supported (including the optional SM86 package), XeSS-FG on Intel or FSR. Read at start.", s.frame_generator,
                      {{"auto", "Auto"}, {"dlss", "NVIDIA DLSS-G"}, {"fsr", "AMD FSR"}, {"xess", "Intel XeSS-FG"}}));
     o.back().restart = true;
-    o.push_back({"RAY TRACING", "Status",
-                 "Hardware ray tracing on this GPU (RTX and other DXR cards): its DXR level, the effects running and "
-                 "their GPU time a frame, measured in game.",
-                 [] {
-                     std::string r = app::RtStatus();
-                     return r.empty() ? std::string("Shown in game") : r;
-                 },
-                 [](int) {}, false, true});  // drawn as plain text, no arrows; acting does nothing
-    o.push_back(Toggle(nullptr, "Sun shadows", "Ray traced sun shadows from the world, trees included, and from the clouds. F4 in game.", s.rt_shadows));
-    o.push_back(Steps(nullptr, "Sun shadow strength", "How dark a ray traced shadow is.", s.rt_shadow_strength, Range(0, 100, 5), "%u%%"));
-    o.push_back(Toggle(nullptr, "Soft sun shadows", "Shadows soften with distance as the sun's disc makes them in real life: sharp where an object touches the ground, blurrier the higher it is. Off: one sharp edge everywhere.", s.rt_soft_shadows));
-    o.push_back(Steps(nullptr, "Sun size for shadows", "100% is the real sun (0.53 degrees across). Larger gives softer shadows, like hazy light.", s.rt_shadow_sun_size, Range(25, 400, 25), "%u%%"));
-    o.push_back(Toggle(nullptr, "Ambient occlusion", "Ray traced contact shadows in creases and under objects.", s.rt_ao));
-    o.push_back(Steps(nullptr, "Ambient occlusion strength", "", s.rt_ao_strength, Range(0, 300, 25), "%u%%"));
-    o.push_back(Toggle(nullptr, "Global illumination", "Ray traced bounce light: sunlit ground and walls light what is around them.", s.rt_gi));
-    o.push_back(Steps(nullptr, "Global illumination strength", "", s.rt_gi_strength, Range(0, 300, 25), "%u%%"));
-    o.push_back(Toggle(nullptr, "Reflections", "Ray traced: the world reflected in the modern water and in shiny planes and metal, in place of the game's fake environment-map shine.", s.rt_reflections));
-    o.push_back(Toggle(nullptr, "Cloud shadows", "The modern sky's clouds shadow the world.", s.cloud_shadows));
-    o.push_back(Toggle(nullptr, "Glossy planes", "With reflections: planes, metal and paint reflect more at grazing angles and less face on, as real gloss does.", s.glossy_planes));
+    // Before device creation Auto exposes both sets of controls. In game
+    // the active device determines which controls apply until restart.
+    const bool automatic = !g_in_game && s.lighting_mode == "auto";
+    const bool raster = g_in_game ? s.raster_lighting : s.lighting_mode == "raster";
+    o.push_back(Pick("LIGHTING", "Lighting mode",
+        "Auto selects DXR with DXR 1.1 and Shader Model 6.5 support, otherwise Raster. Changes apply on restart.",
+        s.lighting_mode, {{"auto", "Auto"}, {"dxr", "DXR"}, {"raster", "Raster"}}));
+    o.back().restart = true;
+    o.back().change = [change = o.back().change](int d) { change(d); g_page_dirty = true; };
+    o.push_back({nullptr, "Active effects", "The current renderer, active effects and measured GPU time during play.",
+        [] { auto status = app::RtStatus(); return status.empty() ? std::string("Shown in game") : status; },
+        [](int) {}, false, true});
+    o.push_back(Toggle(nullptr, automatic ? "Ambient occlusion" : raster ? "XeGTAO ambient occlusion" : "DXR ambient occlusion",
+        "Darken creases and contacts between nearby surfaces.", s.rt_ao));
+    o.push_back(Steps(nullptr, "AO strength", "Controls contact shading.", s.rt_ao_strength, Range(0,300,25), "%u%%"));
+    o.push_back(Toggle(nullptr, automatic ? "Indirect lighting" : raster ? "Indirect lighting" : "DXR global illumination",
+        automatic ? "Enables bounced light. Probe and sky options apply in Raster mode." : raster ? "Master switch for SSILVB, world probes and sky lighting." : "Trace diffuse light bounced from nearby surfaces.", s.rt_gi));
+    o.push_back(Steps(nullptr, "Indirect light strength", "Controls the combined bounce light.", s.rt_gi_strength, Range(0,300,25), "%u%%"));
+    if (automatic || raster) {
+        o.push_back(Toggle(automatic ? "RASTER LIGHTING" : nullptr, "SSILVB color bounce", "Use visible surfaces to add colored bounce light. Requires Indirect lighting.", s.raster_ssilvb));
+        o.push_back(Toggle(nullptr, "World irradiance probes", "Remember sampled lighting in a moving 3D grid. Requires Indirect lighting.", s.raster_probes));
+        o.push_back(Toggle(nullptr, "Dynamic sky IBL", "Light surfaces from the current sky. Requires Indirect lighting and Modern sky.", s.raster_sky_ibl));
+        o.push_back(Toggle(nullptr, "XeGTAO bent normals", "Steer sky and probe samples toward open space. Requires Indirect lighting.", s.raster_bent_normals));
+    }
+    o.push_back(Steps(automatic ? "LIGHTING" : nullptr, "AO / GI resolution", "Smaller fractions reduce GPU work.", s.rt_light_divisor, {2,3,4}, "1/%u"));
+    o.push_back(Toggle(nullptr, automatic ? "Sun shadows" : raster ? "Cascaded sun shadows" : "DXR sun shadows",
+        automatic ? "F4 toggles sun shadows." : raster ? "Three stabilized shadow maps for opaque geometry. F4 toggles sun shadows." : "Ray traced sun shadows. F4 toggles sun shadows.", s.rt_shadows));
+    o.push_back(Steps(nullptr, "Sun shadow strength", "Controls shadow darkness.", s.rt_shadow_strength, Range(0,100,5), "%u%%"));
+    o.push_back(Toggle(nullptr, automatic ? "Soft sun shadows" : raster ? "PCSS soft shadows" : "Soft sun shadows", "Widen the penumbra as the blocker moves away from the receiving surface.", s.rt_soft_shadows));
+    o.push_back(Steps(nullptr, "Sun size for shadows", "A larger sun creates softer shadow edges.", s.rt_shadow_sun_size, Range(25,400,25), "%u%%"));
+    o.push_back(Toggle(nullptr, "Cloud shadows", "Requires Modern sky and sun shadows.", s.cloud_shadows));
+    o.push_back(Toggle(nullptr, automatic ? "Reflections" : raster ? "Water reflections" : "DXR reflections",
+        automatic ? "Enables water reflections. SSSR and planar options apply in Raster mode." : raster ? "Master switch for FidelityFX SSSR and planar reflections. Requires Modern water." : "Trace reflections on water and reflective materials.", s.rt_reflections));
+    if (automatic || raster) {
+        o.push_back(Toggle(automatic ? "RASTER LIGHTING" : nullptr, "FidelityFX SSSR", "Trace reflections in the screen depth buffer. Requires Water reflections.", s.raster_sssr));
+        o.push_back(Toggle(nullptr, "Planar reflections", "Mirror opaque geometry across the sea, including when SSSR is off. Requires Water reflections.", s.raster_planar));
+        o.push_back(Toggle(nullptr, "Shared Hi-Z pyramid", "Build five depth levels for XeGTAO and SSSR. Off uses the original depth buffer only.", s.raster_hiz));
+        o.push_back(Toggle(nullptr, "Temporal filtering", "Accumulate AO, indirect lighting and water reflections across frames to reduce shimmer.", s.raster_temporal));
+    }
+    o.push_back(Steps(automatic ? "LIGHTING" : nullptr, "Reflection quality", automatic ? "Adjusts reflection range or screen-space tracing quality." : raster ? "Higher quality gives FidelityFX SSSR more steps to find a hit." : "Higher quality increases ray range and filtering.", s.reflection_quality, {0,1,2}, "%u", {{0,"Low"},{1,"Balanced"},{2,"High"}}));
+    o.push_back(Toggle(nullptr, "Anisotropic GGX metals", "Stretch highlights along the grain on mapped metallic surfaces. Requires material maps.", s.anisotropic_ggx));
+    if (automatic || !raster) o.push_back(Toggle(nullptr, "Glossy planes", "Increase reflections at grazing angles.", s.glossy_planes));
     o.push_back(Toggle("SKY AND FOG", "Modern sky", "A physically based sky with volumetric clouds over the game's sky. F6 in game.", s.modern_sky));
     o.push_back(Pick(nullptr, "Weather", "Auto: each level's own sky sets the clouds, colours and wind. Fixed: the settings below.", s.weather,
                      {{"auto", "Each level's own"}, {"fixed", "Fixed"}}));
@@ -1170,15 +1198,13 @@ std::vector<PageOpt> ModernOptions() {
     o.push_back(Steps(nullptr, "Highlights", "0%: no highlight expansion; 100%: brightest game pixels reach the selected peak. Does not boost the settings overlay. Only affects active HDR.", s.hdr_highlights, Range(0, 100, 5), "%u%%"));
     o.push_back(Steps("EFFECTS QUALITY", "Effects preset", "Manual uses the selected values. Balanced and Performance cap expensive effects without changing meshes, textures or DLSS.", s.effects_profile, {0,1,2}, "%u", {{0,"Manual"},{1,"Balanced"},{2,"Performance"}}));
     o.push_back(Toggle(nullptr, "GPU geometry cache", "Keep immutable generated mesh buffers in GPU-local memory across frames, with a bounded cache. Does not change mesh detail.", s.mesh_gpu_cache));
-    o.push_back(Toggle(nullptr, "Reuse unchanged RT scene", "Reuse unchanged opaque and cutout acceleration structures independently in the same frame slot; skip the full build when both are unchanged.", s.rt_reuse_scene));
-    o.push_back(Steps(nullptr, "AO / GI resolution", "Trace and temporally filter at 1/N of each world dimension. 2 is the original half-resolution; 4 is quarter-resolution.", s.rt_light_divisor, {2, 3, 4}, "1/%u"));
+    o.push_back(Toggle(nullptr, "Reuse unchanged geometry", "Reuse geometry buffers while the scene stays unchanged.", s.rt_reuse_scene));
     o.push_back(Steps(nullptr, "Cloud resolution", "Render the sky march at 1/N of each world dimension, with temporal history. 4 saves GPU work.", s.cloud_divisor, {2, 3, 4}, "1/%u"));
     o.push_back(Steps(nullptr, "Terrain mist samples", "Maximum samples along the terrain mist ray. Does not change horizon fog.", s.mist_samples, {8, 12, 16, 24, 32}, "%u"));
     o.push_back(Steps(nullptr, "Ocean simulation rate", "Update FFT waves at this maximum rate; 0 updates each rendered frame. Low rates may show stepped animation.", s.ocean_hz, {0, 30, 45, 60, 90, 120}, "%u Hz", {{0, "Every frame"}}));
     o.push_back(Steps(nullptr, "Coastal simulation rate", "Limit shallow-water solver updates independently. Coast changes force a refresh.", s.coast_hz, {0, 20, 30, 45, 60}, "%u Hz", {{0, "Every frame"}}));
     o.push_back(Steps(nullptr, "Bloom / light rays resolution", "Scale the bloom, exposure and god-ray pyramid. 4 starts at quarter resolution.", s.post_divisor, {2, 3, 4}, "1/%u"));
     o.push_back(Steps(nullptr, "Dynamic light budget", "Maximum selected explosion and glow lights in the full-screen light pass.", s.effect_light_budget, {8, 16, 24, 32, 48}, "%u"));
-    o.push_back(Steps(nullptr, "Reflection quality", "High: original rays and secondary shadow rays. Balanced/Low shorten ray reach, reduce reflection filtering and skip secondary shadow rays on low.", s.reflection_quality, {0, 1, 2}, "%u", {{0,"Low"},{1,"Balanced"},{2,"High"}}));
     o.push_back(Toggle(nullptr, "Adaptive effects budget", "Optional: adjust selected effect workload after sustained measured GPU effect cost. Does not change meshes or DLSS. No guaranteed frame-rate target.", s.adaptive_effects));
     o.push_back(Steps(nullptr, "GPU effects budget", "Target combined measured RT, sky, water and dynamic-light GPU cost, not total frame time.", s.effects_gpu_budget, {4, 6, 8, 10, 12, 16, 20, 24}, "%u ms"));
     o.push_back(Steps("PERFORMANCE", "Aircraft effects distance", "Track nearby craft for modern contrails and air wakes. Lower reduces CPU work; distant trails may disappear.", s.effects_distance, {500, 1000, 1500, 2000, 3000}, "%u"));
@@ -1189,8 +1215,8 @@ std::vector<PageOpt> ModernOptions() {
     o.push_back(Toggle(nullptr, "Coastal simulation", "GPU shallow-water currents and persistent foam. Off retains FFT ocean and analytical shoreline breakers.", s.coastal_simulation));
     o.push_back(Steps(nullptr, "Aircraft wake budget", "Maximum flyby surface segments. Uses the existing water wake budget; lower reduces shader work.", s.aircraft_wake_budget, {4, 8, 12, 16}, "%u"));
     o.push_back(Toggle(nullptr, "Coastal spray", "Draw simulated coastal spray particles. Independent of aircraft spray and boat wakes.", s.coastal_spray));
-    o.push_back(Steps(nullptr, "Soft shadow rays", "Rays per pixel for soft sun shadows. Fewer rays reduce GPU cost but may increase noise.", s.rt_shadow_samples, {1, 2, 4}, "%u"));
-    o.push_back(Toggle(nullptr, "Ray traced cutout geometry", "Include alpha-tested foliage and fences in the shared ray-tracing scene. Off reduces scene cost, but these objects lose ray-traced shadows/reflections/GI.", s.rt_cutout_geometry));
+    if (!raster) o.push_back(Steps(nullptr, "Soft shadow rays", "Rays per pixel for soft sun shadows. Fewer rays reduce GPU cost but may increase noise.", s.rt_shadow_samples, {1, 2, 4}, "%u"));
+    if (!raster) o.push_back(Toggle(nullptr, "Ray traced cutout geometry", "Include alpha-tested foliage and fences in the shared ray-tracing scene. Off reduces scene cost, but these objects lose ray-traced shadows/reflections/GI.", s.rt_cutout_geometry));
     return Sorted(std::move(o));
 }
 
@@ -1215,7 +1241,6 @@ Page g_parent = Page::None;  // where Esc / Back goes: the launcher's panel, or 
 // the page's place: its tab, the row in the tab (-1: the button at the bottom right), the first row shown
 int g_ptab = 0, g_psel = 0, g_pscroll = 0;
 int g_game_tab = 0, g_game_sel = 0, g_game_scroll = 0;  // the in-game Settings page's, kept while a page from it is up
-bool g_page_dirty = true;                               // the page's options to be built again
 
 void OpenPage(Page p) {
     if (g_page == Page::Game) g_game_tab = g_ptab, g_game_sel = g_psel, g_game_scroll = g_pscroll;

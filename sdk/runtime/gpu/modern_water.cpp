@@ -1,5 +1,9 @@
 #include "gpu/effects_budget.h"
 #include "gpu/modern_water.h"
+#include "gpu/raster/embedded.h"
+#include "gpu/raster/ocean_sim.inc"
+#include "gpu/raster/ocean_draw.inc"
+#include "gpu/raster/water.inc"
 #include "gpu/pso_cache.h"
 
 #include <algorithm>
@@ -487,16 +491,21 @@ float2 SurfBands(float phase) {
 // x = height, y = slope along the shore normal, z = active whitewater coverage.
 float3 SurfProfile(float2 xz, float4 terrain, float t, float footprint) {
     float d = terrain.z;
-    float zone = SurfZone(terrain,eye.w);
+    // Incoming crests continue onto the wet beach, then lose energy inland.
+    float run = smoothstep(-12.0,-1.5,d)*(1-smoothstep(6.0,32.0,d))
+              * (1-smoothstep(0.85,1.45,terrain.x-eye.w))
+              * (1-smoothstep(6.0,18.0,eye.w-terrain.x));
+    float zone = max(run,SurfZone(terrain,eye.w));
     if (zone <= 0.001) return 0;
     float phase = SurfPhase(xz,d,t);
     float group = SurfGroup(xz,t);
-    float a = min(1.1,0.23*(0.25+0.065*d))*zone*group;
+    float offshore = clamp(0.23*(0.25+0.065*d),0.0,1.1);
+    float a = lerp(offshore,0.66+0.20*smoothstep(0.0,10.0,d),run)*zone*group;
     float height = a*(cos(phase)+0.30*cos(2.0*phase));
     float slope = -a*0.205*(sin(phase)+0.60*sin(2.0*phase));
     float2 bands = SurfBands(phase);
     float broken = 0.32+0.68*smoothstep(0.22,0.76,ShoreNoise(xz*0.12+float2(t*0.025,-t*0.016)));
-    float white = zone*broken*group*saturate(bands.x*1.1+bands.y*0.38);
+    float white = zone*broken*group*saturate(bands.x*1.1+bands.y*0.38)*(0.35+0.65*smoothstep(-5.0,6.0,d));
     white = lerp(white,zone*group*0.24,smoothstep(3.0,13.0,footprint));
     return float3(height,slope,white);
 }
@@ -559,7 +568,7 @@ VO vs(uint id : SV_VertexID) {
     float atlasValid;
     float4 terrain = ShoreData(xz,atlasValid);
     float3 surfWave = SurfProfile(xz,terrain,fogp.z,0);
-    o.y += atlasValid*surfWave.x*(0.82-0.30*weight);
+    o.y += atlasValid*surfWave.x*(0.88-0.13*weight);
     // The radial grid becomes coarse far from the camera; fade displacement there.
     if (lighting.y > 0 && d < 600.0) {
         float meshFade=1-smoothstep(180.0,600.0,d);
@@ -603,8 +612,9 @@ float3 Swash(float2 xz, float t) {
                + disp.SampleLevel(wrap, float3(xz * patch.y, 1), 0).y;
     float valid;
     float4 terrain = ShoreData(xz,valid);
-    float waterline = lerp(tide, local.x, weight) + valid*SurfProfile(xz,terrain,t,0).x*(0.82-0.30*weight);
-    return float3(waterline, max(0.12, abs(waterline) + 0.28 * local.w), saturate(local.w));
+    float3 wave = valid*SurfProfile(xz,terrain,t,0);
+    float waterline = lerp(tide, local.x, weight) + wave.x*(0.88-0.13*weight);
+    return float3(waterline, max(0.12, abs(waterline) + 0.28 * local.w), saturate(local.w*weight + wave.z));
 }
 struct PO {
     float4 c : SV_Target0;
@@ -664,7 +674,7 @@ PO ps(VO i) {
         float2 stepUV = float2(shore.z*max(wakec.z,3.0),0);
         float2 grad = float2(shore_map.SampleLevel(clamp_linear,uv+stepUV.xy,0).z-shore_map.SampleLevel(clamp_linear,uv-stepUV.xy,0).z,
                              shore_map.SampleLevel(clamp_linear,uv+stepUV.yx,0).z-shore_map.SampleLevel(clamp_linear,uv-stepUV.yx,0).z);
-        slope += clamp(grad/max(2.0*max(wakec.z,3.0),0.01),-1.5,1.5)*surfWave.y*(0.82-0.30*coastWeight);
+        slope += clamp(grad/max(2.0*max(wakec.z,3.0),0.01),-1.5,1.5)*surfWave.y*(0.88-0.13*coastWeight);
     }
     float3 N = normalize(float3(-slope.x, 1.0, -slope.y));
     float lip_glow = coastWeight * flow.w * saturate(flow.x);
@@ -765,7 +775,7 @@ PO ps(VO i) {
         float noise = ShoreNoise(p.xz*0.32 + float2(t*0.09,-t*0.05));
         float contact = (1-smoothstep(0.06,0.42,max(de,0.0))) * (1-smoothstep(0.05,1.15,shore_t));
         float active = smoothstep(0.38,0.75,noise + 0.16*sw3.z);
-        density = max(density, contact * active * shallow * (0.035+0.15*sw3.z));
+        density = max(density, contact * active * shallow * (0.08+0.52*sw3.z));
     }
     foam *= (1 - 0.82 * coastWeight) * lerp(0.18,1.0,smoothstep(2.0,18.0,terrain.y));
     float amount = max(0.0,deep.w);
@@ -813,10 +823,10 @@ PO ps(VO i) {
     // the caustics on the sand under the see-through shallows: light added to the water's colour so that, blended at
     // its alpha, it shows on the seabed behind it; strongest a little under the surface, none where foam covers it
     if (wakec.y > 0 && depth < 1e8) {
-        float cw = shallow * smoothstep(0.05, 0.5, depth) * (1.0 - fm) * saturate(sun.y * 4.0);
+        float cw = shallow * smoothstep(0.25, 1.4, depth) * (1.0 - fm) * saturate(sun.y * 4.0);
         if (cw > 0.001) {
             float c = CausticNet(ground_xz, t) * cw;
-            col += sunI * c * 0.05 * min((1.0 - alpha) / max(alpha, 0.1), 4.0);
+            col += sunI * c * 0.018 * min((1.0 - alpha) / max(alpha, 0.1), 4.0);
         }
     }
     col = 1.0 - exp(-col * amb.w);
@@ -859,21 +869,22 @@ SO psswash(float4 sp : SV_Position) {
     float3 light = sunI*(0.3+0.7*saturate(sun.y))+amb.rgb*0.5;
     float reach = sw3.x;
     float under = reach-h;
-    float wet = (1-smoothstep(0.03,0.48,h-reach))*smoothstep(-0.8,-0.05,h)*0.18;
+    float beach = smoothstep(-12.0,-2.0,terrain.z);
+    float wet = beach*(1-smoothstep(0.03,0.58,h-reach))*smoothstep(-0.8,-0.05,h)*0.26;
     wet = max(wet, local.w*weight*0.20*(1-smoothstep(0.0,0.6,h-reach)));
     float4 o = 0;
     o = Over(o,0,saturate(wet));
     // The beach film is limited to genuinely inundated cells, not all low land.
-    if (under > 0.015 && h < 0.75) {
+    if (under > 0.015 && h < 1.2) {
         float thick = smoothstep(0.015,0.40,under);
         o = Over(o,sss.rgb*light*0.65,0.06+0.19*thick);
         float front = (1-smoothstep(0.035,0.20,under))*smoothstep(0.015,0.05,under);
-        float density = saturate((local.w*weight*0.24 + front*sw3.z*0.15)*deep.w);
+        float density = saturate((local.w*weight*0.24 + front*(0.24+0.64*sw3.z))*deep.w);
         float fm = FoamLace(g.xz,local.yz,t,footprint,density)*0.65;
         float3 foam_col = float3(0.82,0.88,0.87)*(sunI*0.04+amb.rgb*0.07);
         o = Over(o,foam_col,fm);
     }
-    float keep = valid*(1-smoothstep(2000.0,4500.0,dist));
+    float keep = valid*beach*(1-smoothstep(2000.0,4500.0,dist));
     if (fogp.x > fogc.w) keep *= saturate((fogp.x-dist)/(fogp.x-fogc.w));
     // Keep premultiplied RGB and alpha consistent while fading the overlay.
     o *= keep;
@@ -907,7 +918,8 @@ SprayVO vsspray(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     float4 flow = Coastal(source,weight);
     float depth = max(eye.w+flow.x-ground.x,0.0);
     if (depth < 0.04 || depth > 15.0) return o;
-    float strength = saturate((flow.w*weight + SurfProfile(source,ground,fogp.z,0).z*0.55)*deep.w);
+    float3 breaker = SurfProfile(source,ground,fogp.z,0)*valid;
+    float strength = saturate((flow.w*weight + breaker.z*0.55)*deep.w);
     if (strength < 0.20 || seed > strength*0.85) return o;
     float age = frac(fogp.z*(0.8+0.4*seed)+ShoreHash(tile+77.0));
     float upspeed = 2.0+2.4*strength;
@@ -915,7 +927,7 @@ SprayVO vsspray(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     if (height <= 0.025) return o;
     float2 wind = float2(0.8,0.6);
     float2 drift = (flow.yz*0.45 + wind*(0.4+seed))*age;
-    float3 center = float3(source.x+drift.x, eye.w+flow.x+height, source.y+drift.y);
+    float3 center = float3(source.x+drift.x, eye.w+flow.x+breaker.x*(0.88-0.13*weight)+height, source.y+drift.y);
     float3 view = eye.xyz-center;
     float dist = length(view);
     view /= max(dist,0.01);
@@ -965,7 +977,9 @@ constexpr DXGI_FORMAT kInfoFormat = DXGI_FORMAT_R32G32B32A32_FLOAT;      // the 
 // one that is not is shaded plainly (a grey albedo, the sun with a shadow ray, the ambient). A miss keeps the sky
 // the water already reflects
 const char* kReflectHlsl = R"(
+#ifndef RASTER
 RaytracingAccelerationStructure scene : register(t0);
+#endif
 Texture2D<float4> colour : register(t1);
 Texture2D<float> depth : register(t2);
 Texture2D<float4> info : register(t3);
@@ -990,6 +1004,144 @@ float3 WorldAt(float2 px, float d) {
     return h.xyz / h.w;
 }
 float3 Vertex(uint i) { return asfloat(positions.Load3(i * 12)); }
+#ifdef RASTER
+Texture2D<float4> history : register(t6);
+Texture2D<float4> mirror : register(t7);
+struct MirrorVertex {
+    float4 pos : SV_Position;
+    float3 world : TEXCOORD0;
+    float clipHeight : SV_ClipDistance0;
+};
+MirrorVertex mirrorVS(uint id:SV_VertexID) {
+    MirrorVertex o;
+    o.world=Vertex(indices.Load(id*4));
+    o.clipHeight=o.world.y-eye.w-0.03;
+    float3 image=o.world;
+    image.y=2*eye.w-image.y;
+    o.pos=mul(vp,float4(image,1));
+    return o;
+}
+float4 mirrorPS(MirrorVertex i) : SV_Target {
+    float4 c=mul(vp,float4(i.world,1));
+    float2 st=c.xy/c.w*float2(0.5,-0.5)+0.5;
+    float dist=length(i.world-eye.xyz);
+    float fade=1-smoothstep(1200,5000,dist);
+    if(c.w>0 && all(st>0) && all(st<1)) {
+        int2 q=int2(st*size.xy);
+        float z=depth.Load(int3(q,0));
+        if(z>0 && length(WorldAt(q+0.5,z)-i.world)<0.8+0.008*dist)
+            return float4(colour.Load(int3(q,0)).rgb,fade);
+    }
+    // For occluded geometry use the cached radiance at the actual
+    // world-space hit. No valid sample leaves the sky visible.
+    int3 cell=int3(round(i.world/24))-int3(floor(eye.xyz/24))+int3(16,8,16);
+    if(all(cell>=0) && all(cell<int3(32,16,32))) {
+        float4 cached=history.Load(int3(cell.x+cell.y*32,cell.z,0));
+        return float4(pow(max(cached.rgb,0),1/2.2),0.55*cached.a*fade);
+    }
+    return 0;
+}
+cbuffer H : register(b1) {
+    row_major float4x4 lastVP;
+    float4 lastEye; // w is negative after a cut or a resize
+};
+#define FFX_SSSR_INVERTED_DEPTH_RANGE 1
+float FFX_SSSR_LoadDepth(int2 q,int mip) {
+    uint w,h,levels;
+    depth.GetDimensions(0,w,h,levels);
+    if(mip>=levels) { q<<=(mip-int(levels)+1); mip=int(levels)-1; }
+    return depth.Load(int3(clamp(q,0,max(int2(1,1),int2(w,h)>>mip)-1),mip));
+}
+float3 FFX_SSSR_ScreenSpaceToViewSpace(float3 p) {
+    return WorldAt(p.xy*size.xy,p.z)-eye.xyz;
+}
+float3 WorldSample(int2 q) {
+    return WorldAt(q+0.5,FFX_SSSR_LoadDepth(q,0));
+}
+float3 FFX_SSSR_LoadWorldSpaceNormal(int2 q) {
+    float3 p=WorldSample(q);
+    float3 l=p-WorldSample(q-int2(1,0)),r=WorldSample(q+int2(1,0))-p;
+    float3 u=p-WorldSample(q-int2(0,1)),d=WorldSample(q+int2(0,1))-p;
+    float3 n=cross(dot(l,l)<dot(r,r)?l:r,dot(u,u)<dot(d,d)?u:d);
+    return dot(n,eye.xyz-p)<0 ? -n : n;
+}
+#include "ffx_sssr.h"
+// Water already contains the dynamic sky. Filter only the signed change
+// from replacing that radiance with a validated screen hit.
+float4 ps(O i) : SV_Target {
+    int2 px=min(int2(i.p.xy)*2,int2(size.xy)-1);
+    float4 w=info.Load(int3(px,0));
+    float z=depth.Load(int3(px,0));
+    if(w.z<=0.002 || abs(z-w.w)>1e-7 || z<=0) return 0;
+    float3 p=WorldAt(px+0.5,z);
+    float dist=length(eye.xyz-p);
+    if(!(dist>0 && dist<30000)) return 0;
+    float3 V=(eye.xyz-p)/dist;
+    float3 N=float3(w.x,sqrt(saturate(1-dot(w.xy,w.xy))),w.y);
+    float2 uv=(px+0.5)*size.zw;
+    float phase=max(lastEye.w,0);
+    float2 xi=frac(float2(dot(px,float2(0.75487766,0.56984029)),dot(px,float2(0.367879,0.618034)))+phase*float2(0.618034,0.414214));
+    float rough=lerp(0.055,0.125,saturate(length(w.xy)*2));
+    float phi=6.2831853*xi.x;
+    float slope=rough*rough*sqrt(xi.y/max(0.04,1-xi.y));
+    float3 T=normalize(cross(N,abs(N.z)<0.95?float3(0,0,1):float3(1,0,0)));
+    float3 H=normalize(N+slope*(cos(phi)*T+sin(phi)*cross(N,T)));
+    float3 R=reflect(-V,H);
+    R.y=abs(R.y);
+    float4 C=mul(vp,float4(p,1)), D=mul(vp,float4(R,0));
+    float3 ray=float3((D.xy-C.xy/C.w*D.w)*float2(0.5,-0.5),D.w-D.z-z*D.w);
+    float2 mirrorUv=uv+float2(w.x,-w.y)*0.045;
+    float4 fallback=mirror.Load(int3(int2(saturate(mirrorUv)*float2(767,431)),0));
+    float3 delta=fallback.a*(fallback.rgb-colour.Load(int3(px,0)).rgb);
+    if(lighting.w>0 && dot(ray.xy,ray.xy)>1e-10) {
+        bool valid=false;
+        uint budget=lighting.z>=1.5?72:lighting.z>=0.5?48:28;
+        float3 hit=FFX_SSSR_HierarchicalRaymarch(float3(uv,z),normalize(ray),false,size.xy,0,0,budget,valid);
+        if(valid && all(hit.xy>0) && all(hit.xy<1) && hit.z>0 && hit.z<1) {
+            int2 q=int2(hit.xy*size.xy);
+            float4 other=info.Load(int3(q,0));
+            float hd=depth.Load(int3(q,0));
+            if(hd>0 && !(other.z>0 && abs(other.w-hd)<1e-7)) {
+                float confidence=FFX_SSSR_ValidateHit(hit,uv,R,size.xy,0.75+dist*0.008);
+                if(confidence>0) delta=lerp(delta,colour.Load(int3(q,0)).rgb-colour.Load(int3(px,0)).rgb,confidence);
+            }
+        }
+    }
+    float4 h=mul(lastVP,float4(p,1));
+    if(lastEye.w>=0 && h.w>0) {
+        float2 old=h.xy/h.w*float2(0.5,-0.5)+0.5;
+        if(all(old>0) && all(old<1)) {
+            float4 prev=history.Load(int3(int2(old*size.xy*0.5),0));
+            float expected=length(p-lastEye.xyz);
+            if(prev.a>0 && abs(prev.a-expected)<0.2+0.012*expected) {
+                float stability=1-saturate(length(uv-old)*12);
+                delta=lerp(delta,clamp(prev.rgb,delta-0.24,delta+0.24),0.78*stability);
+            }
+        }
+    }
+    return float4(delta,dist);
+}
+float4 resolveWater(O i) : SV_Target {
+    int2 px=int2(i.p.xy);
+    float4 w=info.Load(int3(px,0));
+    float z=depth.Load(int3(px,0));
+    if(z<=0 || w.z<=0.002 || abs(w.w-z)>1e-7) discard;
+    float dist=length(WorldAt(i.p.xy,z)-eye.xyz);
+    float3 sum=0;
+    float weights=0;
+    int2 base=px/2;
+    [unroll] for(int k=0;k<4;k++) {
+        int2 off=int2(k&1,k>>1);
+        int2 q=min(base+off,int2(size.xy-1)/2);
+        float4 sampleValue=history.Load(int3(q,0));
+        float2 b=1-abs(float2(off)-0.5*(px&1));
+        float wt=b.x*b.y*saturate(1-abs(sampleValue.a-dist)/(0.35+0.025*dist));
+        if(sampleValue.a>0) { sum+=wt*sampleValue.rgb; weights+=wt; }
+    }
+    if(weights<0.01) discard;
+    return float4(saturate(colour.Load(int3(px,0)).rgb+saturate(w.z)*sum/weights),1);
+}
+#else
 float4 ps(O i) : SV_Target {
     int2 px = int2(i.p.xy);
     float4 w = info.Load(int3(px, 0));
@@ -1058,6 +1210,7 @@ float4 ps(O i) : SV_Target {
     float3 base = colour.Load(int3(px, 0)).rgb;
     return float4(lerp(base, col, saturate(w.z)*weight), 1);
 }
+#endif
 )";
 
 struct SimConstants {
@@ -1078,17 +1231,17 @@ bool ModernWater::Init(ID3D12Device* dev, ID3D12CommandQueue* queue, const Devic
     release_ = std::move(release);
     std::string err;
     ComPtr<ID3DBlob> init, time, ffth, fftv, assemble, flow, coast;
-    init.Attach(dxc::Compile(kSimHlsl, "csinit", "cs_6_0", err));
-    if (init) time.Attach(dxc::Compile(kSimHlsl, "cstime", "cs_6_0", err));
-    if (time) ffth.Attach(dxc::Compile(kSimHlsl, "csffth", "cs_6_0", err));
-    if (ffth) fftv.Attach(dxc::Compile(kSimHlsl, "csfftv", "cs_6_0", err));
-    if (fftv) assemble.Attach(dxc::Compile(kSimHlsl, "csassemble", "cs_6_0", err));
-    if (assemble) flow.Attach(dxc::Compile(kSimHlsl, "csflow", "cs_6_0", err));
-    if (flow) coast.Attach(dxc::Compile(kSimHlsl, "cscoast", "cs_6_0", err));
-    if (coast) vs_.Attach(dxc::Compile(kDrawHlsl, "vs", "vs_6_0", err));
-    if (vs_) ps_.Attach(dxc::Compile(kDrawHlsl, "ps", "ps_6_0", err));
-    if (ps_) swash_vs_.Attach(dxc::Compile(kDrawHlsl, "vsswash", "vs_6_0", err));
-    if (swash_vs_) swash_ps_.Attach(dxc::Compile(kDrawHlsl, "psswash", "ps_6_0", err));
+    init.Attach(RasterBlob(ocean_sim_csinit));
+    if (init) time.Attach(RasterBlob(ocean_sim_cstime));
+    if (time) ffth.Attach(RasterBlob(ocean_sim_csffth));
+    if (ffth) fftv.Attach(RasterBlob(ocean_sim_csfftv));
+    if (fftv) assemble.Attach(RasterBlob(ocean_sim_csassemble));
+    if (assemble) flow.Attach(RasterBlob(ocean_sim_csflow));
+    if (flow) coast.Attach(RasterBlob(ocean_sim_cscoast));
+    if (coast) vs_.Attach(RasterBlob(ocean_draw_vs));
+    if (vs_) ps_.Attach(RasterBlob(ocean_draw_ps));
+    if (ps_) swash_vs_.Attach(RasterBlob(ocean_draw_vsswash));
+    if (swash_vs_) swash_ps_.Attach(RasterBlob(ocean_draw_psswash));
     if (ps_ && !swash_ps_) {
         LOGE("modern water: swash shader compile failed: %s", err.c_str());
         swash_vs_.Reset();
@@ -1097,8 +1250,8 @@ bool ModernWater::Init(ID3D12Device* dev, ID3D12CommandQueue* queue, const Devic
         LOGE("modern water: shader compile failed: %s", err.c_str());
         return false;
     }
-    spray_vs_.Attach(dxc::Compile(kDrawHlsl, "vsspray", "vs_6_0", err));
-    if (spray_vs_) spray_ps_.Attach(dxc::Compile(kDrawHlsl, "psspray", "ps_6_0", err));
+    spray_vs_.Attach(RasterBlob(ocean_draw_vsspray));
+    if (spray_vs_) spray_ps_.Attach(RasterBlob(ocean_draw_psspray));
     if (!spray_ps_) {
         LOGE("modern water: optional coastal spray shader unavailable: %s", err.c_str());
         spray_vs_.Reset();
@@ -1203,16 +1356,25 @@ bool ModernWater::Init(ID3D12Device* dev, ID3D12CommandQueue* queue, const Devic
     }
     timer_.Init(dev_.Get(), queue);
     {
-        D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+        D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 4, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
         if (FAILED(dev_->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&rtv_heap_)))) return false;
     }
     // the reflections: t0 the scene, t4 t5 its positions and indices (root views), b0, t1-t3 a table
-    if (caps.RayQuery()) {
-        refl_vs_.Attach(dxc::Compile(kReflectHlsl, "vs", "vs_6_5", err));
-        if (refl_vs_) refl_ps_.Attach(dxc::Compile(kReflectHlsl, "ps", "ps_6_5", err));
-        if (!refl_ps_) LOGE("modern water: reflection shader compile failed: %s", err.c_str());
-        D3D12_DESCRIPTOR_RANGE srv{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 1, 0, 0};
-        D3D12_ROOT_PARAMETER params[5] = {};
+    const bool raster = app::Get().raster_lighting;
+    if (raster || caps.RayQuery()) {
+        if (raster) {
+            refl_vs_.Attach(RasterBlob(water_vs));
+            refl_ps_.Attach(RasterBlob(water_ps));
+            resolve_water_.Attach(RasterBlob(water_resolveWater));
+            if (!resolve_water_ || !refl_vs_) refl_ps_.Reset();
+        } else {
+            refl_vs_.Attach(dxc::Compile(kReflectHlsl,"vs","vs_6_5",err));
+            if (refl_vs_) refl_ps_.Attach(dxc::Compile(kReflectHlsl,"ps","ps_6_5",err));
+        }
+        if (!refl_ps_) LOGE("modern water: reflection shader failed: %s",err.c_str());
+        D3D12_DESCRIPTOR_RANGE ranges[]={{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,3,1,0,0},
+                                         {D3D12_DESCRIPTOR_RANGE_TYPE_SRV,2,6,0,3}};
+        D3D12_ROOT_PARAMETER params[6] = {};
         const UINT regs[3] = {0, 4, 5};
         for (int k = 0; k < 3; k++) {
             params[k].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -1223,13 +1385,17 @@ bool ModernWater::Init(ID3D12Device* dev, ID3D12CommandQueue* queue, const Devic
         params[3].Descriptor = {0, 0};
         params[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        params[4].DescriptorTable = {1, &srv};
+        if (raster) params[1].ShaderVisibility=params[2].ShaderVisibility=params[3].ShaderVisibility=D3D12_SHADER_VISIBILITY_ALL;
+        params[4].DescriptorTable = {raster?2u:1u,ranges};
         params[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        D3D12_ROOT_SIGNATURE_DESC d{5, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+        params[5].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        params[5].Constants={1,0,20};
+        params[5].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
+        D3D12_ROOT_SIGNATURE_DESC d{raster?6u:5u,params,0,nullptr,D3D12_ROOT_SIGNATURE_FLAG_NONE};
         if (refl_ps_ && !serialize(d, refl_root_)) refl_root_.Reset();
         refl_timer_.Init(dev_.Get(), queue);
     }
-    LOGR("modern water: ready (JONSWAP FFT, %u cascades of %u^2), ray traced reflections %s", kCascades, kN,
+    LOGR("modern water: ready (JONSWAP FFT, %u cascades of %u^2), %s reflections %s", kCascades, kN, raster ? "screen-space" : "ray traced",
          refl_root_ ? "available" : "unavailable");
     return true;
 }
@@ -1447,16 +1613,18 @@ void ModernWater::CopyColor(ID3D12GraphicsCommandList* cl, ID3D12Resource* colou
     have_colour_copy_ = true;
 }
 
-ID3D12PipelineState* ModernWater::ReflectPipeline(DXGI_FORMAT fmt) {
-    auto& pso = refl_psos_[uint32_t(fmt)];
+ID3D12PipelineState* ModernWater::ReflectPipeline(DXGI_FORMAT fmt, bool resolve) {
+    auto& pso = refl_psos_[uint32_t(fmt) | (resolve ? 65536u : 0u)];
     if (pso) return pso.Get();
     D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
     d.pRootSignature = refl_root_.Get();
     d.VS = {refl_vs_->GetBufferPointer(), refl_vs_->GetBufferSize()};
-    d.PS = {refl_ps_->GetBufferPointer(), refl_ps_->GetBufferSize()};
+    auto* ps=resolve?resolve_water_.Get():refl_ps_.Get();
+    d.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
     d.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED |
                                                          D3D12_COLOR_WRITE_ENABLE_GREEN |
                                                          D3D12_COLOR_WRITE_ENABLE_BLUE;
+    if (resolve_water_ && !resolve) d.BlendState.RenderTarget[0].RenderTargetWriteMask=D3D12_COLOR_WRITE_ENABLE_ALL;
     d.SampleMask = UINT_MAX;
     d.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
     d.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
@@ -1472,35 +1640,168 @@ ID3D12PipelineState* ModernWater::ReflectPipeline(DXGI_FORMAT fmt) {
     return pso.Get();
 }
 
+bool ModernWater::InitMirror() {
+    if (mirror_pipeline_) return true;
+    mirror_.res.Reset();
+    mirror_heap_.Reset();
+    mirror_depth_.Reset();
+    D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+    D3D12_RESOURCE_DESC d{};
+    d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    d.Width=768; d.Height=432; d.DepthOrArraySize=d.MipLevels=d.SampleDesc.Count=1;
+    d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+    d.Flags=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    mirror_.state=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    if (FAILED(dev_->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&d,mirror_.state,nullptr,IID_PPV_ARGS(&mirror_.res)))) return false;
+    auto handle=rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+    handle.ptr+=SIZE_T(3)*dev_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    dev_->CreateRenderTargetView(mirror_.res.Get(),nullptr,handle);
+    d.Format=DXGI_FORMAT_D32_FLOAT;
+    d.Flags=D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+    D3D12_CLEAR_VALUE clear{};
+    clear.Format=d.Format;
+    clear.DepthStencil.Depth=1;
+    if (FAILED(dev_->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_DEPTH_WRITE,&clear,IID_PPV_ARGS(&mirror_depth_)))) return false;
+    D3D12_DESCRIPTOR_HEAP_DESC heap{D3D12_DESCRIPTOR_HEAP_TYPE_DSV,1};
+    if (FAILED(dev_->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&mirror_heap_)))) return false;
+    dev_->CreateDepthStencilView(mirror_depth_.Get(),nullptr,mirror_heap_->GetCPUDescriptorHandleForHeapStart());
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC p{};
+    p.pRootSignature=refl_root_.Get();
+    p.VS={water_mirrorVS,sizeof(water_mirrorVS)};
+    p.PS={water_mirrorPS,sizeof(water_mirrorPS)};
+    p.SampleMask=UINT_MAX;
+    p.RasterizerState.FillMode=D3D12_FILL_MODE_SOLID;
+    p.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;
+    p.RasterizerState.DepthClipEnable=TRUE;
+    p.DepthStencilState.DepthEnable=TRUE;
+    p.DepthStencilState.DepthWriteMask=D3D12_DEPTH_WRITE_MASK_ALL;
+    p.DepthStencilState.DepthFunc=D3D12_COMPARISON_FUNC_LESS_EQUAL;
+    p.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    p.BlendState.RenderTarget[0].RenderTargetWriteMask=D3D12_COLOR_WRITE_ENABLE_ALL;
+    p.NumRenderTargets=1;
+    p.RTVFormats[0]=DXGI_FORMAT_R8G8B8A8_UNORM;
+    p.DSVFormat=DXGI_FORMAT_D32_FLOAT;
+    p.SampleDesc.Count=1;
+    return SUCCEEDED(CreatePipelineCached(dev_.Get(),p,&mirror_pipeline_));
+}
+
 void ModernWater::Reflect(ID3D12GraphicsCommandList* cl, uint32_t frame, const Views& views,
                           D3D12_CPU_DESCRIPTOR_HANDLE rtv, DXGI_FORMAT fmt, ID3D12Resource* depth, uint32_t w,
                           uint32_t h, D3D12_GPU_VIRTUAL_ADDRESS tlas, D3D12_GPU_VIRTUAL_ADDRESS positions,
-                          D3D12_GPU_VIRTUAL_ADDRESS indices) {
+                          D3D12_GPU_VIRTUAL_ADDRESS indices, UINT mirrorCount, ID3D12Resource* probes) {
     if (!Reflects() || drawn_frame_ != frame || !have_colour_copy_ || !info_.res || !depth) return;
     D3D12_RESOURCE_DESC id = info_.res->GetDesc();
     if (id.Width != w || id.Height != h) return;
-    ID3D12PipelineState* pso = ReflectPipeline(fmt);
-    if (!pso) return;
+    constexpr auto historyFmt=DXGI_FORMAT_R16G16B16A16_FLOAT;
+    const bool raster=resolve_water_!=nullptr;
+    auto* pso=ReflectPipeline(raster?historyFmt:fmt);
+    auto* finalPass=raster?ReflectPipeline(fmt,true):nullptr;
+    if (!pso || (raster && !finalPass)) return;
+    const UINT hw=(w+1)/2,hh=(h+1)/2;
+    const UINT next=reflection_index_^1;
+    auto historyRtv=[&](UINT k) {
+        auto handle=rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+        handle.ptr+=SIZE_T(1+k)*dev_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+        return handle;
+    };
+    if (raster) for (UINT k=0;k<2;k++) {
+        auto& t=reflection_history_[k];
+        if (t.res && t.res->GetDesc().Width==hw && t.res->GetDesc().Height==hh) continue;
+        reflection_frame_=~0u;
+        if (t.res && release_) release_(std::move(t.res));
+        t.res.Reset();
+        D3D12_RESOURCE_DESC d{};
+        d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        d.Width=hw; d.Height=hh; d.Format=historyFmt;
+        d.DepthOrArraySize=d.MipLevels=d.SampleDesc.Count=1;
+        d.Flags=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+        t.state=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        if (FAILED(dev_->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&d,t.state,nullptr,IID_PPV_ARGS(&t.res)))) return;
+        dev_->CreateRenderTargetView(t.res.Get(),nullptr,historyRtv(k));
+    }
     To(cl, info_, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     auto cpu = [&](uint32_t k) { return D3D12_CPU_DESCRIPTOR_HANDLE{views.cpu.ptr + SIZE_T(k) * views.inc}; };
     D3D12_SHADER_RESOURCE_VIEW_DESC v{};
     v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
     v.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    v.Texture2D.MipLevels = 1;
-    v.Format = colour_copy_.res->GetDesc().Format;
-    dev_->CreateShaderResourceView(colour_copy_.res.Get(), &v, cpu(0));
-    v.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
-    dev_->CreateShaderResourceView(depth, &v, cpu(1));
-    v.Format = kInfoFormat;
-    dev_->CreateShaderResourceView(info_.res.Get(), &v, cpu(2));
+    const bool planar=raster && mirrorCount && positions && indices && InitMirror();
+    for (UINT k=0;k<(raster?15u:3u);k+=5) {
+        v.Texture2D.MipLevels=1;
+        v.Format=colour_copy_.res->GetDesc().Format;
+        dev_->CreateShaderResourceView(colour_copy_.res.Get(),&v,cpu(k));
+        v.Format=depth->GetDesc().Format==DXGI_FORMAT_R32_FLOAT?DXGI_FORMAT_R32_FLOAT:DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
+        v.Texture2D.MipLevels=depth->GetDesc().MipLevels;
+        dev_->CreateShaderResourceView(depth,&v,cpu(k+1));
+        v.Texture2D.MipLevels=1;
+        v.Format=kInfoFormat;
+        dev_->CreateShaderResourceView(info_.res.Get(),&v,cpu(k+2));
+        if (!raster) break;
+        v.Format=historyFmt;
+        dev_->CreateShaderResourceView(k==10 ? probes : reflection_history_[k==0?reflection_index_:next].res.Get(),&v,cpu(k+3));
+        v.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+        dev_->CreateShaderResourceView(planar && k==0 ? mirror_.res.Get() : nullptr,&v,cpu(k+4));
+    }
     refl_timer_.Begin(cl, frame);
     cl->SetGraphicsRootSignature(refl_root_.Get());
+    if (planar) {
+        To(cl,mirror_,D3D12_RESOURCE_STATE_RENDER_TARGET);
+        auto target=historyRtv(2);
+        auto dsv=mirror_heap_->GetCPUDescriptorHandleForHeapStart();
+        const float clear[4]={};
+        cl->ClearRenderTargetView(target,clear,0,nullptr);
+        cl->ClearDepthStencilView(dsv,D3D12_CLEAR_FLAG_DEPTH,1,0,0,nullptr);
+        cl->OMSetRenderTargets(1,&target,FALSE,&dsv);
+        D3D12_VIEWPORT viewport{0,0,768,432,0,1};
+        D3D12_RECT rect{0,0,768,432};
+        cl->RSSetViewports(1,&viewport);
+        cl->RSSetScissorRects(1,&rect);
+        cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        cl->SetPipelineState(mirror_pipeline_.Get());
+        cl->SetGraphicsRootShaderResourceView(1,positions);
+        cl->SetGraphicsRootShaderResourceView(2,indices);
+        cl->SetGraphicsRootConstantBufferView(3,cb_drawn_);
+        cl->SetGraphicsRootDescriptorTable(4,{views.gpu.ptr+UINT64(10)*views.inc});
+        cl->DrawInstanced(mirrorCount,1,0,0);
+        To(cl,mirror_,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    }
     cl->SetPipelineState(pso);
-    cl->SetGraphicsRootShaderResourceView(0, tlas);
+    if (tlas) {
+        cl->SetGraphicsRootShaderResourceView(0, tlas);
     cl->SetGraphicsRootShaderResourceView(1, positions);
     cl->SetGraphicsRootShaderResourceView(2, indices);
+    }
     cl->SetGraphicsRootConstantBufferView(3, cb_drawn_);
     cl->SetGraphicsRootDescriptorTable(4, views.gpu);
+    if (raster) {
+        auto& t=reflection_history_[next];
+        To(cl,t,D3D12_RESOURCE_STATE_RENDER_TARGET);
+        auto dst=historyRtv(next);
+        cl->OMSetRenderTargets(1,&dst,FALSE,nullptr);
+        D3D12_VIEWPORT viewport{0,0,float(hw),float(hh),0,1};
+        D3D12_RECT rect{0,0,LONG(hw),LONG(hh)};
+        cl->RSSetViewports(1,&viewport);
+        cl->RSSetScissorRects(1,&rect);
+        cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        const auto& cfg=app::Get();
+        const UINT options=cfg.raster_sssr | (planar<<1) | (cfg.raster_hiz<<2) | (cfg.raster_temporal<<3);
+        const bool changed=options!=reflection_options_;
+        if (changed) reflection_frame_=~0u;
+        reflection_options_=options;
+        previous_water_.eye[3]=cfg.raster_temporal && reflection_frame_!=~0u && reflection_frame_+1==frame ? float(frame%256) : -1.0f;
+        cl->SetGraphicsRoot32BitConstants(5,20,&previous_water_,0);
+        cl->DrawInstanced(3,1,0,0);
+        To(cl,t,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        if (changed || frame%600==0)
+            LOGR("raster reflections submitted: %ux%u, depth levels %u, FidelityFX SSSR %d, planar triangles %u, temporal history %d",
+                 hw,hh,unsigned(depth->GetDesc().MipLevels),cfg.raster_sssr,planar ? mirrorCount/3 : 0,previous_water_.eye[3]>=0);
+        reflection_frame_=frame;
+        reflection_index_=next;
+        std::memcpy(previous_water_.vp,water_vp_,sizeof(water_vp_));
+        std::memcpy(previous_water_.eye,water_eye_,sizeof(water_eye_));
+        cl->SetPipelineState(finalPass);
+        cl->SetGraphicsRootDescriptorTable(4,{views.gpu.ptr+UINT64(5)*views.inc});
+    }
     cl->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
     D3D12_VIEWPORT vpt{0, 0, float(w), float(h), 0, 1};
     D3D12_RECT sc{0, 0, LONG(w), LONG(h)};
@@ -1668,6 +1969,8 @@ bool ModernWater::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, const View
     static_assert(offsetof(decltype(c), wakec) == 20 * 16);
     static_assert(offsetof(decltype(c), wake) == 21 * 16);
     static_assert(offsetof(decltype(c), lighting) == 69 * 16);
+    std::memcpy(water_vp_,p.vp,sizeof(water_vp_));
+    std::memcpy(water_eye_,p.eye,sizeof(water_eye_));
     std::memcpy(c.vp, p.vp, sizeof(c.vp));
     std::memcpy(c.inv_vp, p.inv_vp, sizeof(c.inv_vp));
     for (int k = 0; k < 3; k++) c.eye[k] = p.eye[k];
@@ -1718,6 +2021,7 @@ bool ModernWater::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, const View
     }
     c.sun[3] = light.direct;
     c.lighting[0] = light.night;
+    c.lighting[3] = app::Get().raster_sssr ? 1.0f : 0.0f;
     c.lighting[2] = float(effects_budget::Reflections(app::Get().reflection_quality));
     // Log changes, not every draw. Useful if a painted night map is misclassified by weather auto.
     static float loggedNight = -2.0f, loggedDirect = -2.0f;

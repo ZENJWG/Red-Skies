@@ -14,7 +14,7 @@ bool Available();
 const std::string& Version();
 // profile like "ps_6_0"; the HLSL is the renderer's, written for FXC, so it is read as HLSL 2018 (vector && || ?:).
 // Returns signed DXIL in a blob D3D12 takes, or null with err set
-ID3DBlob* Compile(const std::string& src, const char* entry, const char* profile, std::string& err);
+ID3DBlob* Compile(const std::string& src, const char* entry, const char* profile, std::string& err, bool worker = false);
 // the bytecode is DXIL (DXC) rather than DXBC (FXC): one pipeline must not mix them
 bool IsDxil(const void* code, size_t size);
 

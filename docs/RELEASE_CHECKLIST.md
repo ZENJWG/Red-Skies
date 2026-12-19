@@ -1,4 +1,4 @@
-# Red Skies 1.23.0 release checklist
+# Red Skies 1.24.0 release checklist
 
 1. Review the staged diff and run `git diff --cached --check`. Exclude disc data, generated code, local packs, caches, logs and build output. Check [vendor hashes](VENDOR_SHA256.txt) and [third-party notices](../THIRD_PARTY_NOTICES.md).
 2. Build with `build.bat` using a local game copy. Verify the icon with `tools/Verify-RedSkiesIcon.ps1`.

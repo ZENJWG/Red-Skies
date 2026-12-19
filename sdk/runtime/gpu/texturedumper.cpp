@@ -1,4 +1,6 @@
 #include "gpu/texturedumper.h"
+#include "gpu/loading_texture.h"
+#include "gpu/terrain_material.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -540,9 +542,18 @@ void AddMipmaps(Image& img) {
 
 // Loading
 
-bool ReadPackImage(const fs::path& path, Image& img, IWICImagingFactory* factory = nullptr) {
+bool ReadPackImage(uint64_t key, const fs::path& path, Image& img, IWICImagingFactory* factory = nullptr) {
     bool dds = _wcsicmp(path.extension().c_str(), L".dds") == 0;
     bool ok = dds ? ReadDds(path, img) : ReadPng(path, img, factory);
+    if (ok && img.format == DXGI_FORMAT_BC7_UNORM && img.width == 1024 && img.height == 1024 &&
+        img.levels.size() > 1 && terrain::DamagedMip(key)) {
+        const auto& mip = img.levels[1].px;
+        if (Hash(mip.data(), mip.size()) == terrain::DamagedMip(key)) {
+            LOGR("terrain: damaged replacement mip for %016llx, using native texture chain",
+                 static_cast<unsigned long long>(key));
+            return false;
+        }
+    }
     // a BC texture's top level is whole blocks
     if (ok && !Uncompressed(img.format) && ((img.width | img.height) & 3)) ok = false;
     // a material map without alpha has no metal: its alpha 0, not the opaque 1 the decoder gives (a BC1 file's is
@@ -564,7 +575,7 @@ void Load(uint64_t key, const fs::path& path, uint32_t revision) {
         if (revision != g.revision || g.immediate.count(key)) return;
     }
     Image img;
-    bool ok = ReadPackImage(path, img);
+    bool ok = ReadPackImage(key, path, img);
     std::lock_guard l(g.lock);
     if (revision != g.revision || g.immediate.count(key)) return;
     if (ok) {
@@ -653,6 +664,16 @@ bool Update() {
     bool changed = LatchSettings();
     bool reloaded = g.set.replacing && UpdatePackFiles();
     if (changed || reloaded) g.generation++;
+    // A loading picture can be requested on the last gameplay frame.
+    // Queue its disk read now. Keep the immediate first-draw fallback if
+    // the game gets there before the worker, including after a pack reload.
+    if (reloaded) {
+        for (const auto& [key, path] : g.files) {
+            if (!LoadingPicture(key)) continue;
+            Image pending;
+            Take(key, pending, false);
+        }
+    }
     return reloaded;
 }
 
@@ -853,7 +874,7 @@ Lookup Take(uint64_t key, Image& out, bool immediate) {
             const bool dds = _wcsicmp(file->second.extension().c_str(), L".dds") == 0;
             if (dds || SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
                                                   IID_PPV_ARGS(&factory))))
-                ok = ReadPackImage(file->second, out, factory.Get());
+                ok = ReadPackImage(key, file->second, out, factory.Get());
         }
         if (SUCCEEDED(co)) CoUninitialize();
         return ok ? Lookup::Ready : Lookup::None;

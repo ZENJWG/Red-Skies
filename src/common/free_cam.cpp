@@ -387,15 +387,28 @@ namespace {
 
 float Dist(V3 a, V3 b) { return std::sqrt(Dot(a - b, a - b)); }
 
-// the flight begins: the main view is the largest drawn in the last frame (the last of equals: passes drawn to
-// textures come before the screen), and every other view drawn from the same place goes with it
+// Several full-size passes can share the world eye. A final overlay can also
+// cover the whole screen and its identity view can have small offsets.
 void StartFlight() {
-    // not a view whose eye is still at the origin: a pass set up but never placed (one such, drawn last of six full
-    // screen views, was flown, and the camera moved nothing on screen)
-    auto placed = [](const Seen& s) { return Dot(s.eye, s.eye) > 1e-4f || Dot(s.at, s.at) > 1.5f; };
-    int best = -1;
-    for (int i = 0; i < g_nseen_last; i++)
-        if (placed(g_seen_last[i]) && (best < 0 || g_seen_last[i].area >= g_seen_last[best].area)) best = i;
+    auto placed = [](const Seen& s) {
+        return Dist(s.eye, {}) > 0.25f || Dist(s.at, {0,0,1}) > 0.25f;
+    };
+    int best = -1, most = 0;
+    for (int i = 0; i < g_nseen_last; ++i) {
+        const Seen& candidate = g_seen_last[i];
+        if (!placed(candidate)) continue;
+        int matches = 0;
+        for (int j = 0; j < g_nseen_last; ++j) {
+            const Seen& other = g_seen_last[j];
+            if (other.area == candidate.area && placed(other) && Dist(other.eye, candidate.eye) < 3.0f)
+                ++matches;
+        }
+        if (best < 0 || candidate.area > g_seen_last[best].area ||
+            (candidate.area == g_seen_last[best].area && matches >= most)) {
+            best = i;
+            most = matches;
+        }
+    }
     if (best < 0 || g_seen_last[best].area < 20000) {
         static int64_t logged = -2;
         int64_t why = best < 0 ? -1 : g_seen_last[best].area;
@@ -416,8 +429,8 @@ void StartFlight() {
     for (int i = 0; i < g_nseen_last && g_nflown < kMaxFlown; i++) {
         const Seen& s = g_seen_last[i];
         bool known = false;
-        for (int j = 0; j < g_nflown; j++) known |= g_flown[j].cam == s.cam;
-        if (!known && Dist(s.eye, m.eye) < 3.0f) g_flown[g_nflown++] = {s.cam, s.vp, s.eye, s.at, s.up};
+        for (int j = 0; j < g_nflown; j++) known |= g_flown[j].cam == s.cam && g_flown[j].vp == s.vp;
+        if (!known && placed(s) && Dist(s.eye, m.eye) < 3.0f) g_flown[g_nflown++] = {s.cam, s.vp, s.eye, s.at, s.up};
     }
     g_saved_eye = m.eye;
     g_saved_at = m.at;

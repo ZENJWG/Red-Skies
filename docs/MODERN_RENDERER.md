@@ -771,10 +771,20 @@ Set on the Advanced graphics page's **Surfaces and weather** and **Look** sectio
 - **Exhaust heat haze** (`exhaust_haze`): the 16 nearest flying planes within 250 units (from the contrails' tracker,
   which runs for this even with contrails off) each get a tube of hot air from 2.5 to 14 units behind them. `pshaze`
   shimmers the scene through each tube, stronger with speed, cut by the depth.
+- **Storm lightning** runs with Modern Sky when the game draws a lightning flash or a large storm bolt
+  in SH_Boss, SH_Seacave, Final_Boss or mp_SS1. Small electrical effects and impact sprites keep their
+  original rendering. The renderer records a strike at the frame boundary so the volumetric cloud march
+  and the visible surfaces brighten together. The original audio timing stays intact.
+  - A world-space bolt supplies the horizontal anchor. A screen-only flash uses a point ahead of the
+    camera under the cloud base. The channel and branches stay fixed during the weaker return stroke.
+  - Scene depth hides the arc and sparks behind opaque objects. Surface lighting uses normals reconstructed
+    from visible depth, with distance falloff and a specular highlight. The flash does not trace shadows.
+  - Look for `weather: lightning at` in the runtime log to check which strikes were captured.
 - **Rain** (`rain`: `auto`, `on`, `off`): `auto` rains under overcast skies (the sky match's overcast from 0.5, full at
   0.8). The amount eases over a few seconds.
-  - `psrain` draws streak layers in the world (reconstructed from depth, so they stop at surfaces), slanted against the
-    camera's sideways motion, tinted by the horizon colour, plus a darker, wetter look on the ground.
+  - `psrain` uses three depth layers. Forward flight spreads streaks outward from the direction of travel.
+    Sideways motion and camera roll change their direction, and nearby streaks move faster. Overlapping fields
+    fade between cycles. Scene depth limits streak visibility, and the ground darkens when wet.
   - The lens water is kept at least at 12% of the rain's amount.
 - **Depth of field** (`depth_of_field`): only for close-ups. `psfocus` reads the depth at the screen's middle into a
   1x1 target, eased over about a quarter second (two targets ping-pong, RTV slots 13 and 14). `psdof` blurs what lies

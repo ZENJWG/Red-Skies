@@ -15,7 +15,9 @@
 
 #include "app/app.h"
 #include "core/log.h"
-#include "gpu/dxc.h"
+#include "gpu/raster/embedded.h"
+#include "gpu/raster/sky_noise.inc"
+#include "gpu/raster/sky_draw.inc"
 #include "gpu/ext.h"
 
 using Microsoft::WRL::ComPtr;
@@ -517,6 +519,16 @@ float4 MarchClouds(float3 ro, float3 rd, float2 seg, float jitter, out float fir
             float open = pow(saturate(1.0 - above * 1.6), 0.5);
             // the level's ambient only tints a little: as the main term it turned thin cloud lavender
             float3 ambient = sky_up * lerp(0.3, 1.15, hf) * open * 0.65 + bounce * (1.0 - hf) + game_amb * 0.15;
+            // Retain cool diffuse light on thin billows and deepen the dense underside.
+            float shelter = saturate(above * 1.55 + c * 0.55);
+            float3 stormLight = sky_up * lerp(1.55, 0.22, shelter) * (0.75 + hf);
+            ambient = lerp(ambient, stormLight, amb_mid.w);
+            if (amb_low.w > 0) {
+                // Scatter from just inside the cloud base, integrated with density and transmittance below.
+                float3 delta = p - float3(amb_cirrus.w, cloud0.x + 85, amb_alto.w);
+                float r2 = dot(delta, delta);
+                ambient += float3(0.56,0.72,1.0) * (amb_low.w * 5.0 / (1 + r2/55000) * exp(-r2/2200000));
+            }
             float a = 1.0 - exp(-c * cloud0.w * step);
             L += T * (direct + ambient) * a;
             T *= 1.0 - a;
@@ -564,7 +576,8 @@ float4 PaintedSun() {
 
 float3 CloudColour(float3 light, float3 rd, float shoulder) {
     float3 fallback = SoftClipRadiance(light, shoulder);
-    float strength = saturate(cloud6.x);
+    // A uniform night panorama would flatten the volume's self-shadowing.
+    float strength = saturate(cloud6.x) * (1.0 - 0.90 * amb_mid.w);
     if (cloud6.z <= 0 || strength <= 0) return fallback;
 
     // Sample a neighbourhood in the viewing direction. A clear patch still
@@ -681,7 +694,7 @@ float4 SkyAndClouds(float3 rd, float jitter, out float first) {
             if (first > 0 && cloud6.z > 0 && cloud6.x > 0) {
                 float paintedCover = 1.0 - dome_tex.SampleLevel(clamp_linear, duv, 2.0).a;
                 float distant = smoothstep(1000.0, 12000.0, first);
-                float keep = 1.0 - 0.38 * saturate(cloud6.x) * saturate(paintedCover * 1.5) * distant;
+                float keep = 1.0 - 0.38 * (1.0 - amb_mid.w) * saturate(cloud6.x) * saturate(paintedCover * 1.5) * distant;
                 L *= keep;
                 T = 1.0 - (1.0 - T) * keep;
             }
@@ -831,6 +844,8 @@ float4 SkyDisplay(float4 c, float3 rd, float2 px) {
     }
     // the stars, from about 8 degrees of sun down to dark, behind the clouds and through the air
     float night = max(smoothstep(0.14, -0.1, sun.y), cloud5.w);  // a low sun, or a level painted dark
+    // Haze fades distant opacity for perspective, but must not reveal stars through the deck.
+    night *= 1.0 - amb_mid.w * (1.0 - smoothstep(cloud0.x, cloud0.y, Altitude(eye.xyz)));
     if (night > 0 && rd.y > 0) {
         float3 tr;
         Atmosphere(Altitude(eye.xyz), rd, sun.xyz, tr);
@@ -1217,7 +1232,9 @@ CloudConstants ModernSky::Constants(double seconds, const Weather& w) {
         c.level_zenith[3] = w.match;
         c.level_horizon[3] = w.night;
     }
-    c.density = 0.03f;
+    const float storm = w.night * w.overcast;
+    c.bottom += storm * (std::min(c.bottom, 760.0f) - c.bottom);
+    c.density = 0.03f + storm * 0.008f;
     // wind 12 units a second, toward +x +z; wrapped well inside float precision (the noise tiles at 40000)
     const float wx = 0.8f, wz = 0.6f;
     double off = std::fmod(seconds * 12.0, 40000.0 * 50.0);
@@ -1231,7 +1248,7 @@ CloudConstants ModernSky::Constants(double seconds, const Weather& w) {
     c.on = 1;
     c.shear_x = wx;
     c.shear_z = wz;
-    c.cirrus = float(s.cirrus_coverage) / 100.0f;
+    c.cirrus = std::max(float(s.cirrus_coverage) / 100.0f, 0.85f * storm);
     c.cirrus_alt = std::max(9000.0f, c.top + 3000.0f);
     return c;
 }
@@ -1241,14 +1258,13 @@ bool ModernSky::Init(ID3D12Device* dev, ID3D12CommandQueue* queue, const DeviceC
     dev_ = dev;
     release_ = std::move(release);
     std::string err;
-    std::string sky = std::string("#define CLOUD_LEVEL 1\n") + kCloudHlsl + airflow::kKernelHlsl + kAirSkyHlsl + kSkyHlsl;
     ComPtr<ID3DBlob> cs;
-    cs.Attach(dxc::Compile(kNoiseHlsl, "main", "cs_6_0", err));
-    if (cs) vs_.Attach(dxc::Compile(sky.c_str(), "vs", "vs_6_0", err));
-    if (vs_) ps_march_.Attach(dxc::Compile(sky.c_str(), "psmarch", "ps_6_0", err));
-    if (ps_march_) ps_.Attach(dxc::Compile(sky.c_str(), "pscomposite", "ps_6_0", err));
-    if (ps_) ps_overlay_.Attach(dxc::Compile(sky.c_str(), "psoverlay", "ps_6_0", err));
-    if (ps_overlay_) ps_env_.Attach(dxc::Compile(sky.c_str(), "psenv", "ps_6_0", err));
+    cs.Attach(RasterBlob(sky_noise_main));
+    if (cs) vs_.Attach(RasterBlob(sky_draw_vs));
+    if (vs_) ps_march_.Attach(RasterBlob(sky_draw_psmarch));
+    if (ps_march_) ps_.Attach(RasterBlob(sky_draw_pscomposite));
+    if (ps_) ps_overlay_.Attach(RasterBlob(sky_draw_psoverlay));
+    if (ps_overlay_) ps_env_.Attach(RasterBlob(sky_draw_psenv));
     if (!cs || !vs_ || !ps_march_ || !ps_ || !ps_overlay_ || !ps_env_) {
         LOGE("modern sky: shader compile failed: %s", err.c_str());
         return false;
@@ -1668,7 +1684,9 @@ void ModernSky::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, D3D12_CPU_DE
     c.sun_col[3] = std::cos(0.0093f * 1.25f);  // the sun disk, a little larger than the real one
     c.fog[3] = 0.08f + 0.10f * light.night;    // how far above the horizon the fog colour reaches
     // last frame's View x Projection, when last frame drew the sky at this size
-    bool prev_ok = have_prev_ && frame == last_frame_ + 1;
+    // Never carry a lit cloud into a dark frame or checkerboard a new strike.
+    bool prev_ok = have_prev_ && frame == last_frame_ + 1 && !had_lightning_ && p.strikePower == 0;
+    had_lightning_ = p.strikePower > 0;
     std::memcpy(c.prev_x, prev_vp_, 16);
     std::memcpy(c.prev_y, prev_vp_ + 4, 16);
     std::memcpy(c.prev_w, prev_vp_ + 12, 16);
@@ -1745,9 +1763,14 @@ void ModernSky::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, D3D12_CPU_DE
             }
         };
         ambient(mid, sl.amb_mid);
+        sl.amb_mid[3] = cc.on > 0 ? p.storm : 0.0f;
         ambient(cc.cirrus_alt, sl.amb_cirrus);
         ambient(alto, sl.amb_alto);
         ambient(60.0f, sl.amb_low);
+        // Pack the emitter into unused ambient alpha channels.
+        sl.amb_cirrus[3] = p.strikeX;
+        sl.amb_alto[3] = p.strikeZ;
+        sl.amb_low[3] = p.strikePower;
         SunTransmittanceCpu(R, cc.bottom, c.sun, sl.str_bot);
         SunTransmittanceCpu(R, cc.top, c.sun, sl.str_top);
         SunTransmittanceCpu(R, cc.cirrus_alt, c.sun, sl.str_cirrus);

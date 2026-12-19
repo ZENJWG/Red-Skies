@@ -1,5 +1,7 @@
 #include "gpu/effects_budget.h"
 #include "gpu/rt_gi.h"
+#include "gpu/raster/embedded.h"
+#include "gpu/raster/ambient.inc"
 #include "gpu/pso_cache.h"
 
 #include <cmath>
@@ -23,13 +25,15 @@ constexpr DXGI_FORMAT kMetaFormat = DXGI_FORMAT_R32G32_FLOAT;        // distance
 
 // t0 the scene, t1 t2 its positions and indices (root views), b0, t3-t6 a table (each pass its own four)
 const char* kGiHlsl = R"(
+#ifndef RASTER
 RaytracingAccelerationStructure scene : register(t0);
+#endif
 ByteAddressBuffer positions : register(t1);
 ByteAddressBuffer indices : register(t2);
 Texture2D<float4> ta : register(t3);
 Texture2D<float> tdepth : register(t4);
 Texture2D<float4> tb : register(t5);
-Texture2D<float2> tc : register(t6);
+Texture2D<float4> tc : register(t6);
 cbuffer G : register(b0) {
     row_major float4x4 inv_vp;
     row_major float4x4 vp;
@@ -40,7 +44,8 @@ cbuffer G : register(b0) {
     float4 eye;       // xyz, w frame
     float4 prev_eye;  // xyz, w 1 when the history is valid
     float4 size;      // half w h, full w h
-    float4 misc;      // ao strength, gi strength, samples kept, 0
+    float4 misc;      // ao strength, gi strength, samples kept, divisor
+    float4 options; // bent normals, SSILVB, probe lighting, reserved
 };
 struct O { float4 p : SV_Position; };
 O vs(uint id : SV_VertexID) {
@@ -95,6 +100,7 @@ float3 CosDir(float3 n, float2 u) {
     return normalize(t * (r * cos(phi)) + b * (r * sin(phi)) + n * sqrt(saturate(1 - u.x)));
 }
 float3 Vertex(uint i) { return asfloat(positions.Load3(i * 12)); }
+#ifndef RASTER
 bool Blocked(float3 o, float3 d) {
     RayDesc r;
     r.Origin = o;
@@ -107,9 +113,14 @@ bool Blocked(float3 o, float3 d) {
     q.Proceed();
     return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
+#endif
 // the game's sea (flat at 0): the modern water and its reflections light it
 bool Sea(float3 p, float3 n) { return abs(p.y) < 1.5 && n.y > 0.8; }
 
+#ifdef RASTER
+SamplerState pointClamp : register(s0);
+#include "ambient.hlsli"
+#endif
 // 1: half resolution, one hemisphere ray a pixel -> raw (bounce rgb, occlusion). ta the colour copy
 float4 trace(O i) : SV_Target {
     int2 hp = int2(i.p.xy);
@@ -120,6 +131,61 @@ float4 trace(O i) : SV_Target {
     if (!all(isfinite(P))) return float4(0, 0, 0, 1);
     float3 N = NormalAt(p, P);
     if (Sea(P, N)) return float4(0, 0, 0, 1);
+#ifdef RASTER
+    // Four azimuths, each with 24 elevation sectors. Near samples claim
+    // sectors first, so hidden surfaces never contribute a second bounce.
+    float dist = length(P-eye.xyz);
+    float radius = amb.w + dist*0.012;
+    float pixel = max(0.001,length(WorldAt(float2(p)+float2(1.5,0.5),d)-P));
+    float reach = clamp(radius*1.8/pixel,4,80);
+    float2 rnd = Noise(uint2(hp),misc.z>1 ? uint(eye.w)%8 : 0);
+    float angle = 1.5707963*rnd.x;
+    float2 axis = float2(cos(angle),sin(angle));
+    float4 aoTerm=float4(N,1);
+    if(misc.x>0 || (misc.y>0 && options.x>0)) aoTerm=ambientAt(p,N,radius,rnd);
+    float3 bent=options.x>0 ? aoTerm.xyz : N;
+    float occ=1-aoTerm.w;
+    float3 bounce = 0;
+    [loop] for (int a=0;a<4 && misc.y>0 && options.y>0;a++) {
+        uint mask = 0;
+        [loop] for (int j=0;j<5;j++) {
+            float u = (j+0.5+0.5*rnd.y)*0.2;
+            int2 q = p+int2(round(axis*(1+reach*u*u)));
+            if (any(q<0) || any(q>FullMax())) break;
+            float z = DepthAt(q);
+            if (z<=0) continue;
+            float3 delta = WorldAt(float2(q)+0.5,z)-P;
+            float len = length(delta);
+            if (!(len>0.001 && len<radius*2)) continue;
+            float up = saturate(dot(N,delta)/len-0.055);
+            if (up<=0) continue;
+            // Uniform sin^2 elevation bins approximate cosine-weighted solid angle.
+            float back = saturate(up-(0.35*radius+pixel)/len);
+            uint hi = uint(round(24*up*up)), lo = uint(round(24*back*back));
+            uint bits = ((1u<<hi)-1u) ^ ((1u<<lo)-1u);
+            float area = countbits(bits & ~mask)/96.0;
+            mask |= bits;
+
+            if (area>0 && misc.y>0)
+                bounce += area*(1-smoothstep(0.3*radius,2*radius,len))*Lin(ta.Load(int3(q,0)).rgb);
+        }
+        axis = float2(-axis.y,axis.x);
+    }
+    // Integrate one cosine-weighted sky direction each frame through
+    // the same history filter as the local indirect light.
+    if (misc.y>0 && sun_col.w>0 && dot(bent,bent)>1e-5) {
+        float3 skyDir = CosDir(normalize(bent),rnd.yx);
+        if (skyDir.y>0.01) {
+            uint sw,sh;
+            tb.GetDimensions(sw,sh);
+            float2 uv = float2(atan2(skyDir.z,skyDir.x)*0.15915494+0.5,acos(saturate(skyDir.y))*0.31830989);
+            float3 sky = max(0,tb.Load(int3(min(uint2(uv*float2(sw,sh)),uint2(sw-1,sh-1)),0)).rgb);
+            bounce += 0.075*(sky/(1+sky))*saturate(1-occ)*smoothstep(0,0.15,skyDir.y);
+        }
+    }
+    if(misc.y>0 && options.z>0) bounce+=0.18*probeLight(P,bent)*aoTerm.w;
+    return float4(bounce,aoTerm.w);
+#else
     float3 R = CosDir(N, Noise(uint2(hp), uint(eye.w)));
     RayDesc r;
     r.Origin = P + N * ReceiverBias(P);
@@ -163,6 +229,7 @@ float4 trace(O i) : SV_Target {
     // no hard edge at the end of the ray
     L *= 1 - smoothstep(0.6 * r.TMax, r.TMax, t);
     return float4(L, ao);
+#endif
 }
 
 // 2: half resolution, accumulation -> hist (rgb, ao), meta (distance, samples). ta raw, tb hist, tc meta (last frame)
@@ -214,7 +281,7 @@ T temporal(O i) {
                 int2 o2 = int2(j & 1, j >> 1);
                 int2 q = b + o2;
                 if (any(q < 0) || any(q > HalfMax())) continue;
-                float2 m = tc.Load(int3(q, 0));
+                float2 m = tc.Load(int3(q, 0)).xy;
                 float bw = (o2.x ? f.x : 1 - f.x) * (o2.y ? f.y : 1 - f.y);
                 float w = abs(m.x - pd) < 0.03 * pd + 0.15 ? bw : 0;
                 acc += tb.Load(int3(q, 0)) * w;
@@ -250,7 +317,7 @@ float4 composite(O i) : SV_Target {
     [unroll] for (int y = 0; y < 4; y++) {
         [unroll] for (int x = 0; x < 4; x++) {
             int2 q = clamp(b + int2(x, y), 0, HalfMax());
-            float2 m = tc.Load(int3(q, 0));
+            float2 m = tc.Load(int3(q, 0)).xy;
             if (m.x < 0) continue;
             float2 off = float2(q) - hc;
             float w = exp(-dot(off, off) * 0.6) * saturate(1 - abs(m.x - dist) / tol) * (0.25 + saturate(m.y / 8));
@@ -268,7 +335,12 @@ float4 composite(O i) : SV_Target {
     }
     float ndl = saturate(dot(N, sun.xyz));
     float lit = 1;
-    if (sun.w < 0.999 && ndl > 0 && Blocked(P + N * ReceiverBias(P), sun.xyz)) lit = pow(max(sun.w, 0), 2.2);
+#ifndef RASTER
+    // Match the DXR shadow pass on both sides of a ridge. Keep the
+    // incident cosine for diffuse light, independent of visibility.
+    float3 sunSide = dot(N, sun.xyz) < 0 ? -N : N;
+    if (sun.w < 0.999 && Blocked(P + sunSide * ReceiverBias(P), sun.xyz)) lit = pow(max(sun.w, 0), 2.2);
+#endif
     float3 E = (A + S * ndl) * lit;
     float3 albedo = saturate(lin / max(E, 0.04));
     float ao = lerp(1, g.a, saturate(misc.x));
@@ -278,7 +350,12 @@ float4 composite(O i) : SV_Target {
     // everywhere; unbounded, a closed room's light was added again in full and clipped every bright texture flat.
     // At most half the pixel's own light more, at 100%, so the texture's detail is always kept
     float3 bounce = min(albedo * g.rgb * misc.y, lin * 0.5 * misc.y);
+#ifdef RASTER
+    // Approximate multiple diffuse bounces on bright surfaces.
+    float3 outc = lin - albedo*A*(1-ao)*(1-0.45*albedo) + bounce;
+#else
     float3 outc = lin - albedo * A * lit * (1 - ao) + bounce;
+#endif
     outc = max(outc, lin * 0.2);
     return float4(pow(max(outc, 0), 1 / 2.2), 1);
 }
@@ -286,29 +363,39 @@ float4 composite(O i) : SV_Target {
 
 struct Constants {
     float inv_vp[16], vp[16], prev_vp[16];
-    float sun[4], sun_col[4], amb[4], eye[4], prev_eye[4], size[4], misc[4];
+    float sun[4], sun_col[4], amb[4], eye[4], prev_eye[4], size[4], misc[4], options[4];
 };
 static_assert(sizeof(Constants) <= 512, "constants");
 
 }  // namespace
 
 bool RtGi::Init(ID3D12Device* dev, ID3D12CommandQueue* queue, const DeviceCaps& caps, ReleaseFn release) {
-    if (!caps.RayQuery() || !dxc::Available()) return false;
+    const bool raster = app::Get().raster_lighting;
+    std::string source = std::string(raster ? "#define RASTER 1\n" : "") + kGiHlsl;
+    if ((!raster && !caps.RayQuery()) || !dxc::Available()) return false;
     dev_ = dev;
     release_ = std::move(release);
     std::string err;
-    vs_.Attach(dxc::Compile(kGiHlsl, "vs", "vs_6_5", err));
+    vs_.Attach(raster ? RasterBlob(ambient_vs) : dxc::Compile(source.c_str(), "vs", "vs_6_5", err));
     if (!vs_) {
         LOGE("rt gi: shader compile failed: %s", err.c_str());
         return false;
     }
+    if (raster) {
+        ps_[0].Attach(RasterBlob(ambient_trace));
+        ps_[1].Attach(RasterBlob(ambient_temporal));
+        ps_[2].Attach(RasterBlob(ambient_composite));
+        ps_[3].Attach(RasterBlob(ambient_updateProbes));
+        for (auto& shader : ps_) if (!shader) return false;
+    } else {
     const char* entries[3] = {"trace", "temporal", "composite"};
     for (int k = 0; k < 3; k++) {
-        ps_[k].Attach(dxc::Compile(kGiHlsl, entries[k], "ps_6_5", err));
+        ps_[k].Attach(dxc::Compile(source.c_str(), entries[k], raster ? "ps_6_0" : "ps_6_5", err));
         if (!ps_[k]) {
             LOGE("rt gi: %s shader compile failed: %s", entries[k], err.c_str());
             return false;
         }
+    }
     }
     D3D12_DESCRIPTOR_RANGE srv{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4, 3, 0, 0};
     D3D12_ROOT_PARAMETER params[5] = {};
@@ -323,14 +410,21 @@ bool RtGi::Init(ID3D12Device* dev, ID3D12CommandQueue* queue, const DeviceCaps& 
     params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     params[4].DescriptorTable = {1, &srv};
     params[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-    D3D12_ROOT_SIGNATURE_DESC d{5, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+    D3D12_STATIC_SAMPLER_DESC point{};
+    point.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
+    point.AddressU = point.AddressV = point.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    point.MaxLOD = D3D12_FLOAT32_MAX;
+    point.MaxAnisotropy = 1;
+    point.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+    point.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    D3D12_ROOT_SIGNATURE_DESC d{5, params, 1, &point, D3D12_ROOT_SIGNATURE_FLAG_NONE};
     ComPtr<ID3DBlob> rs, rerr;
     if (FAILED(D3D12SerializeRootSignature(&d, D3D_ROOT_SIGNATURE_VERSION_1, &rs, &rerr)) ||
         FAILED(dev_->CreateRootSignature(0, rs->GetBufferPointer(), rs->GetBufferSize(), IID_PPV_ARGS(&root_)))) {
         LOGE("rt gi: root signature failed");
         return false;
     }
-    D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 5, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+    D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 7, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
     if (FAILED(dev_->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&rtv_heap_)))) return false;
     rtv_inc_ = dev_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_UPLOAD};
@@ -394,6 +488,12 @@ bool RtGi::Ensure(uint32_t w, uint32_t h, uint32_t divisor) {
         r.ptr += SIZE_T(k) * rtv_inc_;
         dev_->CreateRenderTargetView(rts[k]->res.Get(), nullptr, r);
     }
+    if (ps_[3]) for (int k=0;k<2;k++) {
+        if (!MakeTex(probes_[k],kRawFormat,512,32,true)) return false;
+        auto handle=rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+        handle.ptr+=SIZE_T(5+k)*rtv_inc_;
+        dev_->CreateRenderTargetView(probes_[k].res.Get(),nullptr,handle);
+    }
     w_ = w;
     h_ = h;
     divisor_ = divisor;
@@ -443,7 +543,7 @@ ID3D12PipelineState* RtGi::Pipeline(int pass, DXGI_FORMAT fmt) {
     d.RasterizerState.DepthClipEnable = TRUE;
     d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     d.SampleDesc.Count = 1;
-    if (pass == 0) {
+    if (pass == 0 || pass == 3) {
         d.NumRenderTargets = 1;
         d.RTVFormats[0] = kRawFormat;
     } else if (pass == 1) {
@@ -471,6 +571,16 @@ void RtGi::Apply(ID3D12GraphicsCommandList* cl, uint64_t frame, const Views& vie
     const uint32_t divisor = effects_budget::Divisor(app::Get().rt_light_divisor);
     if (!Ensure(w, h, divisor)) return;
     ID3D12PipelineState* pso[3] = {Pipeline(0, fmt), Pipeline(1, fmt), Pipeline(2, fmt)};
+    const auto& settings=app::Get();
+    const bool probes=ps_[3] && p.gi>0 && settings.raster_probes;
+    auto* probePass = probes ? Pipeline(3,fmt) : nullptr;
+    if (probes && !probePass) return;
+    const uint32_t mask = settings.raster_bent_normals | (settings.raster_ssilvb<<1) |
+        (probes<<2) | (settings.raster_sky_ibl<<3) | (settings.raster_hiz<<4) |
+        (settings.raster_temporal<<5) | ((p.ao>0)<<6) | ((p.gi>0)<<7);
+    const bool optionsChanged = mask!=last_options_;
+    if (optionsChanged) have_history_=false;
+    last_options_=mask;
     if (!pso[0] || !pso[1] || !pso[2]) return;
     const bool history = have_history_ && frame == last_frame_ + 1;
     const int prev = cur_, cur = cur_ ^ 1;
@@ -490,7 +600,7 @@ void RtGi::Apply(ID3D12GraphicsCommandList* cl, uint64_t frame, const Views& vie
         c.prev_eye[k] = history ? prev_eye_[k] : p.eye[k];
     }
     c.sun[3] = p.shadow;
-    c.sun_col[3] = p.gi_range;
+    c.sun_col[3] = tlas ? p.gi_range : (p.sky ? 1.0f : 0.0f);
     c.amb[3] = p.ao_radius;
     c.eye[3] = float(frame % 1024);
     c.prev_eye[3] = history ? 1.0f : 0.0f;
@@ -501,7 +611,10 @@ void RtGi::Apply(ID3D12GraphicsCommandList* cl, uint64_t frame, const Views& vie
     c.misc[0] = p.ao;
     c.misc[1] = p.gi;
     c.misc[3] = float(divisor);
-    c.misc[2] = 16;  // samples kept: about a quarter second at 60 fps
+    c.options[0]=settings.raster_bent_normals;
+    c.options[1]=settings.raster_ssilvb;
+    c.options[2]=probes;
+    c.misc[2] = tlas || settings.raster_temporal ? 16 : 1;  // samples kept: about a quarter second at 60 fps
     cb_slot_ = (cb_slot_ + 1) % kSlots;
     std::memcpy(cb_map_ + size_t(cb_slot_) * kCbSize, &c, sizeof(c));
     const D3D12_GPU_VIRTUAL_ADDRESS cb = cb_->GetGPUVirtualAddress() + uint64_t(cb_slot_) * kCbSize;
@@ -513,16 +626,23 @@ void RtGi::Apply(ID3D12GraphicsCommandList* cl, uint64_t frame, const Views& vie
         D3D12_SHADER_RESOURCE_VIEW_DESC v{};
         v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
         v.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        v.Texture2D.MipLevels = 1;
+        v.Texture2D.MipLevels = r == depth ? depth->GetDesc().MipLevels : 1;
         v.Format = f;
         dev_->CreateShaderResourceView(r, &v, cpu(k));
     };
-    const DXGI_FORMAT df = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
+    const DXGI_FORMAT df = depth->GetDesc().Format==DXGI_FORMAT_R32_FLOAT ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
     // trace: colour, depth (t5 t6 not read)
     view(colour_.res.Get(), cd.Format, 0);
     view(depth, df, 1);
-    view(hist_[prev].res.Get(), kRawFormat, 2);
-    view(meta_[prev].res.Get(), kMetaFormat, 3);
+    if (p.sky) view(p.sky, p.sky->GetDesc().Format, 2);
+    else view(hist_[prev].res.Get(), kRawFormat, 2);
+    if (probePass) {
+        view(probes_[cur].res.Get(),kRawFormat,3);
+        view(colour_.res.Get(),cd.Format,12);
+        view(depth,df,13);
+        view(hist_[prev].res.Get(),kRawFormat,14);
+        view(probes_[prev].res.Get(),kRawFormat,15);
+    } else view(meta_[prev].res.Get(), kMetaFormat, 3);
     // temporal: raw, depth, last frame's hist and meta
     view(raw_.res.Get(), kRawFormat, 4);
     view(depth, df, 5);
@@ -548,15 +668,28 @@ void RtGi::Apply(ID3D12GraphicsCommandList* cl, uint64_t frame, const Views& vie
 
     timer_.Begin(cl, uint32_t(frame));
     cl->SetGraphicsRootSignature(root_.Get());
-    cl->SetGraphicsRootShaderResourceView(0, tlas);
+    if (tlas) {
+        cl->SetGraphicsRootShaderResourceView(0, tlas);
     cl->SetGraphicsRootShaderResourceView(1, positions);
     cl->SetGraphicsRootShaderResourceView(2, indices);
+    }
     cl->SetGraphicsRootConstantBufferView(3, cb);
     cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
     // 1 trace
     To(cl, hist_[prev], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     To(cl, meta_[prev], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    if (probePass) {
+        To(cl,probes_[prev],D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        To(cl,probes_[cur],D3D12_RESOURCE_STATE_RENDER_TARGET);
+        auto target=rtvAt(5+cur);
+        cl->OMSetRenderTargets(1,&target,FALSE,nullptr);
+        viewport(512,32);
+        cl->SetPipelineState(probePass);
+        cl->SetGraphicsRootDescriptorTable(4,gpu(12));
+        cl->DrawInstanced(3,1,0,0);
+        To(cl,probes_[cur],D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    }
     To(cl, raw_, D3D12_RESOURCE_STATE_RENDER_TARGET);
     D3D12_CPU_DESCRIPTOR_HANDLE raw_rtv = rtvAt(0);
     cl->OMSetRenderTargets(1, &raw_rtv, FALSE, nullptr);
@@ -585,6 +718,11 @@ void RtGi::Apply(ID3D12GraphicsCommandList* cl, uint64_t frame, const Views& vie
     cl->DrawInstanced(3, 1, 0, 0);
     timer_.End(cl);
 
+    if (!tlas && (optionsChanged || !have_history_ || frame%600==0))
+        LOGR("raster lighting submitted: %ux%u, depth levels %u, XeGTAO %d, bent normals %d, SSILVB %d, "
+             "probe grid %d, sky IBL %d, temporal history %d", hw, hh, unsigned(depth->GetDesc().MipLevels),
+             p.ao>0 || (p.gi>0 && settings.raster_bent_normals), p.gi>0 && settings.raster_bent_normals,
+             p.gi>0 && settings.raster_ssilvb, probes, p.gi>0 && p.sky, history && settings.raster_temporal);
     cur_ = cur;
     std::memcpy(prev_vp_, p.vp, sizeof(prev_vp_));
     std::memcpy(prev_eye_, p.eye, sizeof(prev_eye_));

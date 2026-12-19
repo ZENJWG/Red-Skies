@@ -5,8 +5,23 @@ Red Skies is an unofficial native Windows port of Crimson Skies: High Road to Re
 recompilation with Xbox XBE Recomp. No emulator. This download contains none of the game's data or code: you need
 your own copy of the game, and the game's code is translated on your own PC from your own copy.
 
-Watch Red Skies on YouTube
-  https://www.youtube.com/watch?v=ih2cadjtjn0&t
+New in 1.24.0
+  Modern Sky adds branching lightning and sparks during storms. Strikes light
+  clouds, aircraft, buildings and terrain. Thunder keeps its original timing.
+  Rain spreads outward in forward flight and follows turns and rolls.
+  Reduced DXR shadow popping when turning back toward scenery and corrected
+  dark triangles caused by damaged Lost City texture mip levels.
+  When the cinematic bars retract, the renderer can briefly reuse the last
+  lit scene to cover a blank frame.
+  Open Graphics > Advanced graphics > Lighting mode in the launcher or the
+  Insert menu. Auto selects DXR on GPUs with DXR 1.1 and Shader Model 6.5.
+  Other GPUs use Raster for shadows, ambient occlusion, indirect lighting
+  and water reflections. Restart after changing modes in game.
+  Waves now wash up the beach and recede. Foam and wet sand follow the waterline.
+  Precompiled sky and water shaders reduce compilation work at mission start.
+  Fixed a free camera issue that sent movement to an invisible view. During a
+  mission, press Insert and choose Minimize to fly. Press Insert to hold the
+  view and reopen the menu, then Insert again to return to the plane.
 
 New in 1.23.0
   Distant meshes and ray-traced shadows now share a depth calculation on matching

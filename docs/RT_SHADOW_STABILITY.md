@@ -36,3 +36,9 @@ Windows application build, DXC compilation, actual GPU execution and in-game vis
 2. Compare the same rocks with RT shadows on/off, holding RT AO/GI and cloud shadows constant (then test those independently if needed). Fly toward and away from the rocks and check the LOD transition and distant silhouettes.
 3. Compare hard shadows and soft shadows (two to four rays) with FG temporarily off; re-enable FG for the final visual test. Watch RT gather/build/GPU times. Near-field high-poly meshes can increase ray tracing work; use the existing effect-quality controls for performance, not a mismatched caster surface. No actual FPS gain is asserted.
 4. If the issue persists with RT shadows disabled, provide a fresh screenshot and log: it is not solely caused by the sun-shadow pass. If it occurs only with RT shadows enabled, compare hard/soft and custom meshes on/off.
+
+## Camera re-entry
+
+The latest caster retention change extends the three-frame grace period to native scenery after three unchanged observations. Time outside the inner view no longer consumes the grace period. When a retained caster returns to view, the game has three frames to draw it again before it leaves the ray tracing scene. A superseding mesh revision or the absolute retention limit still removes it immediately. A removed object that previously appeared stationary can cast a shadow for three extra frames.
+
+The coverage log reports the peak number of casters in grace per 120 presents. This count measures continuity of submitted geometry. It cannot establish what appeared on screen. To reproduce, turn the camera away from a shadow-casting ridge for several seconds and sweep back across it with mesh replacements off. Repeat with replacements enabled.

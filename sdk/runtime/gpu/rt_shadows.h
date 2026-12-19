@@ -10,7 +10,7 @@
 // instance. Before the frame's 2D (or at its
 // present), one full screen pass reads the depth buffer, rebuilds each pixel's world position from the inverse of
 // View x Projection, casts a ray toward the sun (c4) and multiplies the colour target by the shadow factor where the
-// ray is blocked. Surfaces facing away from the sun are left as the game lit them.
+// ray is blocked. The geometric normal selects the ray offset side, not the shadow strength.
 //
 // Alpha tested draws (trees, foliage, fences, rigging) go in a second, non-opaque instance (mask 0x02) with their
 // texture coordinates and a small alpha mask of their texture (CutoutMask): the shadow ray tests the mask where it
@@ -63,6 +63,7 @@ struct CutoutMask {
 };
 
 class RtShadows {
+    struct Entry;
 public:
     using ReleaseFn = std::function<void(Microsoft::WRL::ComPtr<ID3D12Resource>)>;
     // false when the GPU (DXR 1.1, SM 6.5) or DXC cannot; release takes resources still in flight
@@ -70,7 +71,8 @@ public:
     bool WarmTraceTarget(uint32_t w, uint32_t h) { return EnsureTraced(w, h); }
     void WarmPipelines(DXGI_FORMAT fmt, bool soft) {
         Pipeline(fmt, 0);
-        if (soft) {
+        if (raster_) Pipeline(DXGI_FORMAT_UNKNOWN, 3);
+        if (soft && !raster_) {
             Pipeline(DXGI_FORMAT_R16G16B16A16_FLOAT, 1);
             Pipeline(fmt, 2);
         }
@@ -82,7 +84,7 @@ public:
     // mask: an alpha tested draw's texture, whose cut out texels let the sun through (null: opaque). Such a draw
     // needs a texture coordinate the scene can read (uv; null: the first 2 component register), else it is left out
     bool AddDraw(const Assembled& a, const float world[12], std::shared_ptr<const CutoutMask> mask = nullptr,
-                 const UvMap* uv = nullptr);
+                 const UvMap* uv = nullptr, bool static_only = false);
     // triangles drawn this frame, the kept ones not yet counted
     size_t Triangles() const { return frame_tris_; }
     bool ShadowDrawn() const { return shadow_drawn_; }
@@ -124,6 +126,11 @@ public:
     struct Scene {
         D3D12_GPU_VIRTUAL_ADDRESS tlas, positions, indices;
     };
+    UINT MirrorGeometry(Scene& out) const {
+        if (!raster_ || !scene_.positions) return 0;
+        out=scene_;
+        return UINT(indices_.size());
+    }
     bool Built(Scene& out) const {
         if (!built_) return false;
         out = scene_;
@@ -132,21 +139,34 @@ public:
 
     // the static draws kept (met in kStaticFrames frames, not too old) within radius of (x, z), as world space
     // triangles, 9 floats each: the land, rocks and buildings, without the planes; for the terrain mist's height field
+    struct MistSnapshot {
+        std::vector<std::shared_ptr<const Entry>> meshes;
+        size_t floats = 0;
+        std::vector<float> Expand() const;
+    };
+    MistSnapshot SnapshotMist(float x, float z, float radius) const;
     void StaticTriangles(float x, float z, float radius, std::vector<float>& out, bool coastal = false) const;
     // diagnostics, since the last Clear; kept_ the off screen draws in the last Apply, and their triangles
     uint32_t draws_ = 0, skipped_ = 0, repeats_ = 0, kept_ = 0, cutout_draws_ = 0;
     // skipped_ by why: no texture coordinate found, a texture coordinate or a position not readable, an empty mask
     uint32_t skip_no_uv_ = 0, skip_uv_ = 0, skip_pos_ = 0, skip_mask_ = 0;
     size_t kept_tris_ = 0;
+    uint32_t grace_draws_ = 0;
     uint64_t scene_reuses_ = 0, scene_builds_ = 0;
     uint64_t opaque_blas_reuses_ = 0, cutout_blas_reuses_ = 0;
 
 private:
     static constexpr int kSlots = 3;  // the renderer's frames in flight
+    bool raster_ = false;
+    Microsoft::WRL::ComPtr<ID3DBlob> caster_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> atlas_;
+    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> atlas_heap_;
     struct Slot {
         Microsoft::WRL::ComPtr<ID3D12Resource> upload;  // positions, indices, the instance
         uint8_t* map = nullptr;
         uint64_t upload_size = 0;
+        // Common opaque prefix since this frame slot was last written.
+        uint64_t valid_vertices = 0, valid_indices = 0, index_offset = 0;
         uint64_t scene_revision = 0, opaque_revision = 0, cutout_revision = 0;
         Microsoft::WRL::ComPtr<ID3D12Resource> blas, tlas, scratch, cblas, cscratch;
         uint64_t blas_size = 0, tlas_size = 0, scratch_size = 0, cblas_size = 0, cscratch_size = 0;
@@ -173,14 +193,15 @@ private:
         std::shared_ptr<const CutoutMask> mask;
         float lo[3], hi[3];  // bounds
         uint32_t first = 0, last = 0, frames = 0;
+        uint32_t last_outside = 0;  // do not extend the absolute lifetime from last
         uint64_t serial = 0;
         uint64_t lod_family = 0; // same replacement source + world transform across revisions
     };
     // an entry seen in this frame, or static, off screen and not too old
-    bool Keep(const Entry& e, const float vp[16]) const;
+    bool Keep(Entry& e, const float vp[16]);
     void Gather(const float vp[16]);
 
-    std::unordered_map<uint64_t, Entry> cache_;
+    std::unordered_map<uint64_t, std::shared_ptr<Entry>> cache_;
     uint64_t entry_serial_ = 0, scene_revision_ = 0;
     std::vector<uint64_t> opaque_serials_, cutout_serials_;
     uint64_t opaque_revision_ = 0, cutout_revision_ = 0;

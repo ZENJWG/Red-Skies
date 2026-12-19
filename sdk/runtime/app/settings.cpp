@@ -97,6 +97,18 @@ void Load() {
     s.texture_dump_sorted = t["texture_dump_sorted"].value_or(s.texture_dump_sorted);
     s.texture_dump_format = std::min(t["texture_dump_format"].value_or(s.texture_dump_format), 1u);
     s.shader_compiler = t["shader_compiler"].value_or(s.shader_compiler);
+    // Older builds wrote a fixed boolean even when the user never picked a mode.
+    s.lighting_mode = t["lighting_mode"].value_or(std::string("auto"));
+    if (s.lighting_mode != "dxr" && s.lighting_mode != "raster") s.lighting_mode = "auto";
+    s.raster_bent_normals = t["raster_bent_normals"].value_or(s.raster_bent_normals);
+    s.raster_ssilvb = t["raster_ssilvb"].value_or(s.raster_ssilvb);
+    s.raster_probes = t["raster_probes"].value_or(s.raster_probes);
+    s.raster_sky_ibl = t["raster_sky_ibl"].value_or(s.raster_sky_ibl);
+    s.raster_sssr = t["raster_sssr"].value_or(s.raster_sssr);
+    s.raster_planar = t["raster_planar"].value_or(s.raster_planar);
+    s.raster_hiz = t["raster_hiz"].value_or(s.raster_hiz);
+    s.raster_temporal = t["raster_temporal"].value_or(s.raster_temporal);
+    s.anisotropic_ggx = t["anisotropic_ggx"].value_or(s.anisotropic_ggx);
     s.rt_shadows = t["rt_shadows"].value_or(s.rt_shadows);
     s.rt_shadow_strength = std::min(t["rt_shadow_strength"].value_or(s.rt_shadow_strength), 100u);
     s.rt_soft_shadows = t["rt_soft_shadows"].value_or(s.rt_soft_shadows);
@@ -284,6 +296,16 @@ toml::table Table() {
                   {"texture_dump_sorted", s.texture_dump_sorted},
                   {"texture_dump_format", int64_t(s.texture_dump_format)},
                   {"shader_compiler", s.shader_compiler},
+                  {"lighting_mode", s.lighting_mode},
+                  {"raster_bent_normals", s.raster_bent_normals},
+                  {"raster_ssilvb", s.raster_ssilvb},
+                  {"raster_probes", s.raster_probes},
+                  {"raster_sky_ibl", s.raster_sky_ibl},
+                  {"raster_sssr", s.raster_sssr},
+                  {"raster_planar", s.raster_planar},
+                  {"raster_hiz", s.raster_hiz},
+                  {"raster_temporal", s.raster_temporal},
+                  {"anisotropic_ggx", s.anisotropic_ggx},
                   {"rt_shadows", s.rt_shadows},
                   {"rt_shadow_strength", int64_t(s.rt_shadow_strength)},
                   {"rt_soft_shadows", s.rt_soft_shadows},

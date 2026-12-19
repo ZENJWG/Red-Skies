@@ -38,12 +38,15 @@ class RtGi {
 public:
     using ReleaseFn = std::function<void(Microsoft::WRL::ComPtr<ID3D12Resource>)>;
     // false when the GPU (DXR 1.1, SM 6.5) or DXC cannot
+    void WarmTargets(uint32_t w, uint32_t h, uint32_t divisor) { Ensure(w, h, divisor); }
     void WarmPipelines(DXGI_FORMAT fmt) {
         for (int pass = 0; pass < 3; ++pass) Pipeline(pass, fmt);
+        if (ps_[3]) Pipeline(3, fmt);
     }
     bool Init(ID3D12Device* dev, ID3D12CommandQueue* queue, const DeviceCaps& caps, ReleaseFn release);
 
     struct Params {
+        ID3D12Resource* sky = nullptr; // current HDR environment, valid for this frame
         float inv_vp[16];  // inverse jittered, reversed-depth VP, row major
         float vp[16];      // jittered forward View x Projection, for reprojection
         float eye[3];
@@ -59,7 +62,7 @@ public:
         D3D12_GPU_DESCRIPTOR_HANDLE gpu;
         UINT inc;
     };
-    static constexpr uint32_t kViews = 12;  // descriptors Apply writes, in the bound shader visible heap
+    static constexpr uint32_t kViews = 16;  // descriptors Apply writes, in the bound shader visible heap
 
     // the colour target, in COPY_SOURCE, before Apply
     void CopyColor(ID3D12GraphicsCommandList* cl, ID3D12Resource* colour);
@@ -69,6 +72,7 @@ public:
                DXGI_FORMAT fmt, ID3D12Resource* depth, uint32_t w, uint32_t h, D3D12_GPU_VIRTUAL_ADDRESS tlas,
                D3D12_GPU_VIRTUAL_ADDRESS positions, D3D12_GPU_VIRTUAL_ADDRESS indices, const Params& p);
     const GpuTimer& Timer() const { return timer_; }
+    ID3D12Resource* Probes(uint64_t frame) const { return have_history_ && last_frame_==frame ? probes_[cur_].res.Get() : nullptr; }
     void Reset() { have_history_ = false; }
 
 private:
@@ -86,16 +90,17 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Device> dev_;
     ReleaseFn release_;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;
-    Microsoft::WRL::ComPtr<ID3DBlob> vs_, ps_[3];
+    Microsoft::WRL::ComPtr<ID3DBlob> vs_, ps_[4];
     std::unordered_map<uint32_t, Microsoft::WRL::ComPtr<ID3D12PipelineState>> psos_;
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> rtv_heap_;  // raw, hist 0 1, meta 0 1
     UINT rtv_inc_ = 0;
     Microsoft::WRL::ComPtr<ID3D12Resource> cb_;
     uint8_t* cb_map_ = nullptr;
     uint32_t cb_slot_ = 0;
-    Tex colour_, raw_, hist_[2], meta_[2];
+    Tex probes_[2], colour_, raw_, hist_[2], meta_[2];
     uint32_t divisor_ = 0;
     uint32_t w_ = 0, h_ = 0;  // full resolution the textures are for
+    uint32_t last_options_ = 0;
     bool have_colour_ = false, have_history_ = false;
     int cur_ = 0;
     uint64_t last_frame_ = 0;

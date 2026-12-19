@@ -642,11 +642,22 @@ uint4 matpack(float3 n, float r, float m, float z) {
     return uint4(matoct(n), q.x | (q.y << 16), asuint(z), 1);
 }
 // the sun's GGX highlight on a normal, before Fresnel and colour
-float matggx(float3 n, float3 L, float3 V, float3 H, float rough) {
+float matggx(float3 n, float3 L, float3 V, float3 H, float rough, float3 grain, float metal) {
     float nl = saturate(dot(n, L)), nv = saturate(dot(n, V)) + 1e-3;
     float a = max(rough * rough, 0.012), a2 = a * a;
     float nh = saturate(dot(n, H));
     float dd = nh * nh * (a2 - 1) + 1;
+    // Stretch the GGX distribution along the UV tangent on brushed metals.
+    // Reciprocal axis scales preserve its integrated energy.
+    float3 tangent = grain-n*dot(n,grain);
+    float tt = dot(tangent,tangent);
+    if (metal>0.01 && tt>1e-12) {
+        tangent *= rsqrt(tt);
+        float hx = dot(H,tangent), hy = dot(H,cross(n,tangent));
+        float aspect = 1+0.75*metal*(1-rough);
+        dd = nh*nh*a2+hx*hx/aspect+hy*hy*aspect;
+        dd = max(dd, a2*0.5);
+    }
     float k = (rough + 1) * (rough + 1) / 8;
     return min(a2 / (3.14159 * dd * dd) / (4 * (nv * (1 - k) + k) * (nl * (1 - k) + k)), 60.0) * nl;
 }
@@ -727,10 +738,13 @@ float3 material(float3 col, float2 uv, float4 pos, float fade, SamplerState s0, 
     o += env * wsky * shine;
     // the sun's highlight off the bumps: their tilt on a surface taken as facing the eye, less that flat surface's
     // own highlight, so only the bumps glint
+    float3 dnx = ddx(tilt), dny = ddy(tilt);
+    float variance = min(0.06,0.15*(dot(dnx,dnx)+dot(dny,dny)));
+    rough = sqrt(saturate(rough*rough+variance));
     float3 H = normalize(L + V);
     float3 F = F0 + (1 - F0) * pow(1 - saturate(dot(H, V)), 5);
     float3 Nv = normalize(tilt + V * sqrt(saturate(1 - dot(tilt, tilt))));
-    float g = max(matggx(Nv, L, V, H, rough) - matggx(V, L, V, H, rough), 0);
+    float g = max(matggx(Nv, L, V, H, rough, T, metal*matc[3].w) - matggx(V, L, V, H, rough, T, metal*matc[3].w), 0);
     o += g * F * sunfx2.rgb * lit * shine;
     // the effect lights' normal, in the world
     nw = normalize(Np.x * matc[3].xyz + Np.y * matc[4].xyz + Np.z * matc[5].xyz);

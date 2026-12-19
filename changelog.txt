@@ -1,6 +1,42 @@
 Red Skies changelog
 ==================
 
+1.24.0 (changes since 1.23.1)
+-----------------------------
+
+- Added Raster and DXR lighting modes to Advanced graphics in the launcher
+  and in-game menu. The Active effects row reports GPU time during play.
+  Raster works without hardware ray tracing. DXR requires a compatible GPU.
+- Modern Sky now replaces storm flashes with branching lightning and sparks.
+  Strikes light the clouds, terrain, aircraft and buildings. Thunder keeps
+  its original timing.
+- Rain streaks spread outward during forward flight and change direction
+  as the camera turns or rolls. Nearby drops move faster than distant ones.
+- Reduced DXR shadow popping when the camera turns back toward scenery.
+- Fixed dark triangles on Lost City terrain by detecting damaged texture
+  mip levels while allowing corrected replacements to load.
+- Added a short recovery window for black frames as cinematic bars retract.
+  If the world is also blank, the renderer can briefly reuse the last lit
+  scene during retraction and the first four frames after the bars disappear.
+- Added cascaded sun shadows, XeGTAO ambient occlusion, color bounce, sky
+  lighting and irradiance probes to Raster mode. Water reflections support
+  both FidelityFX screen-space reflections and planar reflections.
+- Precompiled 19 sky and water shaders. Moved setup for shadow casting,
+  irradiance probes, planar reflections and the depth pyramid into loading
+  to reduce stalls on the first mission frame.
+- Extended wave motion onto sloping beaches. Foam, spray and wet sand now
+  follow the moving waterline. Softened underwater light patterns near shore.
+- Fixed free camera selection when several views share the same resolution.
+  The camera now favors the position shared by the world views and skips
+  the overlay at the world origin.
+
+1.23.1 (changes since 1.23.0)
+-----------------------------
+
+    Prevented Direct3D 12 from overwriting texture descriptors still in use. Soft particles now refresh their depth binding after a mid-frame flush.
+    Added checks for failed GPU submissions and device loss. The game logs the failure and exits with an error code before reusing affected frame resources.
+    Added Run-RedSkies-DRED.bat for optional GPU hang diagnostics. It enables GPU breadcrumbs, page fault reports and render pass markers where supported.
+
 1.23.0 (changes since 1.22.1)
 -----------------------------
 

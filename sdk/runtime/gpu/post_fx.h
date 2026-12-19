@@ -116,11 +116,13 @@ private:
     int emitting_ = 0;
 };
 
-// PassN entries: pscontrail, pshaze, psrain, psfocus, psdof, psblur, psbright, psdown, psup, psrays, psexpose,
+// PassN entries: pscontrail, pshaze, pslightning, psrain, psfocus, psdof, psblur, psbright, psdown, psup, psrays, psexpose,
 // pscomposite; constants as D3D12Backend::PostFxApply writes them
 //
 // - Exhaust haze (pshaze): a short tube of hot air behind each plane near the camera, the frame refracted through it
 //   by noise; only what is behind the tube moves.
+// - Lightning (pslightning) uses the storm emitter shared with the cloud march. The depth buffer hides the
+//   bolt and particles behind the scene and supplies surface normals for the flash.
 // - Rain (psrain): surfaces facing up (their facing from the depth) darkened and given a sheen of the sky's colour at
 //   grazing angles; three layers of falling streaks, slanted by the camera's motion, each behind what is nearer.
 // - Depth of field (psfocus, psdof): the distance at the middle of the screen, eased (1 x 1); in a close-up (under

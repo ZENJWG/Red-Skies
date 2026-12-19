@@ -84,6 +84,8 @@ public:
         float ambient[3];  // c6
         float fog[3];      // fog colour, 0 to 1
         float vp[16];      // View x Projection, row major: next frame reprojects with it
+        float storm = 0;
+        float strikeX = 0, strikeZ = 0, strikePower = 0;
         airflow::Volume air; // world-space aircraft/airship wakes
     };
     // kViews descriptors in the shader visible heap for Draw's views
@@ -171,7 +173,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Resource> cb_;  // the cloud constants and the frame's light, kCbSlots of kCbSlotSize
     uint8_t* cb_map_ = nullptr;
     float prev_vp_[16] = {};
-    bool have_prev_ = false;
+    bool have_prev_ = false, had_lightning_ = false;
     bool march_fog_ = false;  // Draw's pass binds the fog target too (the march)
     uint32_t last_frame_ = 0;
     GpuTimer timer_;

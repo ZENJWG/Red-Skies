@@ -45,6 +45,7 @@
 #include "gpu/cinematic_transition.h"
 #include "gpu/hdr_output.h"
 #include "gpu/loading_texture.h"
+#include "gpu/terrain_material.h"
 #include "gpu/gpu_timer.h"
 #include "gpu/modern_sky.h"
 #include "gpu/modern_water.h"
@@ -54,11 +55,16 @@
 #include "gpu/debris.h"
 #include "gpu/pso_cache.h"
 #include "gpu/post_fx.h"
+#include "gpu/rain_motion.h"
+#include "gpu/lightning.h"
 #include "gpu/subtitles.h"
 #include "gpu/upscaler.h"
 #include "gpu/weather.h"
 #include "gpu/rt_shadows.h"
 #include "gpu/rt_gi.h"
+#include "gpu/raster/depth.h"
+#include "gpu/raster/embedded.h"
+#include "gpu/raster/debris.inc"
 #include "gpu/env_reflect.h"
 #include "gpu/ext.h"
 #include "gpu/movies.h"
@@ -778,6 +784,56 @@ float4 psmain(float4 pos : SV_Position) : SV_Target {
 }
 )";
 
+// A single pixel decides whether the final image has gone dark compared
+// with the live scene. No CPU readback or wait on the presentation queue.
+const char* kExitHlsl = R"(
+cbuffer B : register(b1) { float4 box; float4 opts; };
+Texture2D picture : register(t0);
+Texture2D reference : register(t1);
+Texture2D ramp : register(t2);
+SamplerState ls : register(s0);
+float4 vs(uint id : SV_VertexID) : SV_Position {
+    return float4(float2((id << 1) & 2, id & 2) * float2(2,-2) + float2(-1,1),0,1);
+}
+float4 measure(float4 pos : SV_Position) : SV_Target {
+    float dark = 0, lit = 0;
+    [loop] for (uint i=0; i<96; ++i) {
+        float2 uv = 0.1 + 0.8 * (float2(i%12,i/12)+0.5) / float2(12,8);
+        float3 a = picture.SampleLevel(ls,uv,0).rgb;
+        if (opts.x > 0) {
+            int3 index = int3(saturate(a)*255.0+0.5);
+            a = float3(ramp.Load(int3(index.r,0,0)).r, ramp.Load(int3(index.g,0,0)).g,
+                       ramp.Load(int3(index.b,0,0)).b);
+        }
+        float3 b = reference.SampleLevel(ls,uv,0).rgb;
+        dark += max(a.r,max(a.g,a.b)) < 0.045 ? 1 : 0;
+        lit += max(b.r,max(b.g,b.b)) > 0.085 ? 1 : 0;
+    }
+    // Separate tests: the final picture and its own pre-HUD world may
+    // both be blank during the cinematic-to-gameplay handoff.
+    return float4(dark >= 88 ? 1 : 0, lit >= 30 ? 1 : 0, 0, 1);
+}
+float4 remember(float4 pos : SV_Position) : SV_Target {
+    // Preserve the last usable scene across a clear. Alpha marks valid history.
+    if (reference.Load(int3(0,0,0)).g < 0.5) discard;
+    return float4(picture.SampleLevel(ls,pos.xy*opts.zw,0).rgb,1);
+}
+float4 restore(float4 pos : SV_Position) : SV_Target {
+    float2 flags = reference.Load(int3(0,0,0)).rg;
+    if (flags.r < 0.5) discard;
+    float2 uv = (pos.xy-box.xy)*box.zw;
+    if (any(uv<0) || any(uv>1)) discard;
+    if (flags.g < 0.5) {
+        if (opts.y < 0.5) discard;
+        // t2 is the previous scene in this pass, the LUT in measure.
+        float4 prior = ramp.SampleLevel(ls,uv,0);
+        if (prior.a < 0.5) discard;
+        return prior;
+    }
+    return float4(picture.SampleLevel(ls,uv,0).rgb,1);
+}
+)";
+
 const char* kClearHlsl = R"(
 cbuffer B : register(b1) { float4 colour; };
 float4 vs(uint id : SV_VertexID) : SV_Position {
@@ -979,7 +1035,9 @@ struct Tex {
     uint64_t ui_since = 0;
     bool gathered = false;      // those bytes were handed to texturedumper::DumpScreen
     bool cliff = false;
+    bool terrain_base = false;
     uint32_t cloud = 0;
+    unsigned lightning = 0;
     bool propwash = false;      // the game's propwash rings (ripples.tga), replaced by gpu/spray.h's spray
     bool prop_disc = false;     // a spinning propeller's see-through disc (prop.tga and the like): drawn without depth
     bool shore = false;         // the game's shore water (SH_Shore2, SH_waterRampNarrow[_drk]), replaced by the sea
@@ -1057,7 +1115,9 @@ struct DrawTextures {
     float k[4] = {1, 1, 1, 1};  // Extension::Sample's k
     float wide[4] = {};         // host texels per console texel of a target read into a smaller one, 0 otherwise
     bool cliff[4] = {};
-    bool cliff_surface = false;  // known Sea Haven terrain declaration, not foliage or particles
+    bool terrain_base = false;
+    bool cliff_surface = false;  // RSM terrain or the native Sea Haven cliff material
+    unsigned lightning = 0;
     uint32_t cloud[4] = {};
     bool propwash[4] = {};      // Tex::propwash of the stage's texture
     bool prop_disc[4] = {};     // Tex::prop_disc of the stage's texture
@@ -1477,6 +1537,10 @@ private:
     std::unique_ptr<RtShadows> rts_;
     // CPU triangle cache only. No DXR device or acceleration structures needed for shore heights.
     std::unique_ptr<RtShadows> coast_geometry_;
+    bool raster_active_ = false; // fixed for the lifetime of the device pipelines
+    LightingDepth lighting_depth_;
+    bool depth_failure_reported_=false;
+    ID3D12Resource* LightingPyramid(Target* ds);
     std::unique_ptr<RtGi> rtgi_;  // ray traced ambient occlusion and global illumination, after the RT shadows
     bool RtGiOn() const { return rtgi_ && (app::Get().rt_ao || app::Get().rt_gi); }
     void RtGiApply(Target* rt, Target* ds);
@@ -1584,6 +1648,8 @@ private:
     uint32_t weather_tex_ = 0;
     uint64_t weather_sig_ = 0;
     bool weather_init_ = false;
+    bool weather_storm_ = false, weather_auto_ = false;
+    uint32_t weather_cover_ = 0, weather_wind_ = 0;
     float water_night_ = 0.0f, water_night_target_ = 0.0f;
     bool water_night_init_ = false;
     uint64_t water_weather_frame_ = ~uint64_t(0);
@@ -1634,7 +1700,7 @@ private:
         bool have = false, reflected = false;
         Surface rt, zs;
     } water_frame_;
-    bool Reflections() const { return water_on_ && water_ && water_->Reflects() && rts_ && app::Get().rt_reflections; }
+    bool Reflections() const { return water_on_ && water_ && water_->Reflects() && rts_ && app::Get().rt_reflections && (!raster_active_ || app::Get().raster_sssr || app::Get().raster_planar); }
     void WaterReflect();
     bool drawing_2d_ = false;  // the stage textures being bound are a screen space draw's
     // a loading screen shows for few presents (the title is busy loading); a movie frame changes every one
@@ -1679,6 +1745,7 @@ private:
         if (post_frame_.have && !post_frame_.applied) PostFxApply();
         if (spray_frame_.have && !spray_frame_.lens) LensApply();
         // Match the final scene, including all post-upscale effects, before the first guest HUD draw.
+        SaveExitScene();
         CaptureFrameGenWorld();
     }
     bool PostWorldDue(const Surface& rt) const {
@@ -1720,6 +1787,8 @@ private:
     float prev_up_eye_[3] = {}, prev_up_fwd_[3] = {};  // the camera at the last upscale, to tell a cut
     uint32_t up_cuts_ = 0;
     cinematic::Transition cinema_;
+    PerfClock::time_point bars_left_{};
+    bool exit_reset_pending_ = false;
     cinematic::CameraHistory cinema_up_camera_, cinema_sky_camera_, cinema_gi_camera_;
     bool DrawCinematicEdge(const State& s, const Assembled& a);
     struct UpTex {
@@ -1727,6 +1796,13 @@ private:
         uint32_t w = 0, h = 0;
         D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
     } up_depth_, up_motion_, up_out_;
+    UpTex exit_scene_, exit_mask_, exit_history_;
+    uint64_t exit_history_frame_ = ~uint64_t(0);
+    unsigned exit_bridge_ = 0;
+    uint64_t exit_saved_ = ~uint64_t(0);
+    bool exit_guard_ = false, last_bar_faded_ = false;
+    void SaveExitScene();
+    void RestoreExitScene(Target* t, D3D12_CPU_DESCRIPTOR_HANDLE output, bool hudless);
     // the world target while up_out_ stands in for it, and what to put back at the present
     Target* up_swapped_ = nullptr;
     struct {
@@ -1836,6 +1912,8 @@ private:
     double debris_clock_ = -1;
     uint32_t fx_next_id_ = 1;
     void DebrisApply();
+    ID3D12PipelineState* DebrisPipeline(DXGI_FORMAT fmt);
+    bool EnsureBloomTargets(uint32_t width, uint32_t height);
     Surface fx_last_rt_, fx_last_zs_;
     bool fx_occluded_ = false;
     void FxSmooth();
@@ -1885,6 +1963,8 @@ private:
     D3D12_RESOURCE_STATES haze_tex_state_ = D3D12_RESOURCE_STATE_COPY_DEST;
     static constexpr uint32_t kHazes = 16;
     float rain_amount_ = 0;
+    RainMotion rain_motion_;
+    Lightning lightning_;
     // for every draw (DrawConstants::sunfx, sunfx2): the sun on screen, the surface detail and smoke strengths, the
     // sun's colour and how much the camera faces it; from the last frame's camera
     float post_sunfx_[4] = {0, -1, 0, 0}, post_sunfx2_[4] = {1, 1, 1, 0};
@@ -2007,6 +2087,7 @@ private:
         RtShadows::Params p{};
         float sun_col[3] = {1, 1, 1}, ambient[3] = {0.3f, 0.3f, 0.3f};  // c5 c6
     } rts_frame_;
+    uint32_t rt_grace_peak_ = 0;
     uint32_t rt_drawn_frames_ = 0, rt_missing_frames_ = 0, rt_late_frames_ = 0, rt_failure_reports_ = 0;
     void RtCollect(const State& s, const Assembled& a, const Assembled& coast, const DrawShaders& sh, const PsoKey& k, const PixelKey& pk,
                    const DrawTextures& stages);
@@ -2194,6 +2275,8 @@ private:
     static constexpr DXGI_FORMAT kHdrFormat = DXGI_FORMAT_R10G10B10A2_UNORM;
     static constexpr uint32_t kHdrUiRtv = kMaterialRtv + 1;
     static constexpr uint32_t kFgWorldRtv = kHdrUiRtv + 1;
+    static constexpr uint32_t kExitMaskRtv = kFgWorldRtv + 1;
+    static constexpr uint32_t kExitHistoryRtv = kExitMaskRtv + 1;
     bool hdr_ = false; // actual swap chain format, not merely the requested setting
     bool hdr_color_valid_ = true, hdr_wanted_ = false, hdr_failed_ = false;
     bool hdr_metadata_dirty_ = true, hdr_changed_ = false, hdr_fg_reset_pending_ = false;
@@ -2308,13 +2391,28 @@ bool D3D12Backend::Init(uint32_t width, uint32_t height) {
     ImGui_ImplDX12_Init(dev_.Get(), kFrames, DXGI_FORMAT_B8G8R8A8_UNORM, ui_heap_.Get(),
                         ui_heap_->GetCPUDescriptorHandleForHeapStart(), ui_heap_->GetGPUDescriptorHandleForHeapStart());
     LoadSettings();
+    auto& lighting = app::Get();
+    // QueryCaps ran on the final device, including any adapter fallback.
+    raster_active_ = lighting.raster_lighting = !caps_.RayQuery() || lighting.lighting_mode == "raster";
     LogShaderCompiler();
     ChooseShaderCompiler();
-    if (caps_.RayQuery() && dxc::Available()) {
-        rts_ = std::make_unique<RtShadows>();
-        if (!rts_->Init(dev_.Get(), caps_, [this](ComPtr<ID3D12Resource> r) { Release(std::move(r)); })) rts_.reset();
+    if (dxc::Available()) {
+        auto initScene = [this] {
+            rts_ = std::make_unique<RtShadows>();
+            if (!rts_->Init(dev_.Get(), caps_, [this](ComPtr<ID3D12Resource> r) { Release(std::move(r)); }))
+                rts_.reset();
+        };
+        initScene();
+        if (!rts_ && !raster_active_) {
+            LOGR("d3d12: DXR scene initialization failed, retrying with raster lighting");
+            raster_active_ = lighting.raster_lighting = true;
+            initScene();
+        }
         if (rts_) rt_timer_.Init(dev_.Get(), queue_.Get());
     }
+    LOGR("d3d12: lighting preference %s, ray query support %s, active lighting %s",
+         lighting.lighting_mode.c_str(), caps_.RayQuery() ? "yes" : "no",
+         !rts_ ? "unavailable" : raster_active_ ? "Raster" : "DXR");
     rts_on_ = rts_ && app::Get().rt_shadows;
     // A library hit can still take tens of milliseconds in the driver. Overlap
     // pipeline creation with the remaining renderer setup, before any draws.
@@ -2323,7 +2421,7 @@ bool D3D12Backend::Init(uint32_t width, uint32_t height) {
         bool soft = app::Get().rt_soft_shadows && app::Get().rt_shadow_sun_size > 0;
         shadow_job = std::async(std::launch::async, [this, soft] { rts_->WarmPipelines(kBgra, soft); });
     }
-    if (rts_) {
+    if (rts_ && !raster_active_) {
         env_ = std::make_unique<EnvReflect>();
         if (!env_->Init(dev_.Get(), caps_, [this](ComPtr<ID3D12Resource> r) { Release(std::move(r)); })) env_.reset();
     }
@@ -2334,9 +2432,9 @@ bool D3D12Backend::Init(uint32_t width, uint32_t height) {
         if (!rtgi_->Init(dev_.Get(), queue_.Get(), caps_, [this](ComPtr<ID3D12Resource> r) { Release(std::move(r)); }))
             rtgi_.reset();
     }
-    LOGR("d3d12: ray traced ambient occlusion %s, global illumination %s",
+    LOGR("d3d12: %s ambient occlusion %s, global illumination %s", raster_active_ ? "raster" : "ray traced",
          rtgi_ ? (app::Get().rt_ao ? "on" : "off") : "unavailable", rtgi_ ? (app::Get().rt_gi ? "on" : "off") : "unavailable");
-    LOGR("d3d12: ray traced shadows %s", rts_on_ ? "on" : rts_ ? "off (F4 turns them on)" : "unavailable");
+    LOGR("d3d12: %s shadows %s", raster_active_ ? "cascaded" : "ray traced", rts_on_ ? "on" : rts_ ? "off (F4 turns them on)" : "unavailable");
     PublishRtStatus();
     if (dxc::Available()) {
         sky_ = std::make_unique<ModernSky>();
@@ -2360,13 +2458,30 @@ bool D3D12Backend::Init(uint32_t width, uint32_t height) {
     auto warm_start = PerfClock::now();
     if (RtGiOn()) rtgi_->WarmPipelines(kBgra);
     if (EnvReflections()) env_->WarmPipelines(kBgra);
-    if (water_on_) water_->WarmPipelines(kBgra, Reflections());
+    if (water_on_) water_->WarmPipelines(kBgra, Reflections(), raster_active_ && app::Get().raster_planar);
+    if (raster_active_ && app::Get().raster_hiz && (RtGiOn() || Reflections()))
+        lighting_depth_.Init(dev_.Get());
     if (shadow_job.valid()) shadow_job.get();
     if (sky_job.valid()) sky_job.get();
     LOGR("mission pipelines: completed before first frame, %.1f ms after water setup", PerfMs(warm_start));
     // Compile the actual cinematic blend pipelines before the first native bar draw.
     EnsurePassPipeline(kCinematicHlsl, "psmain", kBgra, 1.0f);
     EnsurePassPipeline(kCinematicHlsl, "psmain", DXGI_FORMAT_R8G8B8A8_UNORM, 1.0f);
+    EnsurePassPipeline(kExitHlsl, "measure", kBgra, -1);
+    EnsurePassPipeline(kExitHlsl, "restore", kBgra, -1);
+    EnsurePassPipeline(kExitHlsl, "remember", kBgra, -1);
+    // Opening explosions use a distinct premultiplied PSO and the lighting
+    // pass may need the ray-query shader before the first visible frame.
+    const auto& effects = app::Get();
+    if (effects.effect_lights) {
+        EnsurePassPipeline(kFxLightHlsl, "psmain", kBgra, -1);
+        if (dxc_ && !raster_active_ && rts_ && RtScene())
+            EnsurePassPipeline(kFxLightRtHlsl.c_str(), "psmain", kBgra, -1, "ps_6_5");
+        if (effects.explosion_debris) {
+            DebrisPipeline(kBgra);
+            DebrisPipeline(DXGI_FORMAT_R8G8B8A8_UNORM);
+        }
+    }
     ApplySettings();  // the upscaler's render scale
     AdvanceJitter();
     if (UpscaleOn()) {
@@ -2491,7 +2606,7 @@ void D3D12Backend::CreateBackBufferViews() {
 void D3D12Backend::CreateHeaps() {
     srv_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSrvCount, true, srv_heap_);
     smp_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, kSamplerCount, true, smp_heap_);
-    rtv_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kFgWorldRtv + 1, false, rtv_heap_);  // includes HDR UI and the cinematic FG scene target
+    rtv_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kExitHistoryRtv + 1, false, rtv_heap_);  // includes HDR UI and the cinematic FG scene target
 
     dsv_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, kDsvCount, false, dsv_heap_);
     CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 3, true, ui_heap_);
@@ -3099,7 +3214,7 @@ ID3DBlob* D3D12Backend::CompileLater(uint64_t key, const std::string&, const std
         job.job = std::async(std::launch::async, [src = std::move(src), m = std::string(model), hash] {
             std::string why;
             ComPtr<ID3DBlob> code;
-            code.Attach(dxc::Compile(src, "main", m.c_str(), why));
+            code.Attach(dxc::Compile(src, "main", m.c_str(), why, true));
             if (code) shader_cache::Save(hash, true, code.Get());
             return code;
         });
@@ -3155,7 +3270,7 @@ void D3D12Backend::WarmShaders() {
             const char* entry;
         };
         const Job jobs[] = {{kPostHlsl, "vs"},        {kPostHlsl, "pscontrail"}, {kPostHlsl, "pshaze"},
-                            {kPostHlsl, "psrain"},    {kPostHlsl, "psfocus"},    {kPostHlsl, "psdof"},
+                            {kPostHlsl, "pslightning"}, {kPostHlsl, "psrain"},    {kPostHlsl, "psfocus"},    {kPostHlsl, "psdof"},
                             {kPostHlsl, "psblur"},    {kPostHlsl, "psbright"},   {kPostHlsl, "psdown"},
                             {kPostHlsl, "psup"},      {kPostHlsl, "psrays"},     {kPostHlsl, "psexpose"},
                             {kPostHlsl, "pscomposite"}, {kSprayHlsl, "vs"},      {kSprayHlsl, "psmain"},
@@ -3174,7 +3289,7 @@ void D3D12Backend::WarmShaders() {
                 continue;
             }
             std::string why;
-            if (ID3DBlob* b = dxc::Compile(src, j.entry, model, why)) {
+            if (ID3DBlob* b = dxc::Compile(src, j.entry, model, why, true)) {
                 shader_cache::Save(hash, true, b);
                 b->Release();
                 made++;
@@ -3970,14 +4085,23 @@ ID3D12Resource* D3D12Backend::BindGuestTexture(const State& s, int stage, const 
             constexpr uint64_t kPropKeys[] = {0x9355b7dea59a4e9eull, 0xa6d00fb09ad9163dull, 0x49330834686d838full,
                                               0xd67373d4fe6232ceull};
             tx.cliff = false;
+            tx.terrain_base = false;
             tx.cloud = 0;
+            tx.lightning = 0;
+            if (d.format == 0x0C && !d.cube && d.depth <= 1 && d.width == d.height &&
+                (d.width == 128 || d.width == 256)) {
+                const auto key = texturedumper::KeyOf(d, p, nullptr);
+                if (key == 0x4e9ee166e6bc762aull) tx.lightning = 1; // LightningFlash
+                if (key == 0xf10ea38bee496298ull) tx.lightning = 2; // LightningBolt
+            }
             tx.propwash = tx.shore = tx.shore_foam = tx.prop_disc = false;
             if (d.format == 0x0F && !d.cube && d.depth <= 1 &&
                 ((d.width == 128 && d.height == 128) || (d.width == 256 && d.height == 256) ||
                  (d.width == 32 && d.height == 512) || (d.width == 512 && d.height == 1024) ||
-                 (d.width == d.height && (d.width == 64 || d.width == 512)))) {
+                 (d.width == d.height && (d.width == 64 || d.width == 512 || d.width == 1024)))) {
                 uint64_t k = texturedumper::KeyOf(d, p, nullptr);
-                tx.cliff = k == 0x683ce366677e5931ull;  // sh_valcano.tga
+                tx.terrain_base = terrain::DamagedMip(k) != 0;
+                tx.cliff = tx.terrain_base || k == 0x683ce366677e5931ull;  // terrain or sh_valcano.tga
                 // Original DXT5 identities survive texture pack replacement.
                 constexpr uint64_t clouds[] = {0x0a37c355776f9105ull, 0x98556debbe2f6f5full,
                                                 0xff59058777123ad7ull, 0x801cebc556fbf879ull};
@@ -4029,7 +4153,19 @@ ID3D12Resource* D3D12Backend::BindGuestTexture(const State& s, int stage, const 
     stages.mat[stage] = tx.mat;
     stages.mask[stage] = &tx.mask;
     stages.cliff[stage] = tx.cliff;
+    if (tx.terrain_base) {
+        stages.terrain_base = true;
+        const unsigned source = tx.swap ? 2 : (texturedumper::Replacing() ? 1 : 0);
+        static unsigned last_source = ~0u;
+        if (source != last_source) {
+            LOGR("terrain: base %s, %u mips, texture replacements %s, mesh replacements %s",
+                 tx.swap ? "replacement" : "native", drawn.levels, texturedumper::Replacing() ? "on" : "off",
+                 app::Get().custom_meshes ? "on" : "off");
+            last_source = source;
+        }
+    }
     stages.cloud[stage] = tx.cloud;
+    if (tx.lightning) stages.lightning = tx.lightning;
     stages.propwash[stage] = tx.propwash;
     stages.prop_disc[stage] = tx.prop_disc;
     stages.movie[stage] = (d.format == 0x1E || d.format == 0x12) && movies::IsMovie(d.width, d.height);
@@ -4358,6 +4494,7 @@ void D3D12Backend::EnsureVertexShader(const State& s, const Assembled& a, DrawSh
 }
 
 bool D3D12Backend::BindStageTexturesAndTargets(const State& s, DrawTextures& stages) {
+    SpanScope span_{this, "texture binding incl. creation"};
     draw_rt_ = bound_rt_;
     draw_ds_ = bound_ds_;
     {
@@ -4785,7 +4922,7 @@ void D3D12Backend::UploadConstants(const State& s, const DrawShaders& sh, const 
         c.jitter[2] = 1;
         if (stages.cliff_surface) {
             static bool reported = false;
-            if (!reported) LOGR("terrain stability: Sea Haven mesh depth matched RT camera");
+            if (!reported) LOGR("terrain stability: mesh depth matched RT camera");
             reported = true;
         }
     }
@@ -5645,7 +5782,7 @@ void D3D12Backend::RtCollect(const State& s, const Assembled& a, const Assembled
     // alpha tested draw with cut out texels (trees, foliage, fences) goes in with its texture's mask; blended
     // without an alpha test (smoke, glass, effects) it stays out
     std::shared_ptr<const CutoutMask> mask;
-    // Sea Haven cliff alpha mixes terrain layers. Using it as a foliage mask
+    // Terrain alpha mixes surface layers. Using it as a foliage mask
     // punches holes in the shadow caster even on solid, depth-writing rock.
     const bool rock = stages.cliff_surface;
     if (!rock && (k.blend || pk.alphatest) && stages.cutout[0] != 0) {
@@ -5655,7 +5792,7 @@ void D3D12Backend::RtCollect(const State& s, const Assembled& a, const Assembled
     if (rts_frame_.have && s.rt.data != rts_frame_.rt.data) return;
     const bool want_coast = water_on_ && !mask && presents_ % std::max(1u, app::Get().coast_collect_interval) == 0 &&
                             (!water_frame_.have || s.rt.data == water_frame_.rt.data);
-    const bool want_rt = RtScene() && !rts_frame_.applied && (!mask || app::Get().rt_cutout_geometry);
+    const bool want_rt = RtScene() && !rts_frame_.applied && (!mask || (!raster_active_ && app::Get().rt_cutout_geometry));
     if (!want_coast && !want_rt) return;
     auto reg = [&](int d3d) -> const std::array<float, 4>& { return s.vsc[size_t(96 + d3d)]; };
     float world[16];
@@ -5670,7 +5807,7 @@ void D3D12Backend::RtCollect(const State& s, const Assembled& a, const Assembled
     // Cutout foliage is not solid land. Do not change the RT cache or its camera.
     if (want_coast) {
         if (!coast_geometry_) coast_geometry_ = std::make_unique<RtShadows>();
-        coast_geometry_->AddDraw(coast, world);
+        coast_geometry_->AddDraw(coast, world, nullptr, nullptr, true);
     }
     if (!want_rt) return;
     if (!rts_frame_.have) {
@@ -5805,17 +5942,20 @@ void D3D12Backend::MistUpdate() {
     if (!WorldCamera(vp, inv, eye)) return;
     // the field spans 6144 units: a tenth of it moved before it is made again around the camera
     if (!FieldStale(mist_at_, eye[0], eye[2], 600.0f, anim_seconds_, nullptr)) return;
-    auto tris = std::make_shared<std::vector<float>>();
-    rts_->StaticTriangles(eye[0], eye[2], MistField::kN * 24.0f * 0.72f, *tris);
-    if (tris->empty()) return;
-    if (!FieldStale(mist_at_, eye[0], eye[2], 600.0f, anim_seconds_, tris.get())) return;
-    float x = eye[0], z = eye[2];
-    mist_job_ = std::async(std::launch::async, [tris, x, z] { return BuildMistField(*tris, x, z); });
+    auto snapshot = rts_->SnapshotMist(eye[0], eye[2], MistField::kN * 24.0f * 0.72f);
+    if (!snapshot.floats) return;
+    const float x = eye[0], z = eye[2], dx = x - mist_at_.x, dz = z - mist_at_.z;
+    if (mist_at_.built && dx*dx + dz*dz <= 600.0f*600.0f && snapshot.floats == mist_at_.tris) return;
+    mist_at_ = {x, z, snapshot.floats, true, 0, mist_at_.check};
+    mist_job_ = std::async(std::launch::async, [snapshot = std::move(snapshot), x, z] {
+        return BuildMistField(snapshot.Expand(), x, z);
+    });
 }
 
 // the modern water's shore map, every second around the camera: the surf's depth and the land near it, fixed to
 // the world rather than read from the screen
 void D3D12Backend::ShoreUpdate() {
+    SpanScope span_{this, "shore update"};
     auto* geometry = coast_geometry_.get();
     if (!water_ || !water_on_ || !geometry || !water_frame_.have) return;
     if (shore_job_.valid()) {
@@ -5851,7 +5991,15 @@ void D3D12Backend::SkyWeather(const State& s) {
     if (s.textures[0] && Describe(s.textures[0], d) && !d.cube && d.depth == 1) {
         const FormatInfo& fi = Format(d.format);
         uint64_t sig = MemSig(d.data, TotalSize(d));
-        if (d.data != weather_tex_ || sig != weather_sig_) {
+        const auto& settings = app::Get();
+        const bool automatic = settings.weather == "auto";
+        const bool storm = automatic && kernel::g_level_thunderstorm.load();
+        if (d.data != weather_tex_ || sig != weather_sig_ || storm != weather_storm_ ||
+            automatic != weather_auto_ || weather_cover_ != settings.cloud_coverage || weather_wind_ != settings.water_wind) {
+            weather_storm_ = storm;
+            weather_auto_ = automatic;
+            weather_cover_ = settings.cloud_coverage;
+            weather_wind_ = settings.water_wind;
             weather_tex_ = d.data;
             weather_sig_ = sig;
             StagePalette palette;
@@ -5893,6 +6041,13 @@ void D3D12Backend::SkyWeather(const State& s) {
             pano_ = std::move(pano);
             pano_mapped_ = pano_yaw_set_ = false;
             weather_target_ = WeatherFromSky(st);
+            if (storm && weather_target_.have && weather_target_.night > 0.5f) {
+                auto& wx = weather_target_;
+                wx.overcast = 1.0f;
+                wx.coverage = std::max(wx.coverage, 0.98f);
+                wx.wind = std::clamp(float(settings.water_wind) * 1.5f, 12.0f, 30.0f);
+                LOGR("weather: Sea Haven night thunderstorm, dense low clouds");
+            }
             const Weather& w = weather_target_;
             if (st.ok)
                 LOGR("weather: level sky %08X %ux%u, overhead %.2f %.2f %.2f, horizon %.2f %.2f %.2f, spread %.3f: "
@@ -6196,6 +6351,10 @@ void D3D12Backend::SkyDraw(const State& s, const Assembled& a) {
             world[r * 4 + c] = reg(14 + r)[size_t(c)];
         }
     ModernSky::Params p{};
+    p.storm = weather_.night * weather_.overcast;
+    p.strikeX = lightning_.x;
+    p.strikeZ = lightning_.z;
+    p.strikePower = lightning_.energy;
     if (!Invert4(world, inv_world)) return;
     MatMul(wvp, inv_world, vp);
     if (!Invert4(vp, p.inv_vp)) return;
@@ -6392,11 +6551,65 @@ bool D3D12Backend::WaterDraw(const State& s, const Assembled& a) {
 }
 
 // the water's ray traced reflections, into the scene the RT pass just built
+ID3D12Resource* D3D12Backend::LightingPyramid(Target* ds) {
+    if (!raster_active_ || !app::Get().raster_hiz || ds->w<16 || ds->h<16) return nullptr;
+    auto& z = lighting_depth_;
+    if (z.frame==frame_ && z.source==ds->res.Get()) return z.map.Get();
+    if (!z.pipeline && !z.Init(dev_.Get())) {
+        if (!depth_failure_reported_) LOGE("raster Hi-Z: pipeline creation failed, using original depth");
+        depth_failure_reported_=true;
+        return nullptr;
+    }
+    if (z.map && (z.map->GetDesc().Width!=ds->w || z.map->GetDesc().Height!=ds->h))
+        Release(std::move(z.map));
+    if (!z.map) {
+        D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+        D3D12_RESOURCE_DESC d{};
+        d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        d.Width=ds->w; d.Height=ds->h; d.DepthOrArraySize=1; d.MipLevels=5;
+        d.Format=DXGI_FORMAT_R32_FLOAT;
+        d.SampleDesc.Count=1;
+        d.Flags=D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        if (FAILED(dev_->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&d,
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,nullptr,IID_PPV_ARGS(&z.map)))) {
+            if (!depth_failure_reported_) LOGE("raster Hi-Z: allocation failed, using original depth");
+            depth_failure_reported_=true;
+            return nullptr;
+        }
+    }
+    uint32_t slot=AllocSrvSlots(6);
+    D3D12_SHADER_RESOURCE_VIEW_DESC v{};
+    v.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;
+    v.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    v.Format=DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
+    v.Texture2D.MipLevels=1;
+    dev_->CreateShaderResourceView(ds->res.Get(),&v,Cpu(srv_heap_.Get(),slot,srv_inc_));
+    for (UINT k=0;k<5;++k) {
+        D3D12_UNORDERED_ACCESS_VIEW_DESC u{};
+        u.ViewDimension=D3D12_UAV_DIMENSION_TEXTURE2D;
+        u.Format=DXGI_FORMAT_R32_FLOAT;
+        u.Texture2D.MipSlice=k;
+        dev_->CreateUnorderedAccessView(z.map.Get(),nullptr,&u,Cpu(srv_heap_.Get(),slot+1+k,srv_inc_));
+    }
+    Transition(ds->res.Get(),ds->state,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    D3D12_RESOURCE_STATES state=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    Transition(z.map.Get(),state,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    cl_->SetComputeRootSignature(z.root.Get());
+    cl_->SetPipelineState(z.pipeline.Get());
+    cl_->SetComputeRootDescriptorTable(0,Gpu(srv_heap_.Get(),slot,srv_inc_));
+    cl_->Dispatch((ds->w+15)/16,(ds->h+15)/16,1);
+    Transition(z.map.Get(),state,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    Transition(ds->res.Get(),ds->state,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    z.frame=frame_;
+    z.source=ds->res.Get();
+    return z.map.Get();
+}
+
 void D3D12Backend::WaterReflect() {
     SpanScope span_{this, "water reflections"};
     water_frame_.reflected = true;
-    RtShadows::Scene scene;
-    if (!Reflections() || !rts_->Built(scene)) return;
+    RtShadows::Scene scene{};
+    if (!Reflections() || (!raster_active_ && !rts_->Built(scene))) return;
     Target* rt = FindTarget(water_frame_.rt, false);
     Target* ds = FindTarget(water_frame_.zs, true);
     if (!rt || !ds || !rt->res || !ds->res || rt->w != ds->w || rt->h != ds->h) return;
@@ -6404,10 +6617,12 @@ void D3D12Backend::WaterReflect() {
     water_->CopyColor(cl_.Get(), rt->res.Get());
     Transition(rt->res.Get(), rt->state, D3D12_RESOURCE_STATE_RENDER_TARGET);
     Transition(ds->res.Get(), ds->state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    auto* pyramid = LightingPyramid(ds);
     uint32_t slot = AllocSrvSlots(ModernWater::kReflectViews);
     ModernWater::Views views{Cpu(srv_heap_.Get(), slot, srv_inc_), Gpu(srv_heap_.Get(), slot, srv_inc_), srv_inc_};
-    water_->Reflect(cl_.Get(), uint32_t(frame_), views, View(*rt), rt->fmt, ds->res.Get(), rt->w, rt->h, scene.tlas,
-                    scene.positions, scene.indices);
+    const UINT mirrorCount = raster_active_ && app::Get().raster_planar ? rts_->MirrorGeometry(scene) : 0;
+    water_->Reflect(cl_.Get(), uint32_t(frame_), views, View(*rt), rt->fmt, pyramid ? pyramid : ds->res.Get(), rt->w, rt->h, scene.tlas,
+                    scene.positions, scene.indices, mirrorCount, rtgi_ && app::Get().raster_probes && app::Get().rt_gi ? rtgi_->Probes(presents_) : nullptr);
     cl_->SetGraphicsRootSignature(root_.Get());
     binds_ = {};
     bound_rt_ = bound_ds_ = nullptr;
@@ -6497,7 +6712,7 @@ uint32_t D3D12Backend::EnvStage(const State& s, const Assembled& a, const DrawSh
 void D3D12Backend::EnvApply() {
     SpanScope span_{this, "reflections"};
     env_frame_.applied = true;
-    RtShadows::Scene scene;
+    RtShadows::Scene scene{};
     if (!EnvReflections() || !rts_frame_.have || !env_->Drawn(frame_) || !rts_->Built(scene)) return;
     Target* rt = FindTarget(rts_frame_.rt, false);
     Target* ds = FindTarget(rts_frame_.zs, true);
@@ -6672,10 +6887,11 @@ void D3D12Backend::RtApply() {
 // ambient occlusion and bounce light, into the scene RtApply just built (rt in RENDER_TARGET, ds a shader resource)
 void D3D12Backend::RtGiApply(Target* rt, Target* ds) {
     SpanScope span_{this, "ray traced light"};
-    RtShadows::Scene scene;
-    if (!rts_->Built(scene)) return;
+    RtShadows::Scene scene{};
+    if (!raster_active_ && !rts_->Built(scene)) return;
     const auto& set = app::Get();
     RtGi::Params gp;
+    if (raster_active_ && set.raster_sky_ibl && sky_on_ && sky_) gp.sky = sky_->Env(uint32_t(frame_));
     std::memcpy(gp.inv_vp, rts_frame_.p.inv_depth_vp, sizeof(gp.inv_vp));
     std::memcpy(gp.vp, rts_frame_.p.depth_vp, sizeof(gp.vp));
     for (int c = 0; c < 3; c++) {
@@ -6693,9 +6909,10 @@ void D3D12Backend::RtGiApply(Target* rt, Target* ds) {
     rtgi_->CopyColor(cl_.Get(), rt->res.Get());
     Transition(rt->res.Get(), rt->state, D3D12_RESOURCE_STATE_RENDER_TARGET);
     Transition(ds->res.Get(), ds->state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    auto* pyramid = LightingPyramid(ds);
     uint32_t slot = AllocSrvSlots(RtGi::kViews);
     RtGi::Views views{Cpu(srv_heap_.Get(), slot, srv_inc_), Gpu(srv_heap_.Get(), slot, srv_inc_), srv_inc_};
-    rtgi_->Apply(cl_.Get(), presents_, views, View(*rt), rt->fmt, ds->res.Get(), rt->w, rt->h, scene.tlas,
+    rtgi_->Apply(cl_.Get(), presents_, views, View(*rt), rt->fmt, pyramid ? pyramid : ds->res.Get(), rt->w, rt->h, scene.tlas,
                  scene.positions, scene.indices, gp);
 }
 
@@ -7229,7 +7446,7 @@ void D3D12Backend::FxApply() {
     ID3D12Resource* srcs[3] = {colour, ds->res.Get(), fx_tex_.Get()};
     DXGI_FORMAT fmts[3] = {rt->fmt, DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS, DXGI_FORMAT_R32G32B32A32_FLOAT};
     // with the ray traced scene of this frame (built for the shadows, reflections or GI): lights are occluded
-    RtShadows::Scene scene;
+    RtShadows::Scene scene{};
     bool rt_ok = dxc_ && rts_ && RtScene() && rts_frame_.applied && rts_->Built(scene) && scene.tlas;
     {
         uint32_t slot = AllocSrvSlots(1);
@@ -7409,6 +7626,52 @@ void D3D12Backend::SprayApply() {
     bound_rt_ = bound_ds_ = nullptr;
 }
 
+bool D3D12Backend::EnsureBloomTargets(uint32_t width, uint32_t height) {
+    constexpr DXGI_FORMAT kF16 = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    constexpr auto kRt = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    const uint32_t divisor=effects_budget::Divisor(app::Get().post_divisor);
+    uint32_t w = std::max(1u, width / divisor), h = std::max(1u, height / divisor);
+    bool ok = true;
+    for (int i = 0; i < 6; i++) {
+        ok = ok && EnsureUpTex(post_lv_[i], kF16, w, h, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, kRt);
+        if (i >= 1 && i <= 4) ok = ok && EnsureUpTex(post_up_[i - 1], kF16, w, h, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, kRt);
+        if (i == 1) ok = ok && EnsureUpTex(post_rays_, kF16, w, h, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, kRt);
+        w = std::max(1u, w / 2), h = std::max(1u, h / 2);
+    }
+    return ok;
+}
+
+ID3D12PipelineState* D3D12Backend::DebrisPipeline(DXGI_FORMAT fmt) {
+    uint64_t key = Hash(kDebrisHlsl, std::strlen(kDebrisHlsl), uint64_t(fmt) << 3 | 5);
+    auto& slot = blit_psos_[key];
+    if (!slot) {
+        ID3DBlob *vs, *ps;
+        ComPtr<ID3DBlob> embeddedVs, embeddedPs;
+        if (dxc_) {
+            embeddedVs.Attach(RasterBlob(debris_vs));
+            embeddedPs.Attach(RasterBlob(debris_psmain));
+            vs = embeddedVs.Get();
+            ps = embeddedPs.Get();
+        } else {
+            CompileVsPs(kDebrisHlsl, "psmain", vs, ps);
+        }
+        if (!vs || !ps) return nullptr;
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC d = FullScreenPipelineDesc(vs, ps, fmt);
+        auto& b = d.BlendState.RenderTarget[0];
+        b.BlendEnable = TRUE;  // premultiplied: glowing ones add (alpha 0), smoke covers; the target keeps its alpha
+        b.SrcBlend = D3D12_BLEND_ONE;
+        b.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+        b.SrcBlendAlpha = D3D12_BLEND_ZERO;
+        b.DestBlendAlpha = D3D12_BLEND_ONE;
+        b.BlendOp = b.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+        if (FAILED(CreatePipelineCached(dev_.Get(), d, &slot))) {
+            LOG_FIRST(2, "debris: pipeline creation failed");
+            return nullptr;
+        }
+    }
+    return slot.Get();
+}
+
 // the explosions' and fires' sparks, embers and smoke (gpu/debris.h): moved on by the game's time (still while it is
 // paused), then drawn as camera facing quads over the fogged world, soft against its depth
 void D3D12Backend::DebrisApply() {
@@ -7454,29 +7717,8 @@ void D3D12Backend::DebrisApply() {
     Target* ds = FindTarget(post ? post_frame_.zs : spray_frame_.zs, true);
     if (!rt || !ds || !rt->res || !ds->res) return;
     if (rt != up_swapped_ && (rt->w != ds->w || rt->h != ds->h)) return;
-    ID3D12PipelineState* pso = nullptr;
-    {
-        uint64_t key = Hash(kDebrisHlsl, std::strlen(kDebrisHlsl), uint64_t(rt->fmt) << 3 | 5);
-        auto& slot = blit_psos_[key];
-        if (!slot) {
-            ID3DBlob *vs, *ps;
-            CompileVsPs(kDebrisHlsl, "psmain", vs, ps);
-            if (!vs || !ps) return;
-            D3D12_GRAPHICS_PIPELINE_STATE_DESC d = FullScreenPipelineDesc(vs, ps, rt->fmt);
-            auto& b = d.BlendState.RenderTarget[0];
-            b.BlendEnable = TRUE;  // premultiplied: glowing ones add (alpha 0), smoke covers; the target keeps its alpha
-            b.SrcBlend = D3D12_BLEND_ONE;
-            b.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
-            b.SrcBlendAlpha = D3D12_BLEND_ZERO;
-            b.DestBlendAlpha = D3D12_BLEND_ONE;
-            b.BlendOp = b.BlendOpAlpha = D3D12_BLEND_OP_ADD;
-            if (FAILED(CreatePipelineCached(dev_.Get(), d, &slot))) {
-                LOG_FIRST(2, "debris: pipeline creation failed");
-                return;
-            }
-        }
-        pso = slot.Get();
-    }
+    auto* pso = DebrisPipeline(rt->fmt);
+    if (!pso) return;
     constexpr uint32_t kFloats = (Debris::kHeader + Debris::kMax * 4) * 4;
     Alloc cb = Upload(kFloats * sizeof(float), 256);
     float* p = reinterpret_cast<float*>(cb.cpu);
@@ -7635,7 +7877,7 @@ void D3D12Backend::LensApply() {
 
 bool D3D12Backend::PostFxWanted() const {
     const app::Settings& st = app::Get();
-    return st.motion_blur || st.bloom || st.lens_flare || st.auto_exposure || st.contrails || st.god_rays ||
+    return (st.modern_sky && kernel::g_level_lightning.load()) || st.motion_blur || st.bloom || st.lens_flare || st.auto_exposure || st.contrails || st.god_rays ||
            st.smoke_lighting || st.surface_detail || st.depth_of_field || st.rain != "off" || st.exhaust_haze ||
            st.film_look != "off" || st.film_grain || st.vignette || st.region_grade || st.lens_softness ||
            st.shockwaves || st.material_maps;
@@ -7936,6 +8178,7 @@ void D3D12Backend::PostFxApply() {
             mat_cam_[2][a] = ax[a][1];
             for (int c = 0; c < 3; c++) mat_cam_[3 + a][c] = ax[a][c];
         }
+        mat_cam_[3][3] = st.anisotropic_ggx ? 1.0f : 0.0f;
         mat_cam_[1][3] = float(st.material_bumps) / 100.0f;
         mat_cam_[2][3] = float(st.material_shine) / 100.0f;
         mat_cam_ok_ = rl > 1e-6f && ul > 1e-6f && fl > 1e-6f;
@@ -8057,32 +8300,44 @@ void D3D12Backend::PostFxApply() {
         }
     }
 
+    // Light the resolved world before rain, lens effects, bloom and the HUD.
+    if (lightning_.energy > 0) {
+        Resolve(*rt);
+        if (ID3D12Resource* colour = Feedback(*rt)) {
+            Transition(rt->res.Get(), rt->state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            float p[32] = {};
+            std::memcpy(p, inv, sizeof(inv));
+            std::memcpy(p+16, eye, sizeof(eye));
+            p[19] = lightning_.energy;
+            p[20] = 1.f/rt->w; p[21] = 1.f/rt->h; p[22] = sx; p[23] = sy;
+            p[24] = lightning_.x; p[25] = lightning_.height; p[26] = lightning_.z; p[27] = lightning_.age;
+            p[28] = lightning_.nx; p[29] = lightning_.nz; p[30] = float(lightning_.seed % 997);
+            ID3D12Resource* srcs[3] = {colour, ds->res.Get(), nullptr};
+            DXGI_FORMAT fmts[3] = {rt->fmt, kDepthSrv, kBgra};
+            PassN(kPostHlsl, "pslightning", rt->fmt, View(*rt), rt->w, rt->h, srcs, fmts, p, 32, -1);
+        }
+    }
+
     // ---- rain: auto in stormy, overcast skies (the level's sky panorama), eased over a few seconds
     {
         float want = st.rain == "on" ? 1.0f
                      : st.rain == "off" ? 0.0f
                      : weather_.have ? std::clamp((weather_.overcast - 0.5f) / 0.3f, 0.0f, 1.0f) : 0.0f;
         rain_amount_ += (want - rain_amount_) * (1 - std::exp(-dt * 0.5f));
+        if (rain_amount_ <= 0.01f) rain_motion_.active = false;
         if (rain_amount_ > 0.01f) {
             Resolve(*rt);
             if (ID3D12Resource* colour = Feedback(*rt)) {
                 Transition(rt->res.Get(), rt->state, D3D12_RESOURCE_STATE_RENDER_TARGET);
-                float p[32] = {};
+                float p[56] = {};
                 std::memcpy(p, inv, sizeof(inv));
                 p[16] = eye[0], p[17] = eye[1], p[18] = eye[2], p[19] = rain_amount_;
                 p[20] = 1.0f / float(rt->w), p[21] = 1.0f / float(rt->h), p[22] = sx, p[23] = sy;
-                float slant = 0;
-                if (post_have_prev_) {  // the rain slants against the camera's sideways motion
-                    float rl = std::max(std::sqrt(vp[0] * vp[0] + vp[1] * vp[1] + vp[2] * vp[2]), 1e-6f);
-                    float side = ((eye[0] - post_prev_eye_[0]) * vp[0] + (eye[1] - post_prev_eye_[1]) * vp[1] +
-                                  (eye[2] - post_prev_eye_[2]) * vp[2]) / rl / dt;
-                    slant = std::clamp(-side * 0.004f, -0.6f, 0.6f);
-                }
-                p[24] = float(std::fmod(anim_seconds_, 1000.0)), p[25] = slant, p[26] = 0, p[27] = aspect;
+                rain_motion_.Update(vp, eye, post_prev_eye_, dt, aspect, cut, p);
                 for (int c = 0; c < 3; c++) p[28 + c] = std::pow(std::clamp(weather_.horizon[c], 0.0f, 1.0f), 2.2f);
                 ID3D12Resource* srcs[3] = {colour, ds->res.Get(), nullptr};
                 DXGI_FORMAT fmts[3] = {rt->fmt, kDepthSrv, kBgra};
-                PassN(kPostHlsl, "psrain", rt->fmt, View(*rt), rt->w, rt->h, srcs, fmts, p, 32, -1);
+                PassN(kPostHlsl, "psrain", rt->fmt, View(*rt), rt->w, rt->h, srcs, fmts, p, 56, -1);
             }
         }
     }
@@ -8190,15 +8445,7 @@ void D3D12Backend::PostFxApply() {
         constexpr uint32_t kBase = kRtvCount + kFrames + 7;
         constexpr auto kRt = D3D12_RESOURCE_STATE_RENDER_TARGET;
         constexpr auto kSrv = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-        const uint32_t divisor=effects_budget::Divisor(st.post_divisor);
-        uint32_t w = std::max(1u, rt->w / divisor), h = std::max(1u, rt->h / divisor);
-        bool ok = true;
-        for (int i = 0; i < 6; i++) {
-            ok = ok && EnsureUpTex(post_lv_[i], kF16, w, h, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, kRt);
-            if (i >= 1 && i <= 4) ok = ok && EnsureUpTex(post_up_[i - 1], kF16, w, h, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, kRt);
-            if (i == 1) ok = ok && EnsureUpTex(post_rays_, kF16, w, h, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, kRt);
-            w = std::max(1u, w / 2), h = std::max(1u, h / 2);
-        }
+        bool ok = EnsureBloomTargets(rt->w, rt->h);
         bool fresh = !post_exp_[0].res || !post_exp_[1].res;
         for (auto& e : post_exp_)
             ok = ok && EnsureUpTex(e, DXGI_FORMAT_R32_FLOAT, 1, 1, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, kRt);
@@ -8501,6 +8748,9 @@ bool D3D12Backend::MakeUp(uint32_t w, uint32_t h, uint32_t ow, uint32_t oh, bool
 
 void D3D12Backend::PrewarmUpscaler(Target& t) {
     if (up_frame_.have || !UpscaleOn() || !t.res || t.gw != guest_w_ || t.gh != guest_h_) return;
+    // The first HDR resize invalidates the FG presentation. Leave the one-shot
+    // allocation and SR evaluation for the next loading frame with stable output.
+    if (hdr_changed_ || !hdr_color_valid_ || kernel::g_relaunching.load()) return;
     const uint32_t ow = UpWidth(t.gw), oh = UpHeight(t.gh);
     if (ow < t.w || oh < t.h) return;
     if (!up_ && !MakeUp(t.w, t.h, ow, oh, true)) return;
@@ -8520,12 +8770,19 @@ void D3D12Backend::PrewarmUpscaler(Target& t) {
         ok = EnsureUpTex(fg_sdr_, kBgra, bb_w_, bb_h_, kAllowRt, kRt) && ok;
         if (hdr_) ok = EnsureUpTex(fg_hdr_, kHdrFormat, bb_w_, bb_h_, kAllowRt, kRt) && ok;
     }
-    if (first && ok && rts_on_) {
+    if (first && ok) {
+        if (RtGiOn()) rtgi_->WarmTargets(t.w, t.h, effects_budget::Divisor(app::Get().rt_light_divisor));
+        if (water_on_) water_->WarmTargets(t.w, t.h);
+        const auto& settings = app::Get();
+        if (settings.bloom || settings.lens_flare || settings.auto_exposure || settings.god_rays)
+            EnsureBloomTargets(ow, oh);
+    }
+    if (first && ok && !raster_active_ && rts_on_) {
         auto start = PerfClock::now();
         rts_->WarmBuild(cl_.Get());
         LOGR("cinematic warmup: DXR build setup %.1f ms", PerfMs(start));
     }
-    if (first && ok && rts_on_ && app::Get().rt_soft_shadows && app::Get().rt_shadow_sun_size > 0)
+    if (first && ok && !raster_active_ && rts_on_ && app::Get().rt_soft_shadows && app::Get().rt_shadow_sun_size > 0)
         rts_->WarmTraceTarget(t.w, t.h);
     if (first && ok && up_->Kind() == UpscalerKind::Dlss && !world_draws_ && !up_swapped_ &&
         t.res->GetDesc().SampleDesc.Count == 1 && (t.fmt == kBgra || t.fmt == kOut)) {
@@ -8794,8 +9051,7 @@ void D3D12Backend::AdvanceJitter() {
     jitter_clip_[1] = -2.0f * jitter_[1] / rh;
 }
 
-// Replace only a native, untextured, uniformly black screen-space edge quad. Never intercept
-// full-screen fades, movie frames, HUD artwork, depth draws or occlusion queries.
+// Only replace the letterbox edges. Full-screen draws retain their original ordering.
 bool D3D12Backend::DrawCinematicEdge(const State& s, const Assembled& a) {
     if (!a.pretransformed || a.topology != Topology::Triangles || !bound_rt_ || bound_ds_ ||
         bound_rt_->gw != guest_w_ || bound_rt_->gh != guest_h_ || !guest_w_ || !guest_h_ ||
@@ -8811,7 +9067,8 @@ bool D3D12Backend::DrawCinematicEdge(const State& s, const Assembled& a) {
                   BlendOp(SimpleState(s,kMBlendOp))!=D3D12_BLEND_OP_ADD)) return false;
     const float w=float(guest_w_), h=float(guest_h_);
     float hud[4];
-    if (!CinematicBar(a, {guest_w_,guest_h_}, false,hud) || a.x_min>1.0f || a.x_max<w-1.0f) return false;
+    if (a.x_min>1.0f || a.x_max<w-1.0f) return false;
+    if (!CinematicBar(a, {guest_w_,guest_h_}, false,hud)) return false;
     // A rectangle must cover all four corners; reject triangles, text, gradients and other shapes.
     const uint32_t n=a.index_count ? a.index_count : a.draw_count;
     if (n<4 || n>6 || (a.index_count && !a.index_src) || !(a.regs & 1) ||
@@ -9008,16 +9265,45 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     bool bound = BindStageTexturesAndTargets(s, stages);
     drawing_2d_ = false;
     if (!bound) return;
-    // The cliff texture's alpha blends rock/grass, rather than cutting out leaves.
+    if (stages.lightning && sky_on_ && post_frame_.have && kernel::g_level_lightning.load() &&
+        SimpleState(s, kMBlendEnable) && bound_rt_ && bound_rt_->gw == guest_w_ && bound_rt_->gh == guest_h_) {
+        float vp[16], inv[16], eye[3];
+        if (WorldCamera(vp, inv, eye)) {
+            float lo[3] = {1e20f,1e20f,1e20f}, hi[3] = {-1e20f,-1e20f,-1e20f};
+            const auto n = a.index_count ? a.index_count : a.draw_count;
+            for (uint32_t i=0; !a.pretransformed && i<n; i+=std::max(1u,n/32)) {
+                int64_t v = i;
+                if (a.index_count)
+                    v = int64_t(a.index16 ? static_cast<const uint16_t*>(a.index_src)[i]
+                                          : static_cast<const uint32_t*>(a.index_src)[i]) + a.base_vertex;
+                float o[3];
+                if (v < 0 || !ReadVertexPosition(a,uint32_t(v),o)) continue;
+                for (int r=0; r<3; ++r) {
+                    auto m = [&](int c) { return sh.prog ? s.vsc[96+14+r][c] : s.transforms[kTsWorld][4*c+r]; };
+                    float q = m(0)*o[0]+m(1)*o[1]+m(2)*o[2]+m(3);
+                    lo[r]=std::min(lo[r],q);
+                    hi[r]=std::max(hi[r],q);
+                }
+            }
+            // Smaller bolts are also used by weapons. Leave those and the impact sprites alone.
+            float span = hi[1]-lo[1];
+            if (stages.lightning == 1 || span > 160.f) {
+                lightning_.Observe((lo[0]+hi[0])*0.5f,(lo[2]+hi[2])*0.5f,span);
+                return;
+            }
+        }
+    }
+    // Terrain::Bind marks RSM geometry even when a different mission uses another rock/grass texture.
     // The 32-byte terrain stream is already used to identify opaque RT casters.
     const Assembled& cliff_decl = source_geom.buffer_count ? source_geom : a;
     stages.cliff_surface = !a.pretransformed && a.topology == Topology::Triangles &&
-                           s.rs[kRsZEnable] && cliff_decl.regs == 63 && cliff_decl.buffers[0].stride == 32 &&
-                           (stages.cliff[0] || stages.cliff[1] || stages.cliff[2] || stages.cliff[3]);
+                           s.rs[kRsZEnable] && (stages.terrain_base ||
+                           (cliff_decl.regs == 63 && cliff_decl.buffers[0].stride == 32 &&
+                            (a.mesh_upload_id != 0 || stages.cliff[0] || stages.cliff[1] || stages.cliff[2] || stages.cliff[3])));
     if (stages.cliff_surface) {
         static bool reported = false;
         if (!reported) {
-            LOGR("terrain stability: Sea Haven cliff material detected; stable mip filtering, no foliage/particle deformation");
+            LOGR("terrain stability: terrain material detected (RSM %d), stable mip filtering, solid shadow caster", int(a.mesh_upload_id != 0));
             reported = true;
         }
     }
@@ -9097,7 +9383,7 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
         static int told = 0;
         if (told < 4) {
             told++;
-            LOGR("rt shadows: a draw reads the game's shadow map (stages %d%d%d%d, %s): %s", stages.game_shadow[0],
+            LOGR("sun shadows: a draw reads the game's shadow map (stages %d%d%d%d, %s): %s", stages.game_shadow[0],
                  stages.game_shadow[1], stages.game_shadow[2], stages.game_shadow[3], blended ? "blended" : "opaque",
                  blended || stages.game_shadow[0] ? "skipped" : "kept");
         }
@@ -9379,6 +9665,86 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     }
     EndCountedDraw(query);
     if (fg_layer) FrameGenLayer(a, size);
+}
+
+// Keep an independent source before screen layers, including when those
+// layers are copied into the frame generator's normally HUD-less texture.
+void D3D12Backend::SaveExitScene() {
+    if (exit_saved_ == presents_ || !world_draws_) return;
+    if (!cinema_.previous && (bars_left_ == PerfClock::time_point{} || PerfMs(bars_left_) > 1500)) return;
+    // The original render-resolution scene survives the upscale until Present.
+    // Otherwise preserve the post-processed world before the guest draws UI.
+    Target* t = up_swapped_;
+    if (!t && post_frame_.have) t = FindTarget(post_frame_.rt, false);
+    if (!t && sky_frame_.have) t = FindTarget(sky_frame_.rt, false);
+    if (!t || !t->res || t->gw != guest_w_ || t->gh != guest_h_) return;
+    if (up_swapped_ && up_low_.res) {
+        exit_saved_ = presents_;
+        return;
+    }
+    if (t->fmt != kBgra || t->res->GetDesc().SampleDesc.Count != 1) return;
+    if (!EnsureUpTex(exit_scene_, kBgra, t->w, t->h, D3D12_RESOURCE_FLAG_NONE,
+                     D3D12_RESOURCE_STATE_COPY_DEST)) return;
+    const auto was = t->state;
+    Transition(t->res.Get(), t->state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    Transition(exit_scene_.res.Get(), exit_scene_.state, D3D12_RESOURCE_STATE_COPY_DEST);
+    cl_->CopyResource(exit_scene_.res.Get(), t->res.Get());
+    Transition(t->res.Get(), t->state, was);
+    exit_saved_ = presents_;
+}
+
+void D3D12Backend::RestoreExitScene(Target* t, D3D12_CPU_DESCRIPTOR_HANDLE output, bool hudless) {
+    if (!exit_guard_) return;
+    const bool low = up_swapped_ && up_low_.res;
+    auto* clean = exit_saved_ == presents_ ? (low ? up_low_.res.Get() : exit_scene_.res.Get()) : nullptr;
+    if (clean && ((t && clean == t->res.Get()) || clean->GetDesc().SampleDesc.Count != 1)) clean = nullptr;
+    const bool previous = exit_bridge_ && exit_history_.res && exit_history_frame_ == presents_ - 1 &&
+                          exit_history_.w == bb_w_ && exit_history_.h == bb_h_;
+    if ((!clean && !previous) || !EnsurePassPipeline(kExitHlsl,"measure",kBgra,-1) ||
+        !EnsurePassPipeline(kExitHlsl,"restore",kBgra,-1)) return;
+    constexpr auto rt = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    constexpr auto read = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    if (!EnsureUpTex(exit_mask_, kBgra, 1, 1, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, rt)) return;
+    auto& state = low ? up_low_.state : exit_scene_.state;
+    if (clean) Transition(clean, state, read);
+    if (previous) Transition(exit_history_.res.Get(), exit_history_.state, read);
+    Transition(exit_mask_.res.Get(), exit_mask_.state, rt);
+    auto mh = Cpu(rtv_heap_.Get(), kExitMaskRtv, rtv_inc_);
+    dev_->CreateRenderTargetView(exit_mask_.res.Get(), nullptr, mh);
+    ID3D12Resource* images[3] = {t ? t->res.Get() : nullptr, clean, lut_.Get()};
+    DXGI_FORMAT formats[3] = {t ? t->fmt : kBgra, low ? up_low_.fmt : kBgra, kBgra};
+    float constants[8] = {float(frame_box_.left), float(frame_box_.top),
+        1.0f / std::max(1u,frame_box_.right-frame_box_.left),
+        1.0f / std::max(1u,frame_box_.bottom-frame_box_.top),gamma_ && t ? 1.0f : 0.0f,
+        previous ? 1.0f : 0.0f, 1.0f/bb_w_, 1.0f/bb_h_};
+    Pass(kExitHlsl,"measure",kBgra,mh,1,1,images,formats,constants,-1);
+    Transition(exit_mask_.res.Get(), exit_mask_.state, read);
+    images[0] = clean;
+    images[1] = exit_mask_.res.Get();
+    formats[0] = formats[1];
+    formats[1] = kBgra;
+    images[2] = previous ? exit_history_.res.Get() : nullptr;
+    Pass(kExitHlsl,"restore",kBgra,output,bb_w_,bb_h_,images,formats,constants,-1);
+    // FrameGenHudless runs first. Both outputs must consume the same history
+    // before the display path updates it, without a CPU readback or a fence.
+    if (hudless || !exit_bridge_) return;
+    if (!clean) {
+        if (previous) exit_history_frame_ = presents_;
+        return;
+    }
+    if (!EnsurePassPipeline(kExitHlsl,"remember",kBgra,-1) ||
+        !EnsureUpTex(exit_history_, kBgra, bb_w_, bb_h_, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, rt)) return;
+    Transition(exit_history_.res.Get(), exit_history_.state, rt);
+    auto history = Cpu(rtv_heap_.Get(), kExitHistoryRtv, rtv_inc_);
+    dev_->CreateRenderTargetView(exit_history_.res.Get(), nullptr, history);
+    if (!previous) {
+        const float empty[4] = {};
+        cl_->ClearRenderTargetView(history, empty, 0, nullptr);
+    }
+    images[2] = nullptr;
+    Pass(kExitHlsl,"remember",kBgra,history,bb_w_,bb_h_,images,formats,constants,-1);
+    exit_history_frame_ = presents_;
+    cl_->OMSetRenderTargets(1, &output, FALSE, nullptr);
 }
 
 void D3D12Backend::CaptureFrameGenWorld() {
@@ -10172,6 +10538,7 @@ void D3D12Backend::DrawFrame(Target* t, uint32_t bi) {
     cl_->OMSetRenderTargets(1, &rh, FALSE, nullptr);
     bound_rt_ = bound_ds_ = nullptr;
     if (t) BlitFrame(*t, rh);
+    RestoreExitScene(t, rh, false);
     if (t && g_screenshot.exchange(false)) {
         CopyScreenshot(target, *ts);  // SDR, as the game made it
         cl_->OMSetRenderTargets(1, &rh, FALSE, nullptr);
@@ -10226,6 +10593,7 @@ void D3D12Backend::FrameGenHudless(Target& t) {
     world.state = fg_world_.state;
     world.fmt = t.fmt;
     BlitFrame(world, rh);
+    RestoreExitScene(&world, rh, true);
     fg_world_.state = world.state;
     // read by the frame generator's compute and pixel passes
     constexpr D3D12_RESOURCE_STATES kRead =
@@ -10496,9 +10864,10 @@ void D3D12Backend::PublishRtStatus() {
     const int tier = caps_.raytracing >= D3D12_RAYTRACING_TIER_1_0 ? int(caps_.raytracing) - 10 : -1;
     char dxr[32];
     std::snprintf(dxr, sizeof dxr, tier < 0 ? "no DXR" : "DXR 1.%d", tier);
+    if (raster_active_) std::snprintf(dxr, sizeof dxr, "Raster SM 6.0");
     char b[256];
     if (!rts_) {
-        if (!caps_.RayQuery())
+        if (!raster_active_ && !caps_.RayQuery())
             std::snprintf(b, sizeof b, "Unavailable: %s, shader model %d.%d (needs DXR 1.1 and 6.5)", dxr,
                           caps_.shader_model >> 4, caps_.shader_model & 0xF);
         else
@@ -10599,7 +10968,7 @@ void D3D12Backend::PublishStats() {
         s.effects_tier,s.mesh_gpu_hits,s.mesh_gpu_misses,(unsigned long long)(s.mesh_gpu_bytes>>20),
         (unsigned long long)s.rt_scene_builds,(unsigned long long)s.rt_scene_reuses,s.mesh_cpu_ms,s.rt_collect_cpu_ms,s.post_cpu_ms,
         s.rt_gpu_ms,s.gi_gpu_ms,s.sky_gpu_ms,s.fog_gpu_ms,s.water_gpu_ms,s.water_reflect_gpu_ms,s.env_gpu_ms,s.light_gpu_ms,s.post_gpu_ms);
-    if (presents_%600==0 && rts_) LOGR("RT component reuse: opaque BLAS %llu, cutout BLAS %llu (partial scene builds)",
+    if (presents_%600==0 && rts_ && !raster_active_) LOGR("RT component reuse: opaque BLAS %llu, cutout BLAS %llu (partial scene builds)",
         (unsigned long long)rts_->opaque_blas_reuses_, (unsigned long long)rts_->cutout_blas_reuses_);
     s.up_gpu_ms = up && up_timer_.Measured() ? up_timer_.Ms() : 0.0f;
     s.vsync = st.vsync && (!fg_on_ || (fg_ && fg_->VsyncOk()));
@@ -10737,16 +11106,39 @@ void D3D12Backend::Present(const Surface& front) {
     Transition(lut_.Get(), lut_state_, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 
     uint32_t bi = swap_->GetCurrentBackBufferIndex();
+    const bool retreating = cinema_.edge[0].releasing || cinema_.edge[1].releasing ||
+                            cinema_.travel[0].retreating || cinema_.travel[1].retreating;
+    const bool smooth_exit = last_bar_faded_;
+    last_bar_faded_ = retreating;
     const bool boundary = cinema_.FinishFrame();
-    // The guest draws its bars after upscaling. On the first unobstructed
-    // frame discard only the interpolator's barred image, keeping SR, exposure
-    // and the generator itself running across a continuous camera move.
-    if (boundary && !cinema_.previous && fg_frame_) {
+    if (boundary) {
+        bars_left_ = cinema_.previous ? PerfClock::time_point{} : PerfClock::now();
+        // Fading bars do not guarantee continuity of the HUD or scene.
+        // Reset interpolation once on the first usable gameplay picture.
+        exit_reset_pending_ = !cinema_.previous;
+    }
+    // Arm during retraction and bridge only the first four unbarred presents.
+    if (boundary && cinema_.previous) exit_history_frame_ = ~uint64_t(0);
+    if (cinema_.previous) exit_bridge_ = retreating ? 4u : 0u;
+    else if (boundary) exit_bridge_ = 4;
+    exit_guard_ = exit_bridge_ || (bars_left_ != PerfClock::time_point{} && PerfMs(bars_left_) <= 1500);
+    if (boundary && !cinema_.previous)
+        LOGR("cinematic exit: fade %s, live picture %s, gamma %s, previous scene %s", smooth_exit ? "yes" : "no",
+             exit_saved_ == presents_ ? "available" : "unavailable", gamma_ ? "on" : "off",
+             exit_history_.res && exit_history_frame_ == presents_-1 ? "buffered" : "unavailable");
+    // The first unbarred present can lack a usable HUD-less scene. Keep
+    // the reset pending until a real gameplay picture reaches the generator.
+    if (exit_reset_pending_ && fg_frame_) {
         fg_cam_.reset = true;
         std::memcpy(fg_cam_.prev_vp, fg_cam_.vp, sizeof(fg_cam_.vp));
     }
     DrawFrame(t, bi);
+    if (!cinema_.previous && exit_bridge_ && --exit_bridge_ == 0) {
+        if (exit_history_.res) Release(std::move(exit_history_.res));
+        exit_history_frame_ = ~uint64_t(0);
+    }
     FrameGenPresent();
+    if (fg_frame_ && fg_on_ && fg_hudless_ && !fg_loading_) exit_reset_pending_ = false;
     if (boundary) LOGR("cinematic bars: %s; FG %s, camera reset %s",
                        cinema_.previous ? "enter" : "exit", fg_on_ ? "on" : "off",
                        fg_frame_ && fg_cam_.reset ? "yes" : "no");
@@ -10797,7 +11189,7 @@ void D3D12Backend::Present(const Surface& front) {
     if (diag::Perf()) LogPerf();
     if (census_) LogCensus();
     if (rts_ && rts_frame_.have && presents_ % 600 == 0)
-        LOGR("rt shadows: %u draws (%u alpha tested), %zu triangles, %u draws not read (%u no texture coordinate, %u "
+        LOGR("sun shadows: %u draws (%u alpha tested), %zu triangles, %u draws not read (%u no texture coordinate, %u "
              "texture coordinate or %u position format, %u empty mask), %u repeated; kept off screen %u draws, %zu "
              "triangles",
              rts_->draws_, rts_->cutout_draws_, rts_->Triangles(), rts_->skipped_, rts_->skip_no_uv_, rts_->skip_uv_,
@@ -10811,8 +11203,8 @@ void D3D12Backend::Present(const Surface& front) {
     }
     if (presents_ % 600 == 0 && ((rts_on_ && rt_timer_.Measured()) || (sky_on_ && sky_ && sky_->Timer().Measured()) ||
                                  (water_on_ && water_ && water_->Timer().Measured())))
-        LOGR("gpu time: rt shadows %.2f ms, modern sky %.2f ms, cloud overlay and god rays %.2f ms, modern water "
-             "%.2f ms (%s), rt reflections %.2f ms",
+        LOGR("gpu time: %s shadows %.2f ms, modern sky %.2f ms, cloud overlay and god rays %.2f ms, modern water "
+             "%.2f ms (%s), water reflections %.2f ms", raster_active_ ? "cascaded" : "DXR",
              rts_on_ ? rt_timer_.Ms() : 0.0f, sky_on_ && sky_ ? sky_->Timer().Ms() : 0.0f,
              sky_on_ && sky_ ? sky_->OverlayTimer().Ms() : 0.0f, water_on_ && water_ ? water_->Timer().Ms() : 0.0f,
              water_drawn_ ? "drawn" : "no sea this frame",
@@ -10834,7 +11226,7 @@ void D3D12Backend::Present(const Surface& front) {
         env_blends_.clear();
     }
     if (RtGiOn() && presents_ % 600 == 0 && rtgi_->Timer().Measured())
-        LOGR("gpu time: rt ambient occlusion and global illumination %.2f ms", rtgi_->Timer().Ms());
+        LOGR("gpu time: %s ambient occlusion and global illumination %.2f ms", raster_active_ ? "raster" : "DXR", rtgi_->Timer().Ms());
     if (up_ && presents_ % 600 == 0 && up_timer_.Measured())
         LOGR("gpu time: upscaler %s %.2f ms (jitter %.2f %.2f)", up_->Name(), up_timer_.Ms(), jitter_[0], jitter_[1]);
     // the height fields from this frame's camera, before it is cleared below: called after, they never had one, and
@@ -10848,22 +11240,31 @@ void D3D12Backend::Present(const Surface& front) {
     // Report actual submitted shadow draws, not just the user's enable flag.
     // Bounded diagnostics distinguish missing passes from unstable pixel shading.
     if (rts_ && rts_on_ && (world_draws_ || rts_frame_.have)) {
-        if (rts_->ShadowDrawn()) ++rt_drawn_frames_;
+        if (rts_->ShadowDrawn()) {
+            ++rt_drawn_frames_;
+            rt_grace_peak_ = std::max(rt_grace_peak_, rts_->grace_draws_);
+        }
         else {
             ++rt_missing_frames_;
             if (rt_failure_reports_ < 8) {
                 ++rt_failure_reports_;
-                LOGR("RT shadow coverage: missing at present %llu: %s, %zu current triangles",
+                LOGR("%s shadow coverage: missing at present %llu: %s, %zu current triangles", raster_active_ ? "Raster" : "RT",
                      (unsigned long long)presents_, rts_frame_.failure ? rts_frame_.failure : "unknown", rts_->Triangles());
             }
         }
         if (rts_frame_.late_draws) ++rt_late_frames_;
     }
     if (presents_ % 120 == 0 && (rt_drawn_frames_ || rt_missing_frames_)) {
-        LOGR("RT shadow coverage: %u submitted, %u missing, %u frames with late depth draws; retained %u draws / %zu triangles",
-             rt_drawn_frames_, rt_missing_frames_, rt_late_frames_, rts_->kept_, rts_->kept_tris_);
+        LOGR("%s shadow coverage: %u submitted, %u missing, %u frames with late depth draws; retained %u draws / %zu triangles, peak %u casters in grace", raster_active_ ? "Raster" : "RT",
+             rt_drawn_frames_, rt_missing_frames_, rt_late_frames_, rts_->kept_, rts_->kept_tris_, rt_grace_peak_);
+        rt_grace_peak_ = 0;
         rt_drawn_frames_ = rt_missing_frames_ = rt_late_frames_ = 0;
     }
+    if (sky_on_ && kernel::g_level_lightning.load() && post_frame_.have && post_have_prev_) {
+        if (lightning_.Advance(float(anim_dt_), post_prev_eye_, post_prev_fwd_,
+                               lightning_.pending ? SkyClouds().bottom : 0.f))
+            LOGR("weather: lightning at %.0f %.0f, cloud base %.0f", lightning_.x, lightning_.z, lightning_.height);
+    } else lightning_ = {};
     rts_frame_ = {};
     sky_frame_ = {};
     water_frame_ = {};
@@ -10904,11 +11305,11 @@ void D3D12Backend::Present(const Surface& front) {
     app::Settings& live = app::Get();
     if (g_rt_toggle.exchange(false) && rts_) {
         live.rt_shadows = !rts_on_;
-        app::PostNote(live.rt_shadows ? "Ray traced shadows on" : "Ray traced shadows off");
+        app::PostNote(live.rt_shadows ? "Sun shadows on" : "Sun shadows off");
     }
     if (rts_ && live.rt_shadows != rts_on_) {
         rts_on_ = live.rt_shadows;
-        LOGR("rt shadows: %s", rts_on_ ? "on" : "off");
+        LOGR("sun shadows: %s", rts_on_ ? "on" : "off");
     }
     sky_drawn_ = false;
     water_drawn_ = false;
