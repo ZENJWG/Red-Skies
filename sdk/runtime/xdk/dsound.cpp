@@ -993,8 +993,13 @@ void PlayingVoices(std::vector<VoiceView>& out, ListenerView& listener) {
                 uint32_t end = v.looping && v.loop_len ? v.play_start + v.loop_start + v.loop_len : v.play_start + v.play_len;
                 end = std::min(end, v.bytes ? v.bytes : end);
                 audio::names::Hit hit;
-                if (end > cur &&
-                    audio::names::LookupBytes(static_cast<const uint8_t*>(HostPtr(v.data + cur)), std::min(end - cur, 4096u), hit)) {
+                const uint32_t len = v.play_len ? v.play_len : v.bytes - std::min(v.bytes, v.play_start);
+                if (!v.looping && v.key < 0 &&
+                    audio::names::LookupHead(static_cast<const uint8_t*>(HostPtr(v.data + v.play_start)), len, hit)) {
+                    hit.offset = int64_t(cur - v.play_start);  // the sound's offset at the cursor's bytes
+                }
+                if (hit.key >= 0 || (end > cur &&
+                    audio::names::LookupBytes(static_cast<const uint8_t*>(HostPtr(v.data + cur)), std::min(end - cur, 4096u), hit))) {
                     v.key = hit.key;
                     v.key_offset = hit.offset - int64_t(BytesOf(v, uint32_t(v.pos)));
                     v.key_rate = hit.byte_rate;
@@ -1346,13 +1351,21 @@ BUFFER(SetBufferData, 3) {
 }
 BUFFER(Play, 4) {
     v.key = -1;
-    if (audio::names::Hit hit;
-        v.data && (audio::names::Lookup(v.data + v.play_start, hit) ||
-                   audio::names::LookupBytes(static_cast<const uint8_t*>(HostPtr(v.data + v.play_start)), v.play_len,
-                                             hit))) {
-        v.key = hit.key;
-        v.key_offset = hit.offset;
-        v.key_rate = hit.byte_rate;
+    if (v.data) {
+        const auto* bytes = static_cast<const uint8_t*>(HostPtr(v.data + v.play_start));
+        const uint32_t len = v.play_len ? v.play_len : v.bytes - std::min(v.bytes, v.play_start);
+        if (audio::names::Hit hit; audio::names::Lookup(v.data + v.play_start, hit) ||
+                                   audio::names::LookupHead(bytes, len, hit) ||
+                                   audio::names::LookupBytes(bytes, len, hit)) {
+            v.key = hit.key;
+            v.key_offset = hit.offset;
+            v.key_rate = hit.byte_rate;
+        } else if (len >= 16) {
+            LOG_FIRST(24, "subtitles: unnamed sound played: %s %u Hz %u ch, %u of %u bytes from %u%s, starts %02x%02x%02x%02x%02x%02x%02x%02x",
+                      v.tag == 0x69 ? "adpcm" : v.tag == 1 ? "pcm" : "other", v.rate, v.channels, len, v.bytes,
+                      v.play_start, (a[3] & 1) ? ", looping" : "", bytes[0], bytes[1], bytes[2], bytes[3], bytes[4],
+                      bytes[5], bytes[6], bytes[7]);
+        }
     }
     v.has_gain = false;  // a new sound does not ramp from the last one's levels
     v.playing = true;

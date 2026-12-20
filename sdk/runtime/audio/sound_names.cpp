@@ -78,6 +78,16 @@ struct Answer {
 };
 std::unordered_map<uint64_t, Answer> g_answers;
 std::unordered_map<int, uint32_t> g_key_rate;
+// each sound by its first bytes (up to kHead of them, and how many): a buffer the title plays from the start is
+// named at once, however short (a 360-byte menu click has no two blocks for the content index). -2: two sounds
+constexpr size_t kHead = 256;
+std::unordered_map<uint64_t, int> g_heads;
+uint64_t HeadHash(const uint8_t* p, size_t n) {
+    const size_t m = std::min(n, kHead);
+    uint64_t h = 1469598103934665603ull ^ (uint64_t(m) << 40);
+    for (size_t i = 0; i < m; i++) h = (h ^ p[i]) * 1099511628211ull;
+    return h;
+}
 size_t g_indexed = 0;
 std::map<std::string, uint64_t> g_unnamed;
 
@@ -239,7 +249,7 @@ std::filesystem::path CachePath(const IndexJob& job) {
     for (const Member& m : job.members) sig = (sig ^ (uint64_t(m.local) << 32 | m.size)) * 1099511628211ull;
     std::string leaf = Lower(job.path.substr(job.path.find_last_of("/\\:") + 1));
     char name[64];
-    std::snprintf(name, sizeof name, ".%llx.%016llx.v1.idx", (unsigned long long)job.size, (unsigned long long)sig);
+    std::snprintf(name, sizeof name, ".%llx.%016llx.v2.idx", (unsigned long long)job.size, (unsigned long long)sig);
     return app::ExeDir() / "cache" / "sound-index" / (leaf + name);
 }
 
@@ -247,6 +257,7 @@ struct Indexed {
     std::vector<std::string> names;                  // the keys, by their number in values
     std::vector<std::pair<uint32_t, uint32_t>> rates;  // name number, byte rate
     std::vector<Block> blocks;                       // value: name number << 32 | block
+    std::vector<std::pair<uint64_t, uint32_t>> heads;  // HeadHash of the sound's start, name number
 };
 
 bool LoadIndex(const std::filesystem::path& path, Indexed& out) {
@@ -255,7 +266,7 @@ bool LoadIndex(const std::filesystem::path& path, Indexed& out) {
     char magic[8];
     uint32_t names = 0, rates = 0;
     uint64_t blocks = 0;
-    if (!f.read(magic, 8) || std::memcmp(magic, "RSSNDIX1", 8) != 0 || !f.read(reinterpret_cast<char*>(&names), 4) ||
+    if (!f.read(magic, 8) || std::memcmp(magic, "RSSNDIX2", 8) != 0 || !f.read(reinterpret_cast<char*>(&names), 4) ||
         names > 1000000)
         return false;
     out.names.resize(names);
@@ -270,7 +281,11 @@ bool LoadIndex(const std::filesystem::path& path, Indexed& out) {
     if (!f.read(reinterpret_cast<char*>(out.rates.data()), std::streamsize(rates * sizeof(out.rates[0])))) return false;
     if (!f.read(reinterpret_cast<char*>(&blocks), 8) || blocks > (uint64_t(1) << 28)) return false;
     out.blocks.resize(size_t(blocks));
-    return bool(f.read(reinterpret_cast<char*>(out.blocks.data()), std::streamsize(blocks * sizeof(Block))));
+    if (!f.read(reinterpret_cast<char*>(out.blocks.data()), std::streamsize(blocks * sizeof(Block)))) return false;
+    uint32_t heads = 0;
+    if (!f.read(reinterpret_cast<char*>(&heads), 4) || heads > 1000000) return false;
+    out.heads.resize(heads);
+    return bool(f.read(reinterpret_cast<char*>(out.heads.data()), std::streamsize(heads * sizeof(out.heads[0]))));
 }
 
 void SaveIndex(const std::filesystem::path& path, const Indexed& in) {
@@ -283,7 +298,7 @@ void SaveIndex(const std::filesystem::path& path, const Indexed& in) {
         if (!f) return;
         uint32_t names = uint32_t(in.names.size()), rates = uint32_t(in.rates.size());
         uint64_t blocks = in.blocks.size();
-        f.write("RSSNDIX1", 8).write(reinterpret_cast<const char*>(&names), 4);
+        f.write("RSSNDIX2", 8).write(reinterpret_cast<const char*>(&names), 4);
         for (const auto& n : in.names) {
             uint16_t len = uint16_t(std::min<size_t>(n.size(), 65535));
             f.write(reinterpret_cast<const char*>(&len), 2).write(n.data(), len);
@@ -292,6 +307,9 @@ void SaveIndex(const std::filesystem::path& path, const Indexed& in) {
             .write(reinterpret_cast<const char*>(in.rates.data()), std::streamsize(rates * sizeof(in.rates[0])));
         f.write(reinterpret_cast<const char*>(&blocks), 8)
             .write(reinterpret_cast<const char*>(in.blocks.data()), std::streamsize(blocks * sizeof(Block)));
+        uint32_t heads = uint32_t(in.heads.size());
+        f.write(reinterpret_cast<const char*>(&heads), 4)
+            .write(reinterpret_cast<const char*>(in.heads.data()), std::streamsize(heads * sizeof(in.heads[0])));
         if (!f) return;
     }
     std::filesystem::rename(part, path, ec);
@@ -322,6 +340,7 @@ void ScanArchive(IndexJob& job, Indexed& out, std::unordered_map<int, uint32_t>&
         size_t got = job.read(start + uint64_t(samples), s.data(), s.size());
         uint32_t id = number(m.key);
         AddBlocks(out.blocks, int(id), s.data(), got);
+        if (got) out.heads.push_back({HeadHash(s.data(), got), id});
         out.rates.push_back({id, rate});
     }
 }
@@ -366,6 +385,7 @@ void ScanBundle(IndexJob& job, Indexed& out) {
             out.names.push_back(g_keys[size_t(Intern(name))]);
         }
         AddBlocks(out.blocks, int(it->second), &d[p + size_t(samples)], len);
+        out.heads.push_back({HeadHash(&d[p + size_t(samples)], len), it->second});
         out.rates.push_back({it->second, rate});
         p = end - 1;
     }
@@ -402,6 +422,11 @@ void IndexArchive(IndexJob& job) {
     std::inplace_merge(g_table.begin(), g_table.begin() + std::ptrdiff_t(mid), g_table.end());
     for (auto& [id, rate] : found.rates)
         if (id < ids.size()) g_key_rate[int(ids[id])] = rate;
+    for (auto& [hash, id] : found.heads) {
+        if (id >= ids.size()) continue;
+        auto [it, fresh] = g_heads.emplace(hash, int(ids[id]));
+        if (!fresh && it->second != int(ids[id])) it->second = -2;
+    }
     g_indexed += found.rates.size();
     g_answers.clear();  // what was not found may be now
     LOGR("subtitles: %s indexed%s, %zu sounds, %zu blocks (%zu in all)", job.path.c_str(), cached ? " (cached)" : "",
@@ -510,6 +535,20 @@ bool Lookup(uint32_t guest, Hit& out) {
         }
     }
     return false;
+}
+
+bool LookupHead(const uint8_t* p, size_t n, Hit& out) {
+    if (!p || n < 16) return false;
+    const uint64_t h = HeadHash(p, n);
+    std::lock_guard<std::mutex> lock(g_lock);
+    auto it = g_heads.find(h);
+    if (it == g_heads.end() || it->second < 0) return false;
+    out.key = it->second;
+    out.offset = 0;
+    auto r = g_key_rate.find(it->second);
+    out.byte_rate = r == g_key_rate.end() ? 0 : r->second;
+    g_content_hits++;
+    return true;
 }
 
 bool LookupBytes(const uint8_t* p, size_t n, Hit& out) {

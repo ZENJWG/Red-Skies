@@ -42,6 +42,8 @@ bool Lookup(uint32_t guest, Hit& out);
 // the sound whose samples these bytes are, by content: for a title that copies a sound out of the memory it read it
 // into before playing it. p: n bytes of the guest's memory at the address played; Hit::offset is at p
 bool LookupBytes(const uint8_t* p, size_t n, Hit& out);
+// a sound played from its start, by its first bytes (any length, even a few hundred bytes)
+bool LookupHead(const uint8_t* p, size_t n, Hit& out);
 // a playing voice no sound was found for, by its format and kind (for the report)
 void NoteUnnamed(const std::string& what);
 std::string KeyName(int key);
