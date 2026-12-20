@@ -1,7 +1,6 @@
 // The Direct3D 12 backend on a thread of its own. The title's render thread records each call with what the console
-// takes at call time (state changes, resource headers, indices, rects) and goes on; vertex, texture and surface memory
-// are read when the draw runs, as the console's GPU reads them after the call returns. The XDK's fences, busy checks
-// and locks wait for that.
+// takes at call time, including the vertex spans of refilled buffers. Uncaptured
+// streams, textures and surfaces stay protected by resource waits until replay.
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -27,6 +26,7 @@
 #include "core/log.h"
 #include "gpu/backend.h"
 #include "gpu/simple_dirty.h"
+#include "gpu/vertex.h"
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
 
@@ -43,7 +43,7 @@ constexpr uint32_t kHeaderRing = 1u << 20;  // guest memory for header copies; a
 
 enum class WaitFor : uint8_t { ReadBack, Resource, Fence, Flush, Copy, Frame, Count };
 
-enum class Op : uint8_t { State, Draw, Clear, Copy, Present, Sync, RecordLate, Flush, Gamma, ClearReport, GetReport, Glow };
+enum class Op : uint8_t { State, Draw, Clear, Copy, Present, Sync, RecordLate, Flush, Gamma, ClearReport, GetReport, Glow, HudProjection };
 
 struct Cmd {
     Op op;
@@ -57,6 +57,8 @@ struct Cmd {
 struct Batch {
     uint64_t id = 0;
     std::vector<Cmd> cmds;
+    std::vector<uint8_t> vertices;
+    std::vector<std::array<uint32_t, 16>> stream_offsets;
     std::vector<uint8_t> bytes;
     std::vector<std::shared_ptr<VertexShader>> vs;
     std::vector<std::shared_ptr<PixelShader>> ps;
@@ -127,13 +129,29 @@ public:
             c.d = 1;
             c.data = Put(indices, size_t(count) * 2);
         }
+        // Only buffers seen in a CPU lock benefit. Keep static geometry
+        // zero-copy, including the UP ring which has its own fence.
+        for (const auto& st : s.streams) {
+            if (!st.vb || !refilled_.contains(st.vb)) continue;
+            std::array<uint32_t, 16> offsets{};
+            const size_t before = cur_->vertices.size();
+            if (ring_ && CaptureVertices(s, start, count, indices, cur_->vertices, offsets)) {
+                ++captured_draws_;
+                captured_bytes_ += cur_->vertices.size() - before;
+                cur_->stream_offsets.push_back(offsets);
+                c.size = uint32_t(cur_->stream_offsets.size());
+            } else ++fenced_draws_;
+            break;
+        }
         cur_->cmds.push_back(c);
         for (uint32_t tex : s.textures) {
             Use(tex);
             UseData(tex);
         }
         for (uint32_t pal : s.palettes) Use(pal);
-        for (const auto& st : s.streams) Use(st.vb);
+        if (!c.size) {
+            for (const auto& st : s.streams) Use(st.vb);
+        }
         Use(s.rt.header);
         Use(s.zs.header);
         Written(s.rt);
@@ -196,6 +214,12 @@ public:
         Wait(last_present_, WaitFor::Frame, nullptr);
         if (presents_) inner_->WaitGpuFrame(presents_ - 1);
         presents_++;
+        if (presents_ % 600 == 0 && (captured_draws_ || fenced_draws_)) {
+            LOGR("vertex refills: %llu draws copied (%.1f KiB/frame), %llu left fenced over 600 frames",
+                 static_cast<unsigned long long>(captured_draws_), double(captured_bytes_) / (600 * 1024),
+                 static_cast<unsigned long long>(fenced_draws_));
+            captured_draws_ = captured_bytes_ = fenced_draws_ = 0;
+        }
         last_present_ = id;
     }
 
@@ -224,6 +248,12 @@ public:
     }
 
     void ClearReport() override { cur_->cmds.push_back(Cmd{Op::ClearReport}); }
+    void HudProjection(float x, float y) override {
+        Cmd c{Op::HudProjection};
+        c.f = x;
+        c.g = y;
+        cur_->cmds.push_back(c);
+    }
     void GlowMark(uint32_t mode, const float* light) override {
         Cmd c{Op::Glow};
         c.a = mode;
@@ -250,7 +280,11 @@ public:
         if (id >= cur_->id) Submit();
         return id > done_.load();
     }
-    void WaitResource(uint32_t resource) override { Wait(LastUse(resource), WaitFor::Resource, "resource"); }
+    void WaitResource(uint32_t resource) override {
+        if (resource && !(kernel::R32(resource) & 0x70000)) refilled_.insert(resource);
+        // Earlier uncaptured commands must still finish before the first refill.
+        Wait(LastUse(resource), WaitFor::Resource, "resource");
+    }
 
 private:
     Batch* NewBatch() {
@@ -399,6 +433,8 @@ private:
         if (header) last_data_use_[mem::VirtualFromPhysical(kernel::R32(header + 4))] = cur_->id;
     }
 
+    std::unordered_set<uint32_t> refilled_;
+    uint64_t captured_draws_ = 0, captured_bytes_ = 0, fenced_draws_ = 0;
     // resources by guest header: the batch that last read them
     void Use(uint32_t header) {
         if (!header) return;
@@ -448,7 +484,7 @@ private:
             Batch* b;
             // Submitted batches are immutable until this thread recycles them.
             // Keep the queue lock out of shader creation and disk cache reads.
-            const Batch* ahead[4];
+            const Batch* ahead[12];
             size_t n = 0;
             const bool preview_enabled = inner_->PreviewShaders();
             {
@@ -464,7 +500,7 @@ private:
                 if (preview_enabled && b->id > previewed_) {
                     ahead[n++] = b;
                     for (const Batch* next : queue_) {
-                        if (n == 4) break;
+                        if (n == std::size(ahead)) break;
                         ahead[n++] = next;
                     }
                     previewed_ = ahead[n-1]->id;
@@ -483,6 +519,8 @@ private:
             uint64_t id = b->id;
             b->cmds.clear();
             b->bytes.clear();
+            b->vertices.clear();
+            b->stream_offsets.clear();
             b->vs.clear();
             b->ps.clear();
             {
@@ -514,7 +552,17 @@ private:
         const uint8_t* data = b.bytes.data() + c.data;
         switch (c.op) {
             case Op::State: ApplyState(state_, b, c); break;
-            case Op::Draw: inner_->Draw(state_, c.a, c.b, c.c, c.d ? data : nullptr); break;
+            case Op::Draw: {
+                const uint8_t* streams[16];
+                if (c.size) {
+                    const auto& offsets = b.stream_offsets[c.size - 1];
+                    for (size_t i = 0; i < offsets.size(); ++i) streams[i] = b.vertices.data() + offsets[i];
+                    state_.captured_streams = streams;
+                }
+                inner_->Draw(state_, c.a, c.b, c.c, c.d ? data : nullptr);
+                state_.captured_streams = nullptr;
+                break;
+            }
             case Op::Clear: inner_->Clear(state_, c.a, c.size ? data : nullptr, c.b, c.c, c.f, c.d); break;
             case Op::Copy: inner_->Copy(c.s1, c.s2, c.a, c.b, c.c, c.f, c.g); break;
             case Op::Present: inner_->Present(c.s1); break;
@@ -524,6 +572,7 @@ private:
             case Op::Gamma: inner_->SetGamma(data); break;
             case Op::ClearReport: inner_->ClearReport(); break;
             case Op::GetReport: inner_->GetReport(c.a); break;
+            case Op::HudProjection: inner_->HudProjection(c.f, c.g); break;
             case Op::Glow: inner_->GlowMark(c.a, c.size ? reinterpret_cast<const float*>(data) : nullptr); break;
         }
     }

@@ -36,6 +36,7 @@
 
 namespace gpu {
 
+namespace shards { struct Scene; struct Blocks; }
 struct DeviceCaps;
 struct CloudConstants;
 
@@ -72,7 +73,7 @@ public:
     void WarmPipelines(DXGI_FORMAT fmt, bool soft) {
         Pipeline(fmt, 0);
         if (raster_) Pipeline(DXGI_FORMAT_UNKNOWN, 3);
-        if (soft && !raster_) {
+        if (soft) {
             Pipeline(DXGI_FORMAT_R16G16B16A16_FLOAT, 1);
             Pipeline(fmt, 2);
         }
@@ -144,6 +145,7 @@ public:
         size_t floats = 0;
         std::vector<float> Expand() const;
     };
+    void CollisionScene(shards::Scene& out, const float eye[3], float distance);
     MistSnapshot SnapshotMist(float x, float z, float radius) const;
     void StaticTriangles(float x, float z, float radius, std::vector<float>& out, bool coastal = false) const;
     // diagnostics, since the last Clear; kept_ the off screen draws in the last Apply, and their triangles
@@ -154,6 +156,7 @@ public:
     uint32_t grace_draws_ = 0;
     uint64_t scene_reuses_ = 0, scene_builds_ = 0;
     uint64_t opaque_blas_reuses_ = 0, cutout_blas_reuses_ = 0;
+    uint64_t shape_reuses_ = 0;  // moving draws rebuilt from a kept object-space shape
 
 private:
     static constexpr int kSlots = 3;  // the renderer's frames in flight
@@ -165,11 +168,14 @@ private:
         Microsoft::WRL::ComPtr<ID3D12Resource> upload;  // positions, indices, the instance
         uint8_t* map = nullptr;
         uint64_t upload_size = 0;
+        Microsoft::WRL::ComPtr<ID3D12Resource> raster_geometry;
+        uint64_t raster_capacity = 0;
         // Common opaque prefix since this frame slot was last written.
         uint64_t valid_vertices = 0, valid_indices = 0, index_offset = 0;
-        uint64_t scene_revision = 0, opaque_revision = 0, cutout_revision = 0;
-        Microsoft::WRL::ComPtr<ID3D12Resource> blas, tlas, scratch, cblas, cscratch;
+        uint64_t scene_revision = 0, opaque_revision = 0, cutout_revision = 0, dynamic_revision = 0;
+        Microsoft::WRL::ComPtr<ID3D12Resource> blas, tlas, scratch, cblas, cscratch, dblas, dscratch;
         uint64_t blas_size = 0, tlas_size = 0, scratch_size = 0, cblas_size = 0, cscratch_size = 0;
+        uint64_t dblas_size = 0, dscratch_size = 0;
     };
     bool Ensure(Microsoft::WRL::ComPtr<ID3D12Resource>& r, uint64_t& have, uint64_t want, bool upload,
                 D3D12_RESOURCE_STATES state);
@@ -191,6 +197,7 @@ private:
         std::vector<uint32_t> idx;
         std::vector<float> uv;   // cutout draws: 2 floats a vertex
         std::shared_ptr<const CutoutMask> mask;
+        std::shared_ptr<shards::Blocks> collision_blocks;
         float lo[3], hi[3];  // bounds
         uint32_t first = 0, last = 0, frames = 0;
         uint32_t last_outside = 0;  // do not extend the absolute lifetime from last
@@ -202,9 +209,37 @@ private:
     void Gather(const float vp[16]);
 
     std::unordered_map<uint64_t, std::shared_ptr<Entry>> cache_;
+    // Object-space copies of meshes met under more than one World (aircraft,
+    // boats, vehicles, instanced props). A moving draw is a new cache entry each
+    // frame; with its shape kept it costs one transform a vertex, not a decode
+    // and de-duplication of every index.
+    struct Shape {
+        std::vector<float> local;
+        std::vector<uint32_t> idx;
+        std::vector<float> uv;
+        uint32_t last = 0;
+    };
+    std::unordered_map<uint64_t, Shape> shapes_;
+    std::unordered_map<uint64_t, uint32_t> shape_seen_;  // shape key, frame first met
+    static constexpr uint32_t kShapeFrames = 600;        // unused this long, a shape goes
+    static constexpr size_t kShapeMaxVertices = 1u << 18;
     uint64_t entry_serial_ = 0, scene_revision_ = 0;
     std::vector<uint64_t> opaque_serials_, cutout_serials_;
     uint64_t opaque_revision_ = 0, cutout_revision_ = 0;
+    // the opaque world in two parts: settled geometry (opaque_serials_, the first static_vertices_ floats and
+    // static_indices_ indices) rebuilt at most every kStaticRefresh frames, and the rest (moving planes, new
+    // geometry) after it in a small structure rebuilt when it changes
+    static constexpr uint32_t kSettleFrames = 30, kStaticRefresh = 30;
+    std::vector<uint64_t> dynamic_serials_;
+    uint64_t dynamic_revision_ = 0;
+    size_t static_vertices_ = 0, static_indices_ = 0;
+    struct CasterRange {
+        float center[3], extent[3];
+        UINT first, count;
+    };
+    std::vector<CasterRange> casters_;
+    size_t static_casters_ = 0;
+    uint32_t static_frame_ = 0;
     uint32_t frame_ = 1;
     uint32_t retain_frames_ = 1800;  // kRetainSeconds at the measured frame rate
     double frame_clock_ = 0, frame_dt_ = 1.0 / 60.0;

@@ -1,2 +1,26 @@
 // Red Skies executable icon (resource ID 1): Explorer, taskbar and game windows.
 1 ICON "RedSkies.ico"
+
+// Windows uses the executable description for the taskbar display name.
+1 VERSIONINFO
+ FILEVERSION CS_VERSION_NUM
+ PRODUCTVERSION CS_VERSION_NUM
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "Red Skies"
+            VALUE "ProductName", "Red Skies"
+            VALUE "FileVersion", CS_VERSION
+            VALUE "ProductVersion", CS_VERSION
+            VALUE "OriginalFilename", "RedSkies.exe"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

@@ -64,18 +64,27 @@ const char* kCommonTail = R"(    float4 spread[4];
     float4 sway;
     float4 matc[6];
     float4 wake[73];
+    float4 surface_params;
     float4 mesh_depth;
+    float4 alpha_distance;
 };
 // Perspective-scaled foliage motion, shared by guest vertex programs and fixed-function vertices.
 // Cap the screen displacement close to the camera, so near cards cannot tear across the view.
-static float2 FoliageShift(float4 clip, float3 local) {
+static float2 FoliageShift(float4 clip, float3 local, float u) {
     if (sway.x <= 0 || clip.w <= 0.01) return 0;
+    // Sea Haven palm tips are at U 6945..7193, frond roots at
+    // 11773..13712 and bark starts at 13438. Anchor both root strips.
+    float weight = 1.0 - smoothstep(6945.0, 11773.0, u);
+    if (sway.z == 2) weight = 1.0 - smoothstep(1000.0, 4900.0, u);
+    if (sway.z == 3) weight = smoothstep(6600.0, 11500.0, u);
+    if (sway.z == 4) weight = smoothstep(0.0, 1.5, local.y);
+    if (weight <= 0) return 0;
     float ph = dot(local, float3(0.11, 0.05, 0.09)) + sway.w;
     float t = sway.y;
     float d = sin(t * 0.45 + ph * 0.3) * 0.5 + sin(t * 1.4 + ph) * 0.35 + sin(t * 3.3 + ph * 2.3) * 0.15;
-    float2 shift = sway.x * sway.z * float2(d, 0.18 * sin(t * 2.1 + ph * 3.1));
+    float2 shift = sway.x * float2(d, 0.18 * sin(t * 2.1 + ph * 3.1));
     float limit = clip.w * 0.025;
-    return clamp(shift, -limit, limit);
+    return weight * clamp(shift, -limit, limit);
 }
 )";
 const char* kAirDrawHlsl = R"(
@@ -287,9 +296,16 @@ const char* kVsEpilogue = R"(
             clipDepth = dot(clip_wv, mesh_depth);
         wz = scale * clipDepth + q.w * (1 - scale - c[59].z * surf.z);
     }
-    o.wake_world = WakeWorld(q);
-    q.xy += WakeShift(q,o.wake_world);  // a blended effect stirred by a plane's wake
-    q.xy += FoliageShift(q, SWAY_POS.xyz);
+    if (wake[70].w > 0) {
+        // c14-c16 are the world rows for the title's solid terrain. Do not
+        // shift the terrain itself when sampling local wakes in the pixel shader.
+        float4 localGround = float4(SWAY_POS.xyz,1);
+        o.wake_world = float3(dot(c[110],localGround),dot(c[111],localGround),dot(c[112],localGround));
+    } else {
+        o.wake_world = WakeWorld(q);
+        q.xy += WakeShift(q,o.wake_world);
+    }
+    q.xy += FoliageShift(q, SWAY_POS.xyz, SWAY_U);
     q.xy += jitter.xy * q.w;  // an upscaler's sub-pixel offset (DLSS, FSR, XeSS), 0 otherwise
     o.pos = q;
     o.d0 = saturate(oD0);
@@ -456,6 +472,176 @@ bool SignedBump(const PixelKey& k, uint32_t n) {
     return ((k.colorsign >> (n * 4)) & 0xC) == 0xC && t.kind == kTex2D && !t.shadow && !(t.flags & (kTexWide | kTexUpscale));
 }
 
+// Virtual grass blades on the terrain tangent plane. Each cell has a fixed
+// world-space seed. Only blade visibility and curvature change with range.
+// The colour pass shares terrain depth, fog and shadow coverage.
+const char* kGroundCoverHlsl = R"(
+float3 grassSeed(float2 cell) {
+    float3 h = frac(cell.xyx * float3(.1031,.1030,.0973));
+    h += dot(h,h.yzx+33.33);
+    return frac((h.xxy+h.yzz)*h.zyx);
+}
+float mossNoise(float3 p) {
+    // Smooth lattice in a skew projection, including vertical cliff faces.
+    float2 q = p.xz + p.y*float2(.47,-.76);
+    float2 cell = floor(q), f = frac(q);
+    f = f*f*(3-2*f);
+    float4 v = frac((dot(cell,float2(1,71))+float4(0,1,71,72))*.1031);
+    v = frac(v*(v+33.33)*(v+v));
+    return lerp(lerp(v.x,v.y,f.x),lerp(v.z,v.w,f.x),f.y);
+}
+float3 groundCover(float3 col, float3 albedo, float3 P, float fog) {
+    float3 dx = ddx(P), dy = ddy(P);
+    float3 eyeRay = wake[0].xyz-P;
+    float range2 = dot(eyeRay,eyeRay);
+    // Reject distant, grey, sandy and unlit texels before any noise or wake work.
+    float green = (albedo.g-.66*albedo.r-.34*albedo.b)/max(.08,albedo.g);
+    float mask = smoothstep(.044,.158,green)*smoothstep(.06,.19,albedo.g)*fog;
+    if (mask<.002 || range2>810000 || range2<1e-5) return col;
+    float3 face = cross(dx,dy);
+    float area = dot(face,face);
+    if (area<1e-18) return col;
+    float3 N = face*rsqrt(area);
+    float dist = sqrt(range2);
+    float3 V = eyeRay/dist;
+    N *= dot(N,V)<0 ? -1 : 1;
+    float pixel = max(.0002,sqrt(max(dot(dx,dx),dot(dy,dy))));
+    // Fade to the far tier before its mesh switch. Both tiers share the
+    // same cell spacing and rank order, even while the camera is moving.
+    float lod = smoothstep(.65,1.,dist/wake[69].z);
+    float quality = lerp(wake[69].x,wake[69].y,lod)*.5;
+    mask *= (1-smoothstep(420,900,dist))*smoothstep(-.15,.18,N.y);
+    if (mask<.002 || pixel>=.65) return col;
+    float patchiness = mossNoise(P*.42);
+    float cushion = mossNoise(P*3.6);
+    float moss = mask*smoothstep(.17,.70,patchiness*.63+cushion*.37);
+    float grain = 0;
+    if (pixel<.12) {
+        grain = (mossNoise(P*21)-.5)*(1-smoothstep(.02,.12,pixel));
+        if (quality>0 && pixel<.035)
+            grain += (mossNoise(P*66)-.5)*quality*(1-smoothstep(.006,.035,pixel));
+    }
+    float tuft = saturate(cushion+grain*.45);
+    float3 velvet = col*lerp(float3(.62,.81,.59),float3(1.07,1.18,.79),tuft);
+    float3 base = lerp(col,velvet,moss*(1-smoothstep(.12,.65,pixel)));
+    float facing = dot(V,N);
+    float blades = mask*smoothstep(.55,.87,N.y)*smoothstep(.06,.26,facing);
+    blades *= (1-smoothstep(.032,.14,pixel))*(1-smoothstep(65+65*quality,120+120*quality,dist));
+    if (blades<.003) return base;
+
+    float time = wake[70].x;
+    float2 windDir = float2(.8,.6);
+    float gust = .69+.19*sin(dot(P.xz,float2(.49,.28))-time*2.1)
+                    +.12*sin(dot(P.xz,float2(-1.36,2.32))-time*3.9);
+    float4 wakeForce = WakeAt(P);
+    float2 bend = (windDir*gust*(wake[70].y*.038)+wakeForce.xz*.095)*wake[70].z;
+    float flatten = saturate((abs(wakeForce.y)*.05+wakeForce.w)*wake[70].z);
+    bend *= rsqrt(1+dot(bend,bend));
+
+    // Project each bent stem back along the view ray to the terrain.
+    // Gravity shortens its vertical reach as the tip leans. Roots stay fixed.
+    const float spacing = .225;
+    float2 cellP = P.xz/spacing;
+    float2 centre = floor(cellP);
+    float aa = clamp(pixel*.48,.001,.055);
+    float shoots = quality*(1-smoothstep(.009,.031,pixel))*(1-smoothstep(24,62,dist));
+    float density = (.42+.52*quality)*(.62+.38*patchiness);
+    float3 leaves = 0;
+    float weight = 0;
+    [loop] for (uint k=0;k<9;++k) {
+        float2 cell = centre+float2(k%3u,k/3u)-1;
+        float3 seed = grassSeed(cell);
+        float opacity = 1-smoothstep(density-.08,density+.08,seed.z);
+        if (opacity<.001) continue;
+        float2 root = (cell-cellP+.12+seed.xy*.76)*spacing;
+        float2 lean = bend+(seed.yx-.5)*.76;
+        float height = (.105+.135*frac(seed.x*19.73))*(1-.55*flatten);
+        float3 tip = float3(lean.x,1,lean.y)*height*rsqrt(1+dot(lean,lean));
+        tip.y -= height*min(.24,(.05+.12*seed.x)*dot(lean,lean));
+        float2 projected = tip.xz-V.xz*(dot(tip,N)/max(.17,facing));
+        // Constrain long glancing projections to the local cell neighbourhood.
+        projected *= min(1.,.19/max(.00001,length(projected)));
+        float t = saturate(-dot(root,projected)/max(1e-7,dot(projected,projected)));
+        float2 curve = -lean*height*.44*t*(1-t);
+        float2 rel = root+projected*t+curve;
+        float width = (.008+.008*seed.y)*(1-.88*t);
+        float stroke = (1-smoothstep(width-aa,width+aa,length(rel)))*saturate(width/aa);
+        if (shoots>.001) {
+            float2 side = projected*.76+float2(-projected.y,projected.x)*(seed.x<.5 ? -.44 : .44);
+            float u = saturate(-dot(root,side)/max(1e-7,dot(side,side)));
+            float r = length(root+side*u-lean*height*.28*u*(1-u));
+            float sw = (.007+.005*seed.y)*(1-.9*u);
+            float second = shoots*(1-smoothstep(sw-aa,sw+aa,r))*saturate(sw/aa);
+            t = lerp(t,u,second);
+            stroke = max(stroke,second);
+        }
+        float w = opacity*stroke;
+        float3 tint = lerp(float3(.37,.54,.32),float3(1.36,1.49,.83),t);
+        leaves += w*col*tint*(.84+.34*seed.x);
+        weight += w;
+    }
+    return lerp(base,leaves/max(.001,weight),blades*saturate(weight));
+}
+)";
+
+// Screen derivatives track the scale and rotation of each original HUD sprite.
+const char* kMarkerHlsl = R"(
+float markerBox(float2 p, float2 halfSize, float radius) {
+    float2 d = abs(p) - halfSize + radius;
+    return length(max(d,0)) + min(max(d.x,d.y),0) - radius;
+}
+float4 hudMarker(float2 uv, uint style) {
+    float2 p = (uv-.5)*(style >= 6 ? 64.0 : 32.0);
+    float pixel = clamp(max(length(ddx(p)),length(ddy(p))), .015, 2.5);
+    float aa = .62*pixel;
+    float2 a = abs(p);
+    float2 q = float2(max(a.x,a.y),min(a.x,a.y));
+    float d;
+    float3 ink = 1;
+    if (style == 1 || style == 2) {
+        // Corner brackets for hostiles, separate broad bars for allies.
+        float end = style == 1 ? 5.94 : 8.0;
+        float offset = style == 1 ? 9.0 : 0.0;
+        float2 bar = float2(q.x-14, q.y-offset-end*.5);
+        d = markerBox(bar, float2(.94,end*.5), .19);
+        ink = .86 + .14*saturate(.6-bar.x);
+    } else if (style == 3) {
+        // Four inward-pointing tracking wedges.
+        d = max(q.x-14.9, (q.y+9.15-q.x)*.707107);
+        ink = .84 + .16*saturate((14.4-q.x)*.35);
+    } else if (style == 4 || style == 5) {
+        // Direction arrow with a concave trailing edge.
+        d = max((a.x+.46*p.y-5.6)*.9085, (-p.y-3.6-.4*a.x)*.9285);
+        if (style == 5) d = abs(d+.66)-.66;
+        ink = .88 + .12*saturate(.5-p.x*.4);
+    } else {
+        // Four interrupted brass arcs, alignment ticks and centre pip.
+        float r = length(p);
+        float arc = max(abs(r-15.6)-.54, q.y-7.2);
+        float tick = markerBox(q-float2(16.1,0),float2(3.65,.83),.27);
+        float pin = r-1.24;
+        d = min(pin,min(arc,tick));
+        float shine = saturate(.58-.28*p.y+.12*p.x);
+        ink = lerp(float3(.93,.67,.29),float3(1,.95,.69),shine);
+        if (pin < 0) ink = float3(1,.98,.80);
+        if (style == 7) {
+            float crossBar = markerBox(float2((q.x+q.y)*.707107-8,(q.x-q.y)*.707107),
+                                       float2(6.9,1.02),.4);
+            ink = lerp(ink,float3(.20,.92,.38),smoothstep(-aa,aa,d-crossBar));
+            d = min(d,crossBar);
+        }
+    }
+    // A dark keyline against clouds and a narrow lit edge against terrain.
+    // Leave the draw's team tint, blend state and animated opacity intact.
+    float border = max(.42,.72*pixel);
+    float coverage = 1-smoothstep(border-aa,border+aa,d);
+    float fill = 1-smoothstep(-aa,aa,d);
+    float bevel = 1-smoothstep(-.55-aa,-.12+aa,d);
+    float3 color = lerp(float3(.075,.064,.055),ink*(.84+.16*bevel),fill);
+    return float4(color*saturate(coverage*3),coverage);
+}
+)";
+
 // texture shader stage i, per its mode
 std::string TexFetch(const PixelKey& k, int i) {
     uint32_t mode = (k.tex_modes >> (i * 5)) & 0x1F;
@@ -470,6 +656,7 @@ std::string TexFetch(const PixelKey& k, int i) {
         return F("float dp%d%s = dot(tc%d.xyz, %s);\n", n, coord == n ? "" : "n", coord, DotInput(map, src).c_str());
     };
     auto tex2d = [&](const std::string& uv) {
+        if (unsigned marker = t.flags >> kMarkerShift) return F("hudMarker(%s, %u)",uv.c_str(),marker);
         if (t.flags & kTexWide) return F("spreadtap(tex%d, smp%d, %s, spread[%d], %s)", i, i, uv.c_str(), i, Hooks().ReadScale(t).c_str());
         return F("tex%d.Sample(smp%d, %s)", i, i, uv.c_str());
     };
@@ -582,11 +769,24 @@ float4 spreadtap(Texture2D t, SamplerState s, float2 uv, float4 w, float m) {
         }
     return c / (n * n);
 }
-void alphatest(float a) {
+void alphatest(inout float a, float coverage, float2 pixel) {
     int f = (int)misc.y;
     int v = (int)round(a * 255), r = (int)misc.x;
+    // A subpixel lattice can average below the cutoff across an entire
+    // mip. Preserve fractional coverage without filling transparent holes.
+    if (coverage > 0 && v > 0) {
+        float pattern = frac(52.9829189 * frac(dot(floor(pixel),float2(0.06711056,0.00583715))));
+        float threshold = alpha_distance.z > 0 ? 1.0 : 1.0 + 253.0 * pattern;
+        r = (int)round(lerp(float(r),threshold,coverage));
+        // The threshold already accounts for opacity at subpixel scale.
+        // Blending by the same alpha again exposes the sky colour under
+        // the cage while its depth blocks the terrain drawn behind it.
+        if (alpha_distance.w > 0) a = lerp(a, 1.0, coverage);
+    }
     bool ok = f == 0 ? false : f == 1 ? v < r : f == 2 ? v == r : f == 3 ? v <= r : f == 4 ? v > r : f == 5 ? v != r : f == 6 ? v >= r : true;
     if (!ok) discard;
+    // Leaf cards use binary visibility for every depth-writing sample.
+    if (alpha_distance.w == 2.0) a = 1.0;
 }
 )";
 
@@ -624,7 +824,10 @@ struct EnvOut {
 // scaled by how much more or less light the bumped normal takes than the flat one from the sun and the sky; on top,
 // the sun's highlight (GGX, its size by the roughness) and the sky's reflection, metal tinted by its colour. Fog fades
 // it all
-const char* kMaterialHlsl = R"(Texture2D mat_map : register(t4);
+const char* kMaterialHlsl = R"(
+#ifndef RS_DIFFUSE_MATERIAL
+Texture2D mat_map : register(t4);
+#endif
 struct MatOut {
     float4 c : SV_Target0;
     uint4 m : SV_Target1;
@@ -670,9 +873,27 @@ float3 matenv(float3 F0, float rough, float nv) {
 }
 float3 material(float3 col, float2 uv, float4 pos, float fade, SamplerState s0, out float3 nw,
                 out float rough, out float metal) {
+#ifdef RS_DIFFUSE_MATERIAL
+    // Only packed draws bind t4. Infer small slopes from the current base
+    // colour, with a dielectric response independent of the diffuse alpha.
+    uint width, height;
+    tex0.GetDimensions(width, height);
+    float2 size = max(float2(width, height), 1.0);
+    float2 dx = ddx(uv), dy = ddy(uv);
+    float footprint = max(length(dx*size), length(dy*size));
+    float2 stepUV = rcp(size);
+    float3 du = tex0.SampleGrad(s0, uv + float2(stepUV.x,0), dx, dy).rgb
+              - tex0.SampleGrad(s0, uv - float2(stepUV.x,0), dx, dy).rgb;
+    float3 dv = tex0.SampleGrad(s0, uv + float2(0,stepUV.y), dx, dy).rgb
+              - tex0.SampleGrad(s0, uv - float2(0,stepUV.y), dx, dy).rgb;
+    const float3 luma = float3(.299,.587,.114);
+    float2 slope = float2(-dot(du,luma),dot(dv,luma)) * (1-smoothstep(.75,3.0,footprint));
+    float4 pm = float4(.5 + slope*.25, .65 + .15*saturate(length(slope)), 0);
+#else
     float4 pm = mat_map.Sample(s0, uv);
-    rough = clamp(pm.b, 0.05, 1.0);
-    metal = saturate(pm.a);
+#endif
+    rough = clamp(pm.b * surface_params.x, 0.05, 1.0);
+    metal = saturate(pm.a * surface_params.y);
     nw = matc[4].xyz;
     if (matc[0].x <= 0) return col;
     float w = max(pos.w, 1e-4);
@@ -704,8 +925,12 @@ float3 material(float3 col, float2 uv, float4 pos, float fade, SamplerState s0, 
         // and far. The bumps fade out with distance (the same on every triangle: by each one's mip, a triangle whose
         // texture is stretched kept its bumps beside one whose texture is squeezed, which had lost them), so far
         // surfaces keep the game's light
+#ifdef RS_DIFFUSE_MATERIAL
+        float2 mean = float2(.5,.5);
+#else
         float lod = mat_map.CalculateLevelOfDetail(s0, uv);
         float2 mean = mat_map.SampleLevel(s0, uv, lod + 4).rg;
+#endif
         float keep = 1 - smoothstep(150.0, 600.0, w);
         float2 nxy = (pm.rg - mean) * 2 * matc[1].w * keep;
         float nl = length(nxy);
@@ -1106,6 +1331,7 @@ std::string VertexProgramHlsl(const std::vector<uint32_t>& prog, uint16_t regs, 
         if (k.f(3, 0, 1)) break;  // last instruction
     }
     s += (regs & 1) ? "#define SWAY_POS i.v0\n" : "#define SWAY_POS float4(0, 0, 0, 0)\n";
+    s += (regs & 4) ? "#define SWAY_U i.v2.x\n" : "#define SWAY_U 0.0\n";
     s += kVsEpilogue;
     return s;
 }
@@ -1220,12 +1446,13 @@ std::string FixedVertexHlsl(uint16_t regs, bool pretransformed, uint64_t decode,
     }
     s += "    oFog = " + v(5, "float4(0,0,0,0)") + ";\n";
     s += (regs & 1) ? "#define SWAY_POS i.v0\n" : "#define SWAY_POS float4(0, 0, 0, 0)\n";
+    s += (regs & 4) ? "#define SWAY_U i.v2.x\n" : "#define SWAY_U 0.0\n";
     if (pretransformed) return s + kVsEpilogue;
     s += R"(
     VOut o;
     o.wake_world = WakeWorld(cp);
     cp.xy += WakeShift(cp,o.wake_world);  // a blended effect stirred by a plane's wake, as kVsEpilogue's
-    cp.xy += FoliageShift(cp, SWAY_POS.xyz);
+    cp.xy += FoliageShift(cp, SWAY_POS.xyz, SWAY_U);
     // like the pretransformed ones, target sized passes end half a console pixel short of the far edges
     float2 sp = (float2(cp.x, -cp.y) / cp.w + 1) * 0.5 * surf.xy;
     if (surf.w == 0 && abs(sp.x - (surf.x - 0.5)) < 1e-3) cp.x = cp.w;
@@ -1255,6 +1482,13 @@ std::string PixelHlsl(const PixelKey& k) {
         const char* type = t.shadow ? "Texture2D<float>" : t.kind == kTex3D ? "Texture3D" : t.kind == kTexCube ? "TextureCube" : "Texture2D";
         s += F("%s tex%d : register(t%d);\n%s smp%d : register(s%d);\n", type, i, i, t.shadow ? "SamplerComparisonState" : "SamplerState", i, i);
     }
+    for (const auto& t : k.tex) {
+        if (t.flags >> kMarkerShift) {
+            s += kMarkerHlsl;
+            break;
+        }
+    }
+    if (k.ground_cover) s += kGroundCoverHlsl;
     if (k.cloud) s += R"(
 float BankHash(float3 p) {
     p = frac(p * float3(.1031, .1030, .0973));
@@ -1296,14 +1530,72 @@ float4 MarchBank(float2 uv, float mask, float seed) {
 )";
     if (k.env) s += kEnvHlsl;
     if (k.soft) s += "Texture2D<float> soft_depth : register(t4);\n";
-    if (k.material) s += kMaterialHlsl;
-    s += k.env ? "EnvOut main(VOut i, bool front : SV_IsFrontFace) {\n"
+    if (k.material) {
+        if (k.material & kMaterialAuto) s += "\n#define RS_DIFFUSE_MATERIAL 1\n";
+        s += kMaterialHlsl;
+    }
+    if (k.pom) s += R"(
+float2 traceRelief(float2 uv, float4 pos) {
+    float2 dx = ddx(uv), dy = ddy(uv);
+    float z = rcp(max(pos.w, 1e-6));
+    float2 screen = pos.xy * matc[0].zw - 1;
+    float3 p = float3(screen.x, -screen.y, 1) * float3(matc[0].xy, 1) * z;
+    float3 px = ddx(p), py = ddy(p);
+    float det = dx.x*dy.y - dy.x*dx.y;
+    float3 n = cross(px, py);
+    float fade = 1 - smoothstep(90.0, 320.0, z);
+    if (fade <= 0 || abs(det) < 1e-12 || dot(n,n) < 1e-22) return 0;
+    n = normalize(n);
+    float3 v = normalize(-p);
+    float facing = abs(dot(n, v));
+    float3 t = normalize((px*dy.y - py*dx.y) * sign(det));
+    float3 b = cross(n,t) * sign(det);
+    // A bounded ray in the local UV frame. Fade out on edge-on triangles.
+    float2 ray = -float2(dot(v,t), dot(v,b)) * abs(surface_params.z)
+               * fade * smoothstep(.06, .25, facing) / max(.32, facing);
+    int steps = max(4, (int)round(lerp(surface_params.w, 4.0, facing)));
+    float2 start = uv - ray*.5;
+    float prev = 0;
+    float hit = 1;
+    [loop] for (int j = 0; j <= steps; ++j) {
+        float layer = float(j)/steps;
+        float3 rgb = tex0.SampleGrad(smp0, start + layer*ray, dx, dy).rgb;
+        float height = saturate(dot(rgb, float3(.299, .587, .114)));
+        float delta = layer - (surface_params.z < 0 ? height : 1-height);
+        if (delta >= 0) {
+            hit = j == 0 ? 0 : layer - delta / max(delta-prev, 1e-5) / steps;
+            break;
+        }
+        prev = delta;
+    }
+    return ray * (hit-.5);
+}
+)";
+    s += k.haze ? "float4 main(VOut i, bool front : SV_IsFrontFace, out float4 haze : SV_Target1) : SV_Target0 {\n"
+         : k.env ? "EnvOut main(VOut i, bool front : SV_IsFrontFace) {\n"
          : (k.material & kMaterialOut) ? "MatOut main(VOut i, bool front : SV_IsFrontFace) {\n"
                                        : (k.soft & kSoftGlow)
                                        // a glow: its depth pulled toward the camera, tested by the hardware as usual
                                        ? "float4 main(VOut i, bool front : SV_IsFrontFace, out float glow_depth : SV_Depth) : SV_Target {\n"
                                        : "float4 main(VOut i, bool front : SV_IsFrontFace) : SV_Target {\n";
     s += "    float4 tc0 = i.tc0, tc1 = i.tc1, tc2 = i.tc2, tc3 = i.tc3;\n";
+    if (k.alphatest && !k.cloud) s += R"(
+    float maskCoverage = 0;
+    if (alpha_distance.y > 0) {
+        int stage = int(alpha_distance.x);
+        float4 uv = stage == 0 ? tc0 : stage == 1 ? tc1 : stage == 2 ? tc2 : tc3;
+        float2 texel = uv.xy * texsize[stage].xy / (abs(uv.w)>1e-6 ? uv.w : 1.0);
+        float footprint = max(length(ddx(texel)),length(ddy(texel)));
+        maskCoverage = smoothstep(1.0,4.0,footprint) * alpha_distance.y;
+    }
+)";
+    if (k.pom) {
+        // Apply before both guest shader paths so materials and diffuse stay aligned.
+        if (k.programmable || (k.proj & 1))
+            s += "    tc0.xy += tc0.w * traceRelief(tc0.xy / (abs(tc0.w) > 1e-6 ? tc0.w : 1.0) + texsize[0].zw, i.pos);\n";
+        else
+            s += "    tc0.xy += traceRelief(tc0.xy + texsize[0].zw, i.pos);\n";
+    }
     s += k.two_sided ? "    float4 v0 = front ? i.d0 : i.b0, v1 = front ? i.d1 : i.b1;\n" : "    float4 v0 = i.d0, v1 = i.d1;\n";
     s += "    if (misc.w == 0) v1 = float4(0, 0, 0, 1);\n";
     s += "    float4 fogin = float4(fogcolor.rgb, saturate(i.fogamt));\n";
@@ -1311,6 +1603,7 @@ float4 MarchBank(float2 uv, float mask, float seed) {
     if (k.programmable) {
         for (int i = 0; i < 4; i++) {
             body += TexFetch(k, i);
+            if (k.ground_cover == unsigned(i)+1) body += F("float3 groundAlbedo = t%d.rgb;\n", i);
             body += Hooks().Fetched(k.tex[i], i);
         }
         for (int i = 0; i < 4; i++) {
@@ -1365,6 +1658,8 @@ float4 MarchBank(float2 uv, float mask, float seed) {
             if (t.shadow)
                 body += F("float4 t%d = shadow(tex%d, smp%d, ", i, i, i) + TexUv(t, i, F("tc%d.xy / tc%d.w", i, i)) +
                         F(", tc%d.z / tc%d.w, %d, i.pos.xy, texsize[%d].xy);\n", i, i, t.shadow, i);
+            else if (t.kind == kTex2D && (t.flags >> kMarkerShift))
+                body += F("float4 t%d = hudMarker(%s, %u);\n", i, uv.c_str(), unsigned(t.flags >> kMarkerShift));
             else if (t.kind == kTex2D && (t.flags & kTexWide))
                 body += F("float4 t%d = spreadtap(tex%d, smp%d, %s, spread[%d], %s);\n", i, i, i, uv.c_str(), i, Hooks().ReadScale(t).c_str());
             else if (t.kind == kTex2D && (t.flags & kTexUpscale))
@@ -1375,6 +1670,7 @@ float4 MarchBank(float2 uv, float mask, float seed) {
             else if (t.kind == kTexCube && !(cube = Hooks().Cube(t, i, F("tc%d.xyz", i))).empty()) body += F("float4 t%d = %s;\n", i, cube.c_str());
             else if (t.kind) body += F("float4 t%d = tex%d.Sample(smp%d, tc%d.xyz);\n", i, i, i, i);
             else body += F("float4 t%d = float4(1,1,1,1);\n", i);
+            if (k.ground_cover == unsigned(i)+1) body += F("float3 groundAlbedo = t%d.rgb;\n", i);
             body += Hooks().Fetched(t, i);
             if (bumped == 26) body += F("t%d *= saturate(lum%d);\n", i, i - 1);
             bumped = 0;
@@ -1414,7 +1710,7 @@ float4 MarchBank(float2 uv, float mask, float seed) {
         // Replace the colour combiner and alpha test, keeping the game's fade.
         body = F("float4 outc = MarchBank(tc0.xy, saturate(tex0.Sample(smp0, tc0.xy).a), %u.0);\n", k.cloud);
         if (k.cloud != 4) body += "outc.a *= saturate(v0.a);\n";
-    } else if (k.alphatest) body += "alphatest(outc.a);\n";
+    } else if (k.alphatest) body += "alphatest(outc.a, maskCoverage, i.pos.xy);\n";
     if (k.soft) {
         // the scene's distance here from the depth copy. A z buffer reversed: d = 1 - z/w ~ near / w, so
         // w_scene = w * d / d_scene. A w buffer: d = zparams.x * (zparams.y / w - 1), so w = x y / (d + x).
@@ -1455,11 +1751,15 @@ float4 MarchBank(float2 uv, float mask, float seed) {
         // surface detail: the texture's brightness as height, its slope over a texel along u and v turned to screen
         // space by the coordinates' derivatives; the side of a bump facing the sun on screen brighter, the other darker.
         // Fog fades it out
-        std::string uv = TexUv(k.tex[0], 0, (k.proj & 1) ? "tc0.xy / tc0.w" : "tc0.xy");
+        std::string uv = TexUv(k.tex[0], 0, (k.programmable || (k.proj & 1)) ? "tc0.xy / tc0.w" : "tc0.xy");
         body += "{\n"
                 "    float2 ruv = " + uv + ";\n"
                 "    float2 rdx = ddx(ruv), rdy = ddy(ruv);\n"
                 "    float2 tx = 1.0 / max(texsize[0].xy, 1);\n"
+                "    if (sunfx.w != 0) {\n"
+                "        uint rw, rh; tex0.GetDimensions(rw, rh);\n"
+                "        tx = abs(sunfx.w) / max(float2(rw, rh), 1);\n"
+                "    }\n"
                 "    const float3 L3 = float3(0.299, 0.587, 0.114);\n"
                 "    float hu = dot(tex0.SampleGrad(smp0, ruv + float2(tx.x, 0), rdx, rdy).rgb, L3) - dot(tex0.SampleGrad(smp0, ruv - float2(tx.x, 0), rdx, rdy).rgb, L3);\n"
                 "    float hv = dot(tex0.SampleGrad(smp0, ruv + float2(0, tx.y), rdx, rdy).rgb, L3) - dot(tex0.SampleGrad(smp0, ruv - float2(0, tx.y), rdx, rdy).rgb, L3);\n"
@@ -1470,13 +1770,17 @@ float4 MarchBank(float2 uv, float mask, float seed) {
                 "    float shade = clamp(1 - sunfx.z * 3.0 * length(dh) * dot(dir, sunfx.xy), 0.65, 1.35);\n"
                 // Relief inferred from albedo is not a band-limited normal map. Fade the extra light
                 // when a pixel covers several source texels (also with the modern fog replacing fogin).
+                "    if (sunfx.w != 0) {\n"
+                "        float3 N = normalize(float3(-dir * length(dh) * sign(sunfx.w) * sunfx.z * 4, 1));\n"
+                "        shade = clamp(N.z + dot(N.xy, sunfx.xy) * 0.75, 0.5, 1.4);\n"
+                "    }\n"
                 "    float footprint = max(length(rdx / tx), length(rdy / tx));\n"
                 "    float detail = 1 - smoothstep(0.75, 3.0, footprint);\n"
                 "    outc.rgb = saturate(outc.rgb * lerp(1, shade, saturate(fogin.a) * detail));\n"
                 "}\n";
     }
     if (k.material) {
-        std::string uv = TexUv(k.tex[0], 0, (k.proj & 1) ? "tc0.xy / tc0.w" : "tc0.xy");
+        std::string uv = TexUv(k.tex[0], 0, (k.programmable || (k.proj & 1)) ? "tc0.xy / tc0.w" : "tc0.xy");
         body += "float3 mat_n; float mat_r, mat_m;\n"
                 "outc.rgb = material(outc.rgb, " + uv + ", i.pos, saturate(fogin.a), smp0, mat_n, mat_r, mat_m);\n";
     }
@@ -1501,6 +1805,8 @@ float4 MarchBank(float2 uv, float mask, float seed) {
                 "    outc.rgb = lerp(outc.rgb, lerp(lit, outc.rgb, fire), sunfx.w * near_fx);\n"
                 "}\n";
     }
+    if (k.ground_cover)
+        body += "outc.rgb = groundCover(outc.rgb, groundAlbedo, i.wake_world, fogin.a);\n";
     if (k.airflow && !k.env && !k.material) body += R"(
     if (wake[0].w > 0) {
         float clear = WakeAt(i.wake_world).w;
@@ -1510,6 +1816,10 @@ float4 MarchBank(float2 uv, float mask, float seed) {
     }
 )";
     body += Hooks().Output();
+    // Store opacity and opacity-weighted sqrt(reversed depth) after soft
+    // intersections and airflow. The square root preserves small FP16 depths.
+    if (k.haze == 2) body += "haze = float4(float2(1, sqrt(saturate(i.pos.z))) * (1 - fogin.a), 0, 1);\n";
+    else if (k.haze) body += "haze = float4(1, sqrt(saturate(i.pos.z)), 0, saturate(outc.a));\n";
     if (k.material & kMaterialOut)
         body += "MatOut mo;\nmo.c = outc;\nmo.m = matpack(mat_n, mat_r, mat_m, i.pos.z);\nreturn mo;\n}\n";
     else if (k.env)

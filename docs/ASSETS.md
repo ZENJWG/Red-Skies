@@ -1,17 +1,69 @@
-# Optional assets and third-party runtime files
+# Local assets
 
-The repository includes replacement loaders, an optional pack installer, authoring tools, subtitles and GPU libraries. Replacement packs are not bundled.
+In the launcher or **Insert** menu, open **Graphics > Local refinement**. Choose your own game folder or disc image before starting a build. Red Skies no longer downloads prebuilt game assets. Manual replacements remain supported.
 
-## Optional pack installer
+## First build
 
-Use **Graphics → Download asset packs** in the native pre-game launcher, or tick either optional pack in RecompLauncher setup. The native in-game settings offer enable/disable switches; installation is intentionally pre-game only. If the launcher is disabled, run `RedSkies.exe --launcher` from its installation folder.
+Setup looks for compatible 64-bit Python 3.11 or newer on PATH. If needed, it downloads a private runtime with NumPy and Pillow under `refine/` beside the executable. Texture and material builds may download additional packages. Setup leaves system Python and PATH unchanged. Model weights are supplied separately by the player.
 
-- [Mesh replacements](https://drive.google.com/file/d/1X1_m_gFlclwi-FTThhgcoydqnrSYLuSp/view?usp=sharing) → `meshes/replacement/`.
-- [Texture + PBR replacements](https://drive.google.com/file/d/1qUoh5kB0__B4w8zE8b-AdBAzVJjFKAp0/view?usp=sharing) → `textures/replacement/`.
+| Task | Python packages for offline use |
+| --- | --- |
+| Meshes | NumPy and Pillow |
+| Local materials | NumPy and Pillow |
+| ONNX textures | NumPy, Pillow and ONNX Runtime |
+| Spandrel textures | NumPy, Pillow, PyTorch, torchvision, Spandrel, safetensors and their dependencies |
 
-Downloads use HTTPS and public Google Drive file IDs. If Drive requires sign-in or returns a quota/confirmation page, use **Open download page**, save the archive, and select **Install archive from file**. Windows 10/11 `tar.exe` must support the archive format. ZIP, 7z and RAR signatures are accepted; unsupported/corrupt archives fail without replacing the existing pack. The installer checks archive paths and entry types, then imports only recognized asset keys, including `_rs` PBR maps and mesh metadata. No publisher-provided SHA-256 values are available, so only use trusted archives. Make backups of any custom assets with matching keys before installing. Unrelated existing keys are retained. Close all other game instances before starting. Allow space for the compressed archive and extracted files. A failed install normally leaves the previous pack unchanged; if Windows interrupts a directory swap, a `meshes/.pack-install-*/previous` or `textures/.pack-install-*/previous` folder may contain the previous pack. Recover it with the game closed before retrying.
+**Keep the launcher or Insert menu open.** Minimize it to keep working in the background. Closing it ends the worker processes. A texture job with the same game texture keys and model weights reuses completed images in `textures/refine-progress/`. The interrupted image starts over. Mesh and material builds restart from the beginning.
 
-RecompLauncher setup supports `--prepare --install-mesh-pack` and `--prepare --install-texture-pack` (independent, combinable with `--dump-game`). Successful automatic installs record the Drive file ID and asset count in `.redskies-pack-id` in the replacement directory to avoid repeat downloads on setup. Native Download actions always allow reinstalling. Deleting the marker allows external setup to fetch again. To uninstall, disable the corresponding graphics option, or with the game closed remove only that replacement directory after backing up custom work. Do not redistribute original dumped assets without authorization.
+Check `refine.log` beside the executable for setup errors, device selection and processing details. If private setup is damaged, close Red Skies and rename the versioned Python folder inside `refine/` before retrying. Leave the worker scripts in place.
+
+## Meshes
+
+Choose **Normal models** for nearby objects and a lower **LOD models** preset for distant objects, or select **Off** to use normal detail everywhere. **LOD switch distance** sets one boundary in game units. The overall draw distance still controls visibility. A missing LOD section uses the normal model.
+
+**Refine game meshes** builds missing or older selections. When both are ready, it rebuilds only the normal preset. Low, Medium and High stay available for switching without rebuilding.
+
+The builder reads the original textures from the selected game, including aircraft bundles. It uses NumPy and Pillow and works independently of the upscaler and PBR generator. Medium and High round detected circular sections on player and AI aircraft, airships and boats. NPC aircraft use their own geometry and paint. The builder checks for smaller rings and separate engine housings on these models. Props, vegetation and animals keep their original meshes across presets. Window panels get raised borders and terrain gets relief. The builder uses the first texture layer and the UV scale of the model to place additional geometry. Transparent padding, paint changes and repeated tiles are filtered to limit false relief. Ambiguous texture assignments fall back to shape-based refinement. Higher presets add more subdivisions and can increase CPU, GPU and memory use.
+
+OriginalModels.csv lists excluded model sections. Each preset also contains ModelDetails.csv and RockFormations.csv. These list the model sections, diffuse materials, texture files, refinement methods and triangle counts. Unsupported geometry, sky and effects stay original. Loose model edits and the original collision geometry are unchanged.
+
+With **Graphics > Mesh pack** enabled, loose OBJ edits take priority. **Use refined meshes** prefers generated geometry over matching manual RSM and RSP files. Disable it to use only manual meshes.
+
+## Textures
+
+1. Choose **Open models folder** and add trusted image restoration models to `models/`.
+2. Browse or use Left and Right on **Clean** and **Upscale**. Either stage can be Off. Select at least one.
+3. Choose **Process game textures**. The worker extracts supported level and aircraft textures into `textures/local-source/`. It processes overlapping RGB tiles and scales alpha separately. Palette textures and images outside these bundles stay unchanged.
+
+ONNX Runtime uses the CPU. ONNX models need a single dynamic NCHW RGB input with values from 0 to 1, and an RGB output at an integer scale. Spandrel supports compatible `.pth`, `.pt` and `.safetensors` image models. PyTorch prefers CUDA when available. Check the device next to the stage, texture and tile counts. An NVIDIA driver alone does not guarantee CUDA-enabled PyTorch.
+
+Enable **Texture replacements** to load replacement colors. **Use processed textures** gives generated images priority over matching manual files. Disable it to use only manual images.
+
+## Materials, normals and parallax
+
+**Materials > Build local materials** estimates normals, roughness and exposed metal without AI weights or an external PBR pack. By default it reads the original textures. Enable **Build from replacements** before building to prefer matching PNG or DDS files. The builder falls back to original artwork for missing or unsupported images. Rebuild after changing sources.
+
+The estimates use original texture names, local contrast and color. Painted aircraft, bare metal, glass and terrain use different rules. A mixed atlas can still be misclassified. Tune **Metallic scale**, **Roughness scale**, **Bump strength** and **Shine** live. Higher roughness broadens highlights. Zero metallic scale treats surfaces as dielectric.
+
+Building enables **Material lighting** and **Use local materials** and switches off **Normals only**. Generated maps work with vanilla colors. To use hand-authored `_rs` maps, enable **Texture replacements** and turn off **Use local materials**. For live relief without material lighting, enable **Normals only** and **Surface detail**, then adjust strength, sample radius and height inversion.
+
+**Parallax > Parallax occlusion mapping** works independently of material generation. Start at 2% depth and 16 steps. More steps cost GPU time. Invert height if grooves appear raised. Height comes from the active color texture, so markings and painted shadows may appear embossed. The effect fades with distance and leaves silhouettes and collision unchanged.
+
+## Where files go
+
+**Delete source PNGs** defaults to **On**. BC7 is lossy. Switch this off before using a pack to keep editable originals. Automatic conversion handles replacement PNGs with dimensions divisible by four. With deletion off, automatic conversions use `textures/cache/bc7-v1/`. Other sizes keep uncompressed mipmaps during play.
+
+For standalone conversion, select **Textures > Open generated folder** and add PNGs under `textures/replacement/generated/`. Select **Convert PNGs to BC7 DDS**. This works without game assets, Python or AI models. The batch converter rounds each dimension up to a multiple of four when necessary. It also runs after texture and material builds in their respective output folders.
+
+Each batch DDS keeps the source name and directory. Conversion accepts any filename. In-game replacements require the original 16-digit hexadecimal key. The converter checks all mip levels and the original file before removal. Standalone conversion keeps both files if a different DDS already exists. Rebuilding game textures or materials replaces matching PNG and DDS basenames throughout `generated/`, including subfolders. The delete setting controls whether matching PNGs remain. Unrelated files are preserved. Move that DDS aside to reconvert an edited PNG.
+
+Keep manual assets in `meshes/replacement/` and `textures/replacement/` outside the managed folders. Each successful build replaces its own output folder. Keep generated game assets private.
+
+| Managed folder | Contents |
+| --- | --- |
+| `meshes/replacement/_local/` | Separate low, medium and high mesh packs and LOD data |
+| `textures/replacement/_local/` | Processed color textures |
+| `textures/replacement/_materials/` | Generated `_rs` material maps |
 
 ## Mesh packs
 

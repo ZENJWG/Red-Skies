@@ -46,6 +46,7 @@ public:
     // a light glow, in order with the draws (StreamGlow, gpu/post_fx.h): mode 1 the draws until mode 2 are its sprite,
     // 3 the next draw is; light (8 floats: place, colour, size, kind + 2 when it gives light) or null
     virtual void GlowMark(uint32_t /*mode*/, const float* /*light*/) {}
+    virtual void HudProjection(float, float) {}
     virtual void SetGamma(const uint8_t* ramp /*3 x 256*/) = 0;
     // visibility tests: draws count passing pixels while simple[kMCountEnable / 4] is set, ClearReport zeroes the
     // count, GetReport writes it to a 16 byte report once the GPU is past those draws; without them it stays pending
@@ -106,6 +107,8 @@ inline bool g_clean_view = false;
 // hud_scale applies (each HUD element sized about its edge or centre): a game that can tell sets it only while the
 // HUD is up (Red Skies: a mission flown, not its menus, whose pieces sized apart, a keyboard's cursor off its keys)
 inline std::atomic<bool> g_hud_scaling{true};
+// Guest screen coordinates, in draw order even when rendering asynchronously.
+void StreamHudProjection(float x, float y);
 // the game is played (not its menus, their 3D backdrops or a pause): the explosions' own effects (debris, shockwaves,
 // a flash's light) are for these only, since a lamp's glow over a menu's backdrop starts like a flash (a game that can
 // tell sets it each frame; Red Skies: a mission flown and not paused)

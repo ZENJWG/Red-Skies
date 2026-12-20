@@ -7,6 +7,7 @@
 
 #include "core/log.h"
 #include "kernel/kernel.h"
+#include "kernel/memory.h"
 
 namespace gpu {
 
@@ -178,6 +179,7 @@ void ResetAssembled(Assembled& out) {
     out.mesh_source_key = 0;
     out.mesh_alias_source_key = 0;
     out.mesh_upload_id = 0;
+    out.mesh_terrain = false;
     out.decode = 0;
     out.buffer_count = 0;
     out.index_src = nullptr;
@@ -284,12 +286,18 @@ bool RawReadable(const State& s, const Inputs& inputs) {
     return true;
 }
 
+const uint8_t* StreamStart(const State& s, size_t stream, uint32_t first, uint32_t stride) {
+    if (s.captured_streams) return s.captured_streams[stream];
+    const auto data = mem::VirtualFromPhysical(kernel::R32(s.streams[stream].vb + kResData));
+    return static_cast<const uint8_t*>(kernel::HostPtr(data)) + size_t(first) * stride;
+}
+
 // sparse indices: the vertices they read, copied in draw order
 void GatherVertices(const State& s, const DrawRange& d, const uint8_t* data, uint32_t stride,
                     std::vector<uint8_t>& g) {
     g.resize(size_t(d.count) * stride);
     for (uint32_t i = 0; i < d.count; i++) {
-        std::memcpy(&g[size_t(i) * stride], data + size_t(DrawVertex(s, d, i)) * stride, stride);
+        std::memcpy(&g[size_t(i) * stride], data + size_t(DrawVertex(s, d, i) - d.first_vertex) * stride, stride);
     }
 }
 
@@ -297,12 +305,11 @@ void GatherVertices(const State& s, const DrawRange& d, const uint8_t* data, uin
 int AddRawBuffer(const State& s, const VertexShader& layout, const VertexShader::Input& in, const DrawRange& d,
                  bool dense, Assembled& out) {
     using namespace kernel;
-    const auto& st = s.streams[size_t(in.stream)];
     uint32_t stride = StrideOf(s, layout, in);
-    const uint8_t* data = static_cast<const uint8_t*>(HostPtr(mem::VirtualFromPhysical(R32(st.vb + kResData))));
+    const uint8_t* data = StreamStart(s, in.stream, d.first_vertex, stride);
     int slot = int(out.buffer_count);
     if (dense) {
-        out.buffers[out.buffer_count++] = {data + size_t(d.first_vertex) * stride, d.span * stride, stride};
+        out.buffers[out.buffer_count++] = {data, d.span * stride, stride};
     } else {
         auto& g = out.gathered[out.buffer_count];
         GatherVertices(s, d, data, stride, g);
@@ -356,13 +363,12 @@ constexpr uint64_t kDenseSpanSlack = 1024;
 void ScreenXRange(const State& s, const VertexShader& layout, const DrawRange& d, Assembled& out) {
     using namespace kernel;
     const auto& in = layout.inputs[0];
-    const auto& st = s.streams[size_t(in.stream)];
     uint32_t stride = StrideOf(s, layout, in);
-    const uint8_t* src = static_cast<const uint8_t*>(HostPtr(mem::VirtualFromPhysical(R32(st.vb + kResData)) + in.offset));
+    const uint8_t* src = StreamStart(s, in.stream, d.first_vertex, stride) + in.offset;
     float lo = 1e30f, hi = -1e30f, ylo = 1e30f, yhi = -1e30f;
     for (uint32_t i = 0; i < d.count; i++) {
         float xy[2];
-        std::memcpy(xy, src + size_t(DrawVertex(s, d, i)) * stride, 8);
+        std::memcpy(xy, src + size_t(DrawVertex(s, d, i) - d.first_vertex) * stride, 8);
         lo = std::min(lo, xy[0]);
         hi = std::max(hi, xy[0]);
         ylo = std::min(ylo, xy[1]);
@@ -411,13 +417,11 @@ bool AssembleConverted(const State& s, const Inputs& inputs, const DrawRange& d,
     out.vertices.resize(size_t(n) * nregs * 4);
     for (int k = 0; k < nregs; k++) {
         const auto& in = inputs.layout.inputs[size_t(inputs.regs[k])];
-        const auto& st = s.streams[size_t(in.stream)];
-        uint32_t data = mem::VirtualFromPhysical(R32(st.vb + kResData));
         uint32_t stride = StrideOf(s, inputs.layout, in);
-        const uint8_t* src = static_cast<const uint8_t*>(HostPtr(data + in.offset));
+        const uint8_t* src = StreamStart(s, in.stream, d.first_vertex, stride) + in.offset;
         for (uint32_t v = 0; v < n; v++) {
             uint32_t id = ranged ? d.first_vertex + v : seq[v];
-            Convert(in.type, src + size_t(id) * stride, &out.vertices[(size_t(v) * nregs + k) * 4]);
+            Convert(in.type, src + size_t(id - d.first_vertex) * stride, &out.vertices[(size_t(v) * nregs + k) * 4]);
         }
         out.elements[size_t(inputs.regs[k])] = {DXGI_FORMAT_R32G32B32A32_FLOAT, 0, uint16_t(k * 16)};
     }
@@ -430,6 +434,46 @@ bool AssembleConverted(const State& s, const Inputs& inputs, const DrawRange& d,
 }
 
 }  // namespace
+
+bool CaptureVertices(const State& s, uint32_t start, uint32_t count, const uint8_t* ip,
+                     std::vector<uint8_t>& bytes, std::array<uint32_t, 16>& offsets) {
+    if (!count) return false;
+    VertexShader fvf;
+    const auto* layout = PickLayout(s, fvf);
+    if (!layout) return false;
+    IndexBounds bounds = ip ? IndexRange(ip, count) : IndexBounds{0, count - 1};
+    const uint64_t first = ip ? uint64_t(s.base_vertex) + bounds.first : start;
+    const uint64_t span = uint64_t(bounds.last) - bounds.first + 1;
+    // Avoid reading holes between widely separated indices. Large static
+    // meshes also stay on the original resource lifetime path.
+    if (first + span > (1ull << 32) || span > kDenseSpanPerVertex * count + kDenseSpanSlack) return false;
+    uint32_t strides[16]{};
+    uint64_t total = 0;
+    for (const auto& in : layout->inputs) {
+        if (in.stream < 0 || !in.type || in.type == kTypeNone) continue;
+        if (size_t(in.stream) >= s.streams.size()) return false;
+        if (!s.streams[in.stream].vb) continue;
+        const auto stride = StrideOf(s, *layout, in);
+        const auto width = HostFormat(in.type).bytes;
+        if (!width || stride < width || in.offset > stride - width) return false;
+        if (!strides[in.stream]) total += span * stride;
+        strides[in.stream] = stride;
+    }
+    if (!total || total > 512 * 1024 || bytes.size() + total > 8 * 1024 * 1024) return false;
+    const size_t old = bytes.size();
+    for (size_t i = 0; i < s.streams.size(); ++i) {
+        if (!strides[i]) continue;
+        const auto base = mem::VirtualFromPhysical(kernel::R32(s.streams[i].vb + kResData));
+        const uint64_t addr = base + first * strides[i], end = addr + span * strides[i];
+        if (end > (1ull << 32)) { bytes.resize(old); return false; }
+        for (uint64_t page = addr & ~uint64_t(mem::kPage - 1); page < end; page += mem::kPage)
+            if (!mem::IsCommitted(uint32_t(page))) { bytes.resize(old); return false; }
+        offsets[i] = uint32_t(bytes.size());
+        const auto* src = static_cast<const uint8_t*>(kernel::HostPtr(uint32_t(addr)));
+        bytes.insert(bytes.end(), src, src + (end - addr));
+    }
+    return true;
+}
 
 void FvfInputs(uint32_t fvf, VertexShader& vs) {
     vs.inputs.fill({});
@@ -463,15 +507,29 @@ void FvfInputs(uint32_t fvf, VertexShader& vs) {
 }
 
 bool PreviewVertexLayout(const State& s, Assembled& out) {
-    if (!s.vs) return false;
+    VertexShader fvf;
+    const auto* layout = PickLayout(s, fvf);
+    if (!layout || Pretransformed(s)) return false;
     int regs[16];
-    int count = CollectRegs(s, *s.vs, regs, out);
+    int count = CollectRegs(s, *layout, regs, out);
     if (!count) return false;
-    if (RawReadable(s, {*s.vs, regs, count})) {
-        for (int i = 0; i < count; ++i) {
-            int reg = regs[i];
-            out.decode |= uint64_t(HostFormat(s.vs->inputs[size_t(reg)].type).decode) << (reg * 4);
+    const bool raw = RawReadable(s, {*layout, regs, count});
+    // Match AssembleRaw's stream order or AssembleConverted's packed float4s.
+    // Only declaration metadata is safe to read ahead of command execution.
+    int slots[16];
+    std::fill(std::begin(slots), std::end(slots), -1);
+    int next = 0;
+    for (int i = 0; i < count; ++i) {
+        int reg = regs[i];
+        if (!raw) {
+            out.elements[reg] = {DXGI_FORMAT_R32G32B32A32_FLOAT, 0, uint16_t(i * 16)};
+            continue;
         }
+        const auto& in = layout->inputs[reg];
+        if (slots[in.stream] < 0) slots[in.stream] = next++;
+        HostElement he = HostFormat(in.type);
+        out.elements[reg] = {he.format, uint8_t(slots[in.stream]), uint16_t(in.offset)};
+        out.decode |= uint64_t(he.decode) << (reg * 4);
     }
     return true;
 }

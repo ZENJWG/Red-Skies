@@ -24,31 +24,35 @@ assert 'min(q.CommittedRayT(), 60000.0)' in h
 assert 'if (!InBounds(px)) return 0;' in h
 assert 'length(delta)' in h and 'abs(dot(delta,n))' in h
 assert 'CloudLight(eye.xyz+p)' in h
-assert 'GeometryWeight' not in h and 'smoothstep(0.0, 0.25' not in h
-assert 'float vis = Blocked(p, n, dist, sun.xyz, false, t) ? 0.0 : 1.0;' in h
-assert 'return float4(vis / rays,' in h and 'return Shade(vis, CloudLight(eye.xyz+p), false);' in h
-assert 'n = normal_ok ? candidate' in h and 'if (!normal_ok) return Shade(me.x, me.z, false);' in h
-assert 'SunWeight(' not in h and 'if (incidence < 0) n = -n;' in h
+assert 'DirectShare(' not in h and 'return float4(vis,0,CloudLight(world),1);' in h
+assert 'float vis = Blocked(p, n, dist, footprint, sun.xyz, false, t) ? 0.0 : 1.0;' in h
+assert 'return float4(vis / rays,' in h and 'return Shade(int2(i.p.xy), vis, CloudLight(eye.xyz+p), false);' in h
+assert 'n = normal_ok ? candidate' in h and 'if (!normal_ok) return Shade(int2(i.p.xy), me.x, me.z, false);' in h
+assert 'if (incidence < 0) n = -n;' not in h and 'normalBias*side' in h
 assert 'cliff_decl.regs == 63' in backend and 'rts_frame_.sun_valid = true;' in backend
 assert 'rts_->ShadowDrawn()' in backend and '%s shadow coverage: %u submitted' in backend
 assert 'if (!rts_ || !rts_->Triangles()) return;' not in backend
 assert 'shadow_drawn_ = true;' in s and 'retained_tris + t > kRetainTriangles' in s
-assert 'return Shade(vsum / wsum, me.z, false);' in h
+assert 'return Shade(int2(i.p.xy), vsum / wsum, me.z, false);' in h
+assert 'if (radius < 1)' not in h and 'if (tw <= 0)' not in h
+assert 'RasterBlob(shadow_psresolve)' in s and 'atlas : register(t6)' in h
 assert 'normal_ok && dot(n,dir) <= 0' not in h and h.count('eye.w > 0 && normal_ok') == 2
 assert 'ReadDepth(centre-stepPx)' in h
 assert 'p + n*normalBias' in h
 assert 'float bias = ReceiverBias(eye.xyz+p);' in h
-assert 'dist*0.0001' not in h and 'footprint*0.10' not in h
+assert 'min(0.35, footprint * (0.08 + 0.16 * grazing))' in h
+assert h.count('TapDepth(receiver,slope,float2(tap)-tex)') == 2
+assert 'float2(dot(n,x),-dot(n,y))' in h
 gi = (gpu/'rt_gi.cpp').read_text()
 assert 'dist > 6000' not in gi and 'smoothstep(2500, 6000' not in gi
 assert 'r.TMax = sun_col.w;' in gi and 'float radius = amb.w;' in gi
-assert 'Blocked(P + sunSide * ReceiverBias(P), sun.xyz)' in gi
+assert 'Blocked(' not in gi.split('float4 composite(')[1].split(')";')[0]
 assert 'P + N * ReceiverBias(P)' in gi and 'dist * 0.0015' not in gi
 assert 'saturate(misc.x) * fade' not in gi
 assert 'g.rgb * misc.y * fade' not in gi
 assert h.count('{') == h.count('}')
 assert h.count('(') == h.count(')')
-print('PASS: visible mesh selection, LOD source identity, relative reconstruction, fixed sun samples, closest soft blocker, guarded depth/filter, FP16 range, no distance attenuation, fixed AO/GI ranges and precision-only receiver bias contracts')
+print('PASS: visible mesh selection, LOD source identity, relative reconstruction, fixed sun samples, closest soft blocker, guarded depth/filter, FP16 range, no distance attenuation, fixed AO/GI ranges and bounded receiver bias contracts')
 
 # Plane test for the outgoing offset, including the camera pull and TMin.
 # Both sides of a smooth ridge should see the same remote occluder without
@@ -60,9 +64,21 @@ for x in (-0.8, -0.2, -0.004, -1e-6, 0.0, 1e-6, 0.004, 0.2, 0.8):
         y = math.sqrt(1-x*x)
         incidence = x*math.cos(angle) + y*math.sin(angle)
         side = -1 if incidence < 0 else 1
+        ramp = min(1, abs(incidence) / 0.15)
         bias = 0.025
-        offset = side*bias*(1+2*(1-abs(incidence))**2)
+        offset = side*bias*max(1, ramp*(1+2*(1-abs(incidence))**2))
         for t in (bias*0.5, 1.0, 100.0):
-            plane = offset + 0.25*bias*y + incidence*(0.1*bias+t)
-            assert side*plane > 0
+            plane = offset + 0.25*bias*y*ramp + incidence*(0.1*bias+t)
+            assert side*plane >= 0.75*bias
 print('PASS: outgoing ray offsets on both sides of a ridge across the sun disc')
+
+# Flat planes in light space should remain lit across the entire PCF kernel.
+# A separate blocker ten texel depths nearer the sun still casts a shadow.
+for nx, ny, nz in [(0.8, 0, 0.6), (0, -0.96, 0.28), (-0.6, 0, -0.8)]:
+    for dx in (-2.75, -0.75, 0.25, 2.25):
+        for dy in (-2.5, -0.5, 0.5, 2.5):
+            plane = (nx*dx - ny*dy) / nz
+            receiver = -(0.32 + 1.45*(1-abs(nz))) + min(0, plane)
+            assert receiver <= plane
+            assert receiver > plane - 10
+print('PASS: sloped receiver comparisons for hard and soft raster taps')

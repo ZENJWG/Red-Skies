@@ -429,6 +429,7 @@ float3 NightFogRadiance() {
 }
 float3 FogColour() { return lerp(fog.rgb, NightFogRadiance(), saturate(cloud5.w)); }
 float3 SharedFogLight(float3 sky, float y) {
+    if (cloud6.y < 0) return fog.rgb;
     return lerp(lerp(sky, fog.rgb, HorizonFog(y)), NightFogRadiance(), saturate(cloud5.w));
 }
 float3 SoftClipRadiance(float3 L, float shoulder) {
@@ -627,6 +628,7 @@ float4 SkyAndClouds(float3 rd, float jitter, out float first) {
     float baseHaze = HorizonFog(rd.y) * (1.0 - saturate(cloud5.w) * step(0.0001, misc.w));
     sky = lerp(sky, FogColour(), baseHaze * (1.0 - saturate(cloud6.x)));
 
+    float3 background = sky;
     float3 L = 0;
     float T = 1;
     float upperT = 1;
@@ -702,10 +704,23 @@ float4 SkyAndClouds(float3 rd, float jitter, out float first) {
     }
     float3 col = sky * T + L;
     T *= upperT;
+    if (cloud6.y < 0) {
+        // The panorama already contains the distant cloud deck. Leave nearby
+        // volumes and storm clouds intact, including their transmission.
+        float distant = first < 0 ? 1.0 : smoothstep(1000.0, 6000.0, first);
+        float preserve = distant * (1.0 - amb_mid.w);
+        col = lerp(col, background, preserve);
+        T = lerp(T, 1.0, preserve);
+    }
     // the horizon haze (the modern fog's): at the horizon the fog's own light, which the far sea and land fade to,
     // thinning out higher up, over the clouds and the painted sky too, so they and the fogged world meet with no line;
     // what shows of the sun and stars behind it (the alpha) thins with it
-    if (misc.w > 0) {
+    if (cloud6.y < 0) {
+        // Even with extra haze disabled the painted rim meets the guest fog.
+        float clear = smoothstep(0.0, 0.022 + 0.06 * misc.w, rd.y);
+        col = lerp(fog.rgb, col, clear);
+        T *= clear;
+    } else if (misc.w > 0) {
         float spread = 0.012 + 0.2 * misc.w;
         // Keep the horizon join, but do not wipe out the restored artwork higher up.
         float art = cloud6.z > 0 ? saturate(cloud6.x) : 0.0;
@@ -814,6 +829,8 @@ float3 Stars(float3 rd, float px) {
 // Shared final display transform: the far fog must match the same sky the player sees.
 float4 SkyDisplay(float4 c, float3 rd, float2 px) {
     float3 col = c.rgb;
+    // The directional light can be high above a painted sunrise.
+    if (cloud6.y < 0) return float4(DisplayRadiance(col), 1);
     if (cloud6.y == 2.0 && cloud6.z > 0)
         return float4(pow(saturate(1.0 - exp(-max(col, 0.0) * eye.w)), 1.0 / 2.2), 1);
     float mu = dot(rd, sun.xyz);
@@ -1025,7 +1042,9 @@ float4 psoverlay(O i) : SV_Target {
         float dist = length(v);
         float3 rd = v / max(dist, 1e-3);
         if (prev_y.x > 0) {
-            tf = exp(-FogDepth(v, dist));
+            // Mission vertex programs already supplied the fog factor. Only
+            // close the far edge here, without applying height fog twice.
+            tf = cloud6.y < 0 ? 1.0 : exp(-FogDepth(v, dist));
             // Beer-Lambert never reaches zero by itself. Close the last part of the fog range
             // smoothly so the finite sea mesh / far plane cannot leave an exposed edge.
             tf *= 1.0 - smoothstep(0.72, 0.98, dist * prev_w.y);
@@ -1077,8 +1096,11 @@ float4 psoverlay(O i) : SV_Target {
         if (seg.y > seg.x && horizonJoin < 0.999) {
             float first;
             float4 r = MarchClouds(eye.xyz, rd, seg, IGN(i.p.xy), first);
-            L = GradeClouds(r.rgb, r.a, rd) * (1.0 - horizonJoin);
-            T = lerp(r.a, 1.0, horizonJoin);
+            float fade = horizonJoin;
+            if (cloud6.y < 0 && first > 0)
+                fade = max(fade, smoothstep(1000.0, 6000.0, first) * (1.0 - amb_mid.w));
+            L = GradeClouds(r.rgb, r.a, rd) * (1.0 - fade);
+            T = lerp(r.a, 1.0, fade);
         }
     }
     float3 shaftLight = 0;
@@ -1087,7 +1109,7 @@ float4 psoverlay(O i) : SV_Target {
         float4 source = PaintedSun();
         sourceLight = lerp(sourceLight, source.rgb * source.a, saturate(cloud6.x));
     }
-    if (prev_x.z > 0 && any(sourceLight > 0)) {
+    if (cloud6.y >= 0 && prev_x.z > 0 && any(sourceLight > 0)) {
         float2 uv = i.p.xy * size.zw;
         float2 to_sun = prev_x.xy - uv;
         const int N = 16;  // was 32: the same span and fade with half the depth reads
@@ -1601,7 +1623,24 @@ ID3D12PipelineState* ModernSky::Pipeline(DXGI_FORMAT fmt, Pass pass) {
 }
 
 bool ModernSky::EnsureHalf(uint32_t w, uint32_t h) {
-    if (half_[0].res && half_w_ == w && half_h_ == h) return true;
+    if (half_w_ == w && half_h_ == h) return true;
+    // Keep the other cloud resolution when crossing the layer. Rebind the
+    // CPU descriptors and invalidate history before sampling at a new size.
+    if (half_w_ && half_h_) {
+        std::swap(half_, spare_half_);
+        std::swap(fog_, spare_fog_);
+        std::swap(half_w_, spare_w_);
+        std::swap(half_h_, spare_h_);
+        have_prev_ = false;
+        if (half_w_ == w && half_h_ == h) {
+            const auto base = rtv_heap_->GetCPUDescriptorHandleForHeapStart().ptr;
+            for (uint32_t k = 0; k < 2; ++k)
+                dev_->CreateRenderTargetView(half_[k].res.Get(), nullptr, {base + SIZE_T(k) * rtv_inc_});
+            dev_->CreateRenderTargetView(fog_.res.Get(), nullptr, {base + 3 * SIZE_T(rtv_inc_)});
+            return true;
+        }
+    }
+    half_w_ = half_h_ = 0;
     for (auto& t : half_) {
         if (t.res && release_) release_(std::move(t.res));
         t.res.Reset();
@@ -1643,9 +1682,17 @@ bool ModernSky::EnsureHalf(uint32_t w, uint32_t h) {
 
 void ModernSky::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, D3D12_CPU_DESCRIPTOR_HANDLE rtv, DXGI_FORMAT fmt,
                      const Views& views, uint32_t w, uint32_t h, const Params& p, const CloudConstants& cloud) {
+    mission_dome_ = false;
     if (!made_ || !w || !h) return;
     ReadNoise(cl, frame);
-    const uint32_t divisor = effects_budget::Divisor(app::Get().cloud_divisor);
+    // Hysteresis keeps the history targets stable while skimming a cloud edge.
+    const double dy = double(p.eye[1]) + cloud.planet_radius;
+    const float altitude = float(std::sqrt(double(p.eye[0]) * p.eye[0] + dy * dy + double(p.eye[2]) * p.eye[2])
+                                 - cloud.planet_radius);
+    const float gap = std::max(cloud.bottom - altitude, altitude - cloud.top);
+    near_clouds_ = cloud.on > 0 && cloud.coverage > 0 && gap < (near_clouds_ ? 450.f : 200.f);
+    uint32_t divisor = effects_budget::Divisor(app::Get().cloud_divisor);
+    if (near_clouds_) divisor = std::max(divisor, 3u);
     uint32_t hw = (w + divisor - 1) / divisor, hh = (h + divisor - 1) / divisor;
     if (!EnsureHalf(hw, hh)) return;
     ID3D12PipelineState* march = Pipeline(kHalfFormat, Pass::March);
@@ -1726,7 +1773,16 @@ void ModernSky::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, D3D12_CPU_DE
         const char* v = std::getenv("XBE_SKY_DEBUG");
         return v ? std::clamp(std::atoi(v), 0, 7) : 0;
     }();
-    cc.dome[1] = float(sky_debug);
+    // Negative selects the mission palette. Positive values are diagnostic views.
+    mission_dome_ = !sky_debug && app::Get().weather == "auto" && dome_tex_ &&
+                    dome_name_ == dome_want_ && dome_strength_ >= 1.0f;
+    cc.dome[1] = mission_dome_ ? -1.0f : float(sky_debug);
+    if (mission_dome_) {
+        cc.dome[0] = 1.0f;
+        // Invert the display curve so vertex fog and horizon have identical RGB.
+        for (int k = 0; k < 3; ++k)
+            c.fog[k] = -std::log(std::max(1.0f - c.fog[k], 0.0001f)) / c.eye[3];
+    }
     cc.level_horizon[3] = light.night;
     if (sky_debug == 1 || sky_debug == 3) { cc.dome[0] = 0; cc.paint[3] = 0; }
     if (sky_debug == 2 || sky_debug == 3) cc.on = 0;

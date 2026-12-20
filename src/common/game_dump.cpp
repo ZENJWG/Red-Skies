@@ -1,4 +1,3 @@
-#include "asset_packs.h"
 #include "game_dump.h"
 
 #ifndef NOMINMAX
@@ -59,7 +58,7 @@ struct Folder {
 const Folder kFolders[] = {{"bink1", ".bik"}, {"bink2", ".bik"}};
 
 
-fs::path TexOut() { return app::ExeDir() / "textures" / "dumps"; }
+fs::path TexOut() { return app::ExeDir() / "textures" / (std::wcsstr(GetCommandLineW(), L"--dump-local-textures") ? "local-source" : "dumps"); }
 fs::path MovieOut() { return app::ExeDir() / "movies" / "dumps"; }
 fs::path Work() { return app::ExeDir() / "movies" / ("dump-work-" + std::to_string(GetCurrentProcessId())); }
 fs::path Tools() { return app::ExeDir() / "tools"; }
@@ -106,6 +105,7 @@ void SayProgress(double f, const char* fmt, ...) {
     static std::string logged;
     std::string what = text;
     if (what.rfind("Downloading", 0) == 0) what = what.substr(0, what.find(':'));
+    else if (what.rfind("Writing texture ", 0) == 0) what = "Writing textures";  // the count goes to the UI only
     if (what != logged) {
         logged = what;
         LOGR("game dump: %s", text);
@@ -305,7 +305,7 @@ bool NameChar(uint8_t c) {
 }
 
 void ParseBundle(const std::vector<uint8_t>& d, std::vector<GameTexture>& out, std::set<uint64_t>& seen,
-                 bool keep = true) {
+                 bool keep = true, std::vector<gpu::TextureDesc>* layouts = nullptr) {
     auto u16 = [&](size_t at) { return uint32_t(d[at]) | uint32_t(d[at + 1]) << 8; };
     auto u32 = [&](size_t at) { return u16(at) | u16(at + 2) << 16; };
     for (size_t i = 0; i + 8 < d.size(); i++) {
@@ -327,6 +327,16 @@ void ParseBundle(const std::vector<uint8_t>& d, std::vector<GameTexture>& out, s
         if (!desc.format || !w || !h || w > 4096 || h > 4096 || (w & (w - 1)) || (h & (h - 1)) ||
             gpu::LevelSize(desc, 0) != size || data + size > d.size())
             continue;
+        if (layouts) {
+            // Only ordinary DXT chains. Packed flags, palettes and cube faces
+            // retain the renderer's normal allocation path.
+            desc.levels = u16(head + 8);
+            if ((fmt == 1 || fmt == 5) && !d[head + 10] && desc.levels && desc.levels <= 13 &&
+                w >= 4 && h >= 4 && (std::max(w, h) >> (desc.levels - 1)))
+                layouts->push_back(desc);
+            i = data + size - 1;
+            continue;
+        }
         GameTexture t;
         t.name = nm;
         t.desc = desc;
@@ -448,6 +458,13 @@ int DumpTextures() {
     std::error_code ec;
     fs::create_directories(TexOut(), ec);
     fs::create_directories(app::ExeDir() / "textures" / "replacement", ec);  // ready for the edited images
+    std::ofstream manifest;
+    if (std::wcsstr(GetCommandLineW(), L"--dump-local-textures")) {
+        manifest.open(TexOut() / "current.txt", std::ios::trunc);
+        for (const auto& t : all) manifest << td::NameOf(t.key, t.desc) << "\n";
+        manifest.close();
+        if (!manifest) return 1;
+    }
     const bool sorted = app::Get().texture_dump_sorted;
     const std::map<std::string, std::string> record = sorted ? SortRecord() : std::map<std::string, std::string>{};
     if (sorted)
@@ -495,7 +512,7 @@ int DumpTextures() {
         Say("%zu of %zu textures could not be written (see the log).", failed, all.size());
         return 1;
     }
-    SayProgress(1, "All %zu textures are in textures\\dumps", all.size());
+    SayProgress(1, "All %zu textures are in textures\\%s", all.size(), TexOut().filename().string().c_str());
     return 0;
 }
 
@@ -646,10 +663,20 @@ int DumpMovies() { return app::Get().dump_video_format == 1 ? DumpMoviesMp4() : 
 
 }  // namespace
 
+void InstallTextureReader() {
+    gpu::g_bundle_layouts = [](const std::vector<uint8_t>& bytes) {
+        std::vector<gpu::TextureDesc> layouts;
+        std::vector<GameTexture> unused;
+        std::set<uint64_t> seen;
+        ParseBundle(bytes, unused, seen, false, &layouts);
+        return layouts;
+    };
+}
+
 bool Wanted() {
     const wchar_t* cmd = GetCommandLineW();
     return std::wcsstr(cmd, L"--dump-game") || std::wcsstr(cmd, L"--prepare") ||
-           std::wcsstr(cmd, L"--install-mesh-pack") || std::wcsstr(cmd, L"--install-texture-pack");
+           std::wcsstr(cmd, L"--dump-local-textures");
 }
 
 bool Done() {
@@ -661,47 +688,19 @@ bool Done() {
 int Run() {
     // the log also writes to stderr: the step's output is only its own lines (the log file keeps them all)
     std::freopen("NUL", "w", stderr);
-    // RecompLauncher setup options are explicitly opt-in, independent of a game dump.
     const wchar_t* cmd = GetCommandLineW();
-    bool mesh = std::wcsstr(cmd, L"--install-mesh-pack") != nullptr;
-    bool texture = std::wcsstr(cmd, L"--install-texture-pack") != nullptr;
-    bool dump = std::wcsstr(cmd, L"--dump-game") != nullptr;
-    const int jobs = int(mesh) + int(texture) + int(dump);
-    int job = 0;
-    auto install = [&](asset_packs::Pack pack) {
-        using namespace asset_packs;
-        g_base = double(job++) / jobs; g_span = 1.0 / jobs;
-        const char* name = pack == Pack::Meshes ? "Mesh pack" : "Textures + PBR";
-        if (AlreadyInstalled(pack)) { SayProgress(1, "%s already installed", name); return true; }
-        if (!Start(pack)) { Say("%s: %s", name, Status().message.c_str()); return false; }
-        while (Busy()) {
-            auto st = Status();
-            double f = st.phase == Phase::Downloading ? (st.total ? 0.75 * double(st.received) / double(st.total) : 0.0)
-                       : st.phase == Phase::Checking ? 0.76 : st.phase == Phase::Extracting ? 0.80 : 0.95;
-            SayProgress(f, "%s: %s", name, st.message.c_str());
-            Sleep(250);
-        }
-        Join();
-        auto st = Status();
-        if (st.phase != Phase::Done) { Say("%s: %s", name, st.message.c_str()); return false; }
-        Pack installed;
-        if (TakeInstalled(installed)) {
-            if (installed == Pack::Meshes) app::Get().custom_meshes = true;
-            else { app::Get().custom_textures = true; app::Get().material_maps = true; }
-            app::Save();
-        }
-        SayProgress(1, "%s: %s", name, st.message.c_str());
-        return true;
-    };
-    if (mesh && !install(asset_packs::Pack::Meshes)) return 1;
-    if (texture && !install(asset_packs::Pack::Textures)) return 1;
-    if (!dump) {
-        g_base = 0; g_span = 1;
-        SayProgress(1, jobs ? "Optional packs ready" : "Nothing to prepare");
+    if (std::wcsstr(cmd, L"--dump-local-textures")) {
+        HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        app::Get().texture_dump_sorted = false;
+        int result = DumpTextures();
+        if (SUCCEEDED(co)) CoUninitialize();
+        return result;
+    }
+    if (!std::wcsstr(cmd, L"--dump-game")) {
+        SayProgress(1, "Nothing to prepare");
         return 0;
     }
-    const double dump_base = double(job) / jobs, dump_span = 1.0 / jobs;
-    g_base = dump_base; g_span = dump_span;
+    constexpr double dump_base = 0, dump_span = 1;
     std::error_code ec;
     if (std::wcsstr(GetCommandLineW(), L"--prepare")) {
         // RecompLauncher runs its setup step again after every new release: a finished dump stays as it is

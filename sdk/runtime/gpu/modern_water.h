@@ -127,12 +127,19 @@ private:
     bool coast_ready_ = false, coast_valid_ = false;
     float coast_x_ = 0, coast_z_ = 0, coast_cell_ = 0, coast_level_ = 0;
     Tex shore_;         // RGBA32F kShoreN x kShoreN: the shore map
-    Microsoft::WRL::ComPtr<ID3D12Resource> shore_up_;  // its upload buffer
+    // its upload buffers (16 MB each), kept mapped and taken in turn: making one at every rebuild stalled the frame
+    struct ShoreUpload {
+        Microsoft::WRL::ComPtr<ID3D12Resource> buf;
+        void* map = nullptr;
+        uint32_t frame = 0;  // the frame that last copied from it
+        bool used = false;
+    };
+    ShoreUpload shore_up_[2];
     std::vector<float> shore_new_;
     bool shore_dirty_ = false, shore_have_ = false;
     float shore_x0_ = 0, shore_z0_ = 0, shore_cell_ = 5;
     float shore_next_[3] = {};  // the map waiting to be uploaded: corner, cell
-    void UploadShore(ID3D12GraphicsCommandList* cl);
+    void UploadShore(ID3D12GraphicsCommandList* cl, uint32_t frame);
     bool have_depth_copy_ = false;
     float wind_ = 0;
     Tex info_;          // RGBA32F, the target's size: normal x z, reflection weight, depth where the water drew

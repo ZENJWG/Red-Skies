@@ -1,4 +1,5 @@
 #include "gpu/rt_shadows.h"
+#include "gpu/debris_world.h"
 #include "gpu/raster/embedded.h"
 #include "gpu/raster/shadow.inc"
 #include "gpu/pso_cache.h"
@@ -25,10 +26,12 @@ namespace {
 const char* kShadowHlsl = R"(
 #ifdef RASTER
 ByteAddressBuffer vertices : register(t0);
+Texture2D<float> atlas : register(t6);
 #else
 RaytracingAccelerationStructure scene : register(t0);
 #endif
 Texture2D<float> depth : register(t1);
+Texture2D<float2> haze : register(t7);
 // the alpha tested part: its indices (3 a triangle, at 0), then at cut_at.x their texture coordinates (2 floats a
 // vertex), at .y each triangle's mask, at .z the masks (data offset, w | h << 16), at .w the masks' bytes
 ByteAddressBuffer cut : register(t4);
@@ -112,6 +115,9 @@ bool Surface(float2 px, out float3 p, out float3 n, out float dist, out float fo
     if (dot(n,p) > 0) n = -n;
     return true;
 }
+// Visibility is independent of receiver orientation. The game's vertex
+// lighting already shades slopes. Reweighting blocked pixels by the depth
+// normal creates bright islands in regions behind a single occluder.
 // Bias for float world-coordinate roundoff, not camera distance or pixel size.
 // Keep the offset small enough to preserve local crevice shadows.
 float ReceiverBias(float3 world) {
@@ -119,7 +125,7 @@ float ReceiverBias(float3 world) {
     return max(0.025, magnitude * (8.0 * 1.192092896e-7));
 }
 #ifndef RASTER
-bool Blocked(float3 p, float3 n, float dist, float3 dir, bool nearest, out float t) {
+bool Blocked(float3 p, float3 n, float dist, float footprint, float3 dir, bool nearest, out float t) {
     // Allow more roundoff at shallow incidence without increasing TMin
     // or moving the origin farther on surfaces facing the light.
     float bias = ReceiverBias(eye.xyz+p);
@@ -127,11 +133,19 @@ bool Blocked(float3 p, float3 n, float dist, float3 dir, bool nearest, out float
     // hill. Use it only to put the origin on the outgoing side of this
     // sample's plane. A neighbouring face must not veto a distant blocker.
     float incidence = dot(n,dir);
-    if (incidence < 0) n = -n;
+    // Each sun-disc sample must start outside the depth reconstruction
+    // error band even at tangency. Keep only the minimum offset there,
+    // and taper the camera pull so it cannot undo that clearance.
+    float side = incidence < 0.0 ? -1.0 : 1.0;
+    float ramp = saturate(abs(incidence) / 0.15);
     float grazing = 1.0 - saturate(abs(incidence));
-    float normalBias = bias * (1.0 + 2.0 * grazing * grazing);
+    // Depth is sampled on rasterized triangles. On distant slopes even
+    // subpixel reconstruction errors can exceed the float precision bias.
+    // Limit the extra clearance to the origin, keeping TMin and contact hits.
+    float clearance = min(0.35, footprint * (0.08 + 0.16 * grazing));
+    float normalBias = max(bias, clearance) * max(1.0, ramp * (1.0 + 2.0 * grazing * grazing));
     RayDesc r;
-    r.Origin = eye.xyz + (p + n*normalBias - p/max(dist,1e-3)*(0.25*bias) + dir*(0.10*bias));
+    r.Origin = eye.xyz + (p + n*normalBias*side - p/max(dist,1e-3)*(0.25*bias*ramp) + dir*(0.10*bias));
     r.Direction = dir;
     r.TMin = bias * 0.5;
     r.TMax = 1e6;
@@ -163,36 +177,54 @@ float CloudLight(float3 p) {
     }
     return tc;
 }
-float4 Shade(float vis, float tc, bool away) {
+float4 Shade(int2 px, float vis, float tc, bool away) {
     if (eye.w > 0) {
         if (away) return float4(0.6, 0.6, 1, 1);
         if (vis < 0.5) return float4(1, 0.15 + 0.85 * vis, 0.15 + 0.85 * vis, 1);
         return float4(1, lerp(0.2, 1.0, tc), 1, 1);  // debug: cloud shadow magenta
     }
+    // The underlying depth belongs to the opaque scene. Only the part
+    // visible through smoke and cloud banks receives its sun shadow.
+    float2 layer = haze.Load(int3(px,0));
     float lit = lerp(sun.w, 1.0, vis * tc);
+    if (layer.x > 0) {
+        float z = sqrt(saturate(ReadDepth(px)));
+        float front = smoothstep(0.99,1.0,layer.y/max(1e-8,layer.x*z));
+        lit = lerp(lit,1.0,saturate(layer.x)*front);
+    }
     return float4(lit, lit, lit, 1);
 }
 #ifdef RASTER
-// Three orthographic maps. Quantize the origin in light space to keep
+// Four orthographic maps. Quantize the origin in light space to keep
 // stationary receivers locked to the same texels during flight.
-float Span(uint k) { return k == 0 ? 320 : k == 1 ? 1440 : 6400; }
-float3 LightPosition(float3 world, uint k) {
+float Span(uint k) { return k == 0 ? 320 : k == 1 ? 1440 : k == 2 ? 6400 : 20000; }
+void LightBasis(out float3 x, out float3 y) {
     float3 z = sun.xyz;
-    float3 x = normalize(cross(abs(z.y)<0.98 ? float3(0,1,0) : float3(1,0,0),z));
-    float3 y = cross(z,x);
+    x = normalize(cross(abs(z.y)<0.98 ? float3(0,1,0) : float3(1,0,0),z));
+    y = cross(z,x);
+}
+float3 LightPosition(float3 world, uint k) {
+    float3 x,y,z = sun.xyz;
+    LightBasis(x,y);
     float stepSize = Span(k)/1024;
     float2 center = round(float2(dot(eye.xyz,x),dot(eye.xyz,y))/stepSize)*stepSize;
     return float3((float2(dot(world,x),dot(world,y))-center)*2/Span(k),
                   0.5-dot(world-eye.xyz,z)/24000);
 }
 float4 caster(uint id : SV_VertexID) : SV_Position {
-    uint index = cut.Load(id*4);
-    return float4(LightPosition(asfloat(vertices.Load3(index*12)),cut_at.x),1);
+    return float4(LightPosition(asfloat(vertices.Load3(id*12)),cut_at.x),1);
 }
-float Visibility(float3 p, uint k, float nl) {
+// Compare each tap at the depth of the receiver plane under that
+// texel. The atlas Y axis is inverted and depth decreases toward the sun.
+float TapDepth(float center, float2 slope, float2 delta) {
+    return center + min(0.0, dot(slope,delta));
+}
+float Visibility(float3 p, uint k, float nl, float2 gradient) {
     float3 v = LightPosition(p,k);
     float2 tex = (v.xy*float2(0.5,-0.5)+0.5)*1024-0.5;
-    float receiver = v.z - (0.32+1.45*(1-nl))*Span(k)/(1024*24000);
+    float unitDepth = Span(k)/(1024*24000);
+    float2 slope = gradient * unitDepth;
+    float receiver = v.z - (0.32+1.45*(1-nl))*unitDepth;
     float2 f = frac(tex);
     int2 b = int2(floor(tex));
     float sum = 0;
@@ -204,7 +236,7 @@ float Visibility(float3 p, uint k, float nl) {
         float separation = 0, blockers = 0;
         [unroll] for (int a=0;a<4;a++) {
             int2 tap = clamp(b+int2((a&1)*3-1,(a>>1)*3-1),0,1023);
-            float delta = receiver-traced.Load(int3(tap+int2(k*1024,0),0)).x;
+            float delta = TapDepth(receiver,slope,float2(tap)-tex)-atlas.Load(int3(tap+int2(k*1024,0),0));
             if (delta>0) { separation+=delta; blockers++; }
         }
         float penumbra = separation*24000*soft.x/max(1,blockers);
@@ -213,29 +245,41 @@ float Visibility(float3 p, uint k, float nl) {
     [loop] for (int j=-r;j<=1+r;j++)
     [loop] for (int i=-r;i<=1+r;i++) {
         float2 w = saturate(1+r-abs(float2(i,j)-f));
-        int2 t = clamp(b+int2(i,j),0,1023)+int2(k*1024,0);
-        sum += w.x*w.y*step(receiver,traced.Load(int3(t,0)).x);
+        int2 tap = clamp(b+int2(i,j),0,1023);
+        int2 t = tap+int2(k*1024,0);
+        float tapReceiver = TapDepth(receiver,slope,float2(tap)-tex);
+        sum += w.x*w.y*step(tapReceiver,atlas.Load(int3(t,0)));
     }
     return sum/((1+2*r)*(1+2*r));
 }
-float4 psmain(O i) : SV_Target {
+float4 RasterMask(O i) {
     float3 p,n;
     float dist,fp;
     bool valid;
-    if (!Surface(i.p.xy,p,n,dist,fp,valid)) return 1;
-    float nl = valid ? saturate(dot(n,sun.xyz)) : 0.5;
-    float facing = smoothstep(0.01,0.15,nl);
-    if (facing<=0) return 1;
-    uint k = dist<155 ? 0 : dist<700 ? 1 : 2;
+    if (!Surface(i.p.xy,p,n,dist,fp,valid)) return float4(1,0,1,0);
+    // A steep or back-facing receiver can still lie behind another ridge.
+    // Use the reconstructed normal for comparison bias only, as in DXR.
+    float3 x,y;
+    LightBasis(x,y);
+    float incidence = dot(n,sun.xyz);
+    float nl = valid ? saturate(abs(incidence)) : 0.5;
+    // Bound extrapolation at silhouettes, where the plane becomes edge-on.
+    float2 gradient = valid ? float2(dot(n,x),-dot(n,y)) * sign(incidence) / max(nl,0.08) : 0;
+    uint k = dist<155 ? 0 : dist<700 ? 1 : dist<3100 ? 2 : 3;
     float3 world = eye.xyz+p;
     float vis = 1;
-    if (dist<3100) {
-        float endRange = k==0 ? 155 : k==1 ? 700 : 3100;
+    if (dist<9600) {
+        float endRange = k==0 ? 155 : k==1 ? 700 : k==2 ? 3100 : 9600;
         float blend = smoothstep(0.83*endRange,endRange,dist);
-        vis = Visibility(world,k,nl);
-        if (blend>0) vis = lerp(vis,k<2 ? Visibility(world,k+1,nl) : 1,blend);
+        vis = Visibility(world,k,nl,gradient);
+        if (blend>0) vis = lerp(vis,k<3 ? Visibility(world,k+1,nl,gradient) : 1,blend);
     }
-    return Shade(lerp(1,vis,facing),lerp(1,CloudLight(world),facing),false);
+    return float4(vis,0,CloudLight(world),1);
+}
+float4 pstrace(O i) : SV_Target { return RasterMask(i); }
+float4 psmain(O i) : SV_Target {
+    float4 mask = RasterMask(i);
+    return mask.w > 0 ? Shade(int2(i.p.xy),mask.x,mask.z,false) : 1;
 }
 #else
 // hard shadows: one ray straight at the sun
@@ -244,9 +288,9 @@ float4 psmain(O i) : SV_Target {
     float dist, footprint, t;
     bool normal_ok;
     if (!Surface(i.p.xy, p, n, dist, footprint, normal_ok)) return 1;
-    if (eye.w > 0 && normal_ok && dot(n,sun.xyz) <= 0) return Shade(1, 1, true);
-    float vis = Blocked(p, n, dist, sun.xyz, false, t) ? 0.0 : 1.0;
-    return Shade(vis, CloudLight(eye.xyz+p), false);
+    if (eye.w > 0 && normal_ok && dot(n,sun.xyz) <= 0) return Shade(int2(i.p.xy), 1, 1, true);
+    float vis = Blocked(p, n, dist, footprint, sun.xyz, false, t) ? 0.0 : 1.0;
+    return Shade(int2(i.p.xy), vis, CloudLight(eye.xyz+p), false);
 }
 // Fixed directions across the sun disc. A stable spatial resolve is preferable
 // to unfiltered temporal noise when the ray budget is only one to four samples.
@@ -266,15 +310,14 @@ float4 pstrace(O i) : SV_Target {
     [loop] for (int k = 0; k < rays; k++) {
         float r = rays == 1 ? 0 : sqrt((k + 0.5) / rays) * soft.x, a = k * 2.3999632, t;
         float3 dir = normalize(sun.xyz + (tx * cos(a) + ty * sin(a)) * r);
-        if (Blocked(p, n, dist, dir, true, t)) tsum += t, hits += 1;
+        if (Blocked(p, n, dist, footprint, dir, true, t)) tsum += t, hits += 1;
         else vis += 1;
     }
     return float4(vis / rays, hits > 0 ? tsum / hits : 0, CloudLight(eye.xyz+p), 1);
 }
-// soft shadows, the filter (as PCSS sizes its filter, from real blocker distances): the penumbra is as wide as the
-// sun's disc seen from the surface past the blocker, 2 x distance x angular radius. The traced visibility is averaged
-// over that width on screen (16 fixed taps), from points on the same surface only (their distance
-// from the centre's plane), so the shadow is sharp where the blocker touches and softens as it rises, like the sun's
+#endif
+// Filter geometric visibility only. Keep cloud illumination and surface
+// colour unfiltered.
 static const float GA = 2.3999632;
 float4 psresolve(O i) : SV_Target {
     int2 c = int2(i.p.xy);
@@ -282,17 +325,25 @@ float4 psresolve(O i) : SV_Target {
     // The trace already classified sky and debug pixels. Neither needs a
     // second normal reconstruction or any penumbra taps.
     if (me.w < 0.25) return 1;
-    if (me.w < 0.75) return Shade(1, 1, true);
+    if (me.w < 0.75) return Shade(int2(i.p.xy), 1, 1, true);
     float3 p, n;
     float dist, footprint;
     bool normal_ok;
     bool surface = Surface(i.p.xy, p, n, dist, footprint, normal_ok);
     if (!surface) return 1;
     // Keep the real trace at depth edges; do not borrow a different surface's shadow.
-    if (!normal_ok) return Shade(me.x, me.z, false);
-    // the blocker distance: the centre's, else the nearest blocked texels' around (a lit pixel inside a penumbra)
-    float tb = me.y, tw = me.y > 0 ? 4 : 0;
-    tb *= tw;
+    if (!normal_ok) return Shade(int2(i.p.xy), me.x, me.z, false);
+    // The minimum transition grows from close contact to distant terrain.
+    // Express it in display proportions so internal resolution can change.
+    float farWeight = smoothstep(18.0,180.0,dist);
+    float radius = clamp(size.y / 1080.0 * lerp(1.4,8.0,farWeight)
+                         * sqrt(soft.x / 0.0046513), 1.0, 18.0);
+#ifndef RASTER
+    // For separated blockers the sun disc adds a wider penumbra.
+    // Weight by occluded fraction so a single distant ray cannot switch
+    // the whole neighbourhood to a wide penumbra.
+    float tw = 2.0 * (1.0-me.x);
+    float tb = min(me.y * soft.x / max(footprint,1e-4),40.0) * tw;
     [unroll] for (int k = 0; k < 8; k++) {
         float a = k * 0.7853982;
         int2 q = c + int2(round(float2(cos(a), sin(a)) * 6));
@@ -302,19 +353,18 @@ float4 psresolve(O i) : SV_Target {
         float d = ReadDepth(q);
         if (!ValidDepth(d)) continue;
         float3 delta = Relative(float2(q)+0.5,d)-p;
-        if (abs(dot(delta,n)) > max(footprint*3.0,0.04) || length(delta)>max(footprint*12.0,0.1)) continue;
-        tb += s.y; tw += 1;
+        float reach = max(footprint*6.0,0.05);
+        float w = (1.0-s.x) * (1.0-smoothstep(0.3,1.3,abs(dot(delta,n))/reach))
+                            * (1.0-smoothstep(1.8,4.0,length(delta)/reach));
+        tb += min(s.y * soft.x / max(footprint,1e-4),40.0) * w;
+        tw += w;
     }
-    if (tw <= 0) return Shade(me.x, me.z, false);  // nothing blocks near: lit
-    tb /= tw;
-    // one pixel's width on that surface, and the penumbra's half width in pixels
-    float px_world = footprint;
-    float radius = clamp(tb * soft.x / max(px_world, 1e-4), 0, 40);
-    if (radius < 1) return Shade(me.x, me.z, false);
+    float disc = tb / max(2.0,tw);
+    radius = min(40.0,sqrt(radius*radius + disc*disc));
+#endif
     float vsum = me.x, wsum = 1;
-    float plane = max(px_world * 2, 0.02);
-    [loop] for (int j = 0; j < 16; j++) {
-        float r = sqrt((j + 0.5) / 16) * radius, a = j * GA;
+    [loop] for (int j = 0; j < 24; j++) {
+        float r = sqrt((j + 0.5) / 24) * radius, a = j * GA;
         int2 q = c + int2(round(float2(cos(a), sin(a)) * r));
         if (any(q < 0) || any(q >= int2(size.xy))) continue;
         float4 s = traced.Load(int3(q, 0));
@@ -323,14 +373,17 @@ float4 psresolve(O i) : SV_Target {
         if (!ValidDepth(d)) continue;
         float3 delta = Relative(float2(q)+0.5,d)-p;
         float separation = abs(dot(delta,n));
-        if (separation > plane*2 || length(delta) > max(px_world*(r+2)*2.5,0.1)) continue;
-        float w = exp(-separation / plane);
+        // Allow adjacent facets on a curved cliff to contribute. Attenuate
+        // continuously across creases, rejecting foreground/background gaps.
+        float reach = max(footprint*(r+1.0),0.01);
+        float w = (1-smoothstep(1.8,4.0,length(delta)/reach))
+                * (1-smoothstep(0.3,1.3,separation/reach))
+                * exp(-1.6*r*r/(radius*radius));
         vsum += s.x * w;
         wsum += w;
     }
-    return Shade(vsum / wsum, me.z, false);
+    return Shade(int2(i.p.xy), vsum / wsum, me.z, false);
 }
-#endif
 )";
 
 D3D12_RESOURCE_DESC Buffer(uint64_t size, D3D12_RESOURCE_FLAGS flags) {
@@ -481,12 +534,14 @@ bool RtShadows::Init(ID3D12Device* dev, const DeviceCaps& caps, ReleaseFn releas
     if (raster_) {
         vs_.Attach(RasterBlob(shadow_vs));
         ps_.Attach(RasterBlob(shadow_psmain));
+        ps_trace_.Attach(RasterBlob(shadow_pstrace));
+        ps_resolve_.Attach(RasterBlob(shadow_psresolve));
         caster_.Attach(RasterBlob(shadow_caster));
-        if (!vs_ || !ps_ || !caster_) return false;
+        if (!vs_ || !ps_ || !ps_trace_ || !ps_resolve_ || !caster_) return false;
         D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
         D3D12_RESOURCE_DESC desc{};
         desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-        desc.Width = 3072;
+        desc.Width = 4096;
         desc.Height = 1024;
         desc.DepthOrArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
         desc.Format = DXGI_FORMAT_R32_TYPELESS;
@@ -513,8 +568,9 @@ bool RtShadows::Init(ID3D12Device* dev, const DeviceCaps& caps, ReleaseFn releas
     }
     }
     // t1 depth, t2 t3 the cloud noise; t5 the soft shadows' trace (4th in the table)
-    D3D12_DESCRIPTOR_RANGE ranges[2] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 1, 0, 0},
-                                        {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 5, 0, 3}};
+    D3D12_DESCRIPTOR_RANGE ranges[3] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 1, 0, 0},
+                                        {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 5, 0, 3},
+                                        {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 7, 0, 5}};
     D3D12_ROOT_PARAMETER params[5] = {};
     params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;  // t4 the alpha tested part
     params[4].Descriptor = {4, 0};
@@ -522,7 +578,8 @@ bool RtShadows::Init(ID3D12Device* dev, const DeviceCaps& caps, ReleaseFn releas
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;  // t0 the scene
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;  // t1 depth
-    params[1].DescriptorTable = {2, ranges};
+    if (raster_) ranges[1].NumDescriptors = 2; // t5 mask, t6 cascade atlas
+    params[1].DescriptorTable = {3, ranges};
     params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;  // b0
     params[2].Constants = {0, 0, 36};
@@ -547,8 +604,8 @@ bool RtShadows::Init(ID3D12Device* dev, const DeviceCaps& caps, ReleaseFn releas
         LOGE("rt shadows: root signature failed");
         return false;
     }
-    if (raster_) LOGR("raster shadows: three stabilized 1024 cascades");
-    else LOGR("rt shadows: ready (inline ray queries, soft shadows from the sun's disc)");
+    if (raster_) LOGR("raster shadows: four stabilized 1024 cascades, filtered sun visibility");
+    else LOGR("rt shadows: ready (inline ray queries, filtered sun visibility)");
     return true;
 }
 
@@ -560,9 +617,12 @@ void RtShadows::Clear() {
     frame_clock_ = now;
     retain_frames_ = uint32_t(std::clamp(kRetainSeconds / frame_dt_, 1800.0, 30000.0));
     // frames with no Apply (menus, a toggle) still age the kept
-    if ((frame_ & 255) == 0)
+    if ((frame_ & 255) == 0) {
         for (auto it = cache_.begin(); it != cache_.end();)
             it = frame_ - it->second->last > retain_frames_ ? cache_.erase(it) : std::next(it);
+        std::erase_if(shapes_, [&](const auto& s) { return frame_ - s.second.last > kShapeFrames; });
+        std::erase_if(shape_seen_, [&](const auto& s) { return frame_ - s.second > kShapeFrames; });
+    }
     frame_tris_ = 0;
     draws_ = skipped_ = repeats_ = cutout_draws_ = 0;
     skip_no_uv_ = skip_uv_ = skip_pos_ = skip_mask_ = 0;
@@ -604,7 +664,7 @@ bool RtShadows::AddDraw(const Assembled& a, const float world[12], std::shared_p
     // the key: World, the counts, and up to 16 indices with their positions spread over the draw
     uint64_t key = Mix(a.mesh_revision, n);
     key = Mix(key, a.mesh_source_key);
-    uint64_t family = !mask && a.mesh_source_key ? Mix(0xC6A4A7935BD1E995ull, a.mesh_source_key) : 0;
+    uint64_t family = a.mesh_source_key ? Mix(0xC6A4A7935BD1E995ull, a.mesh_source_key) : 0;
     key = Mix(key, uint64_t(a.strip) | uint64_t(a.index16) << 1 | uint64_t(a.elements[0].format) << 8);
     key = Mix(key, reinterpret_cast<uintptr_t>(mask.get()));
     if (mask) {
@@ -614,6 +674,8 @@ bool RtShadows::AddDraw(const Assembled& a, const float world[12], std::shared_p
         key = Mix(key, uint64_t(uv.reg) | uint64_t(uv.lane[0]) << 8 | uint64_t(uv.lane[1]) << 16);
         key = Mix(Mix(key, uint64_t(bits[0]) << 32 | bits[1]), uint64_t(bits[2]) << 32 | bits[3]);
     }
+    // The same identity without World: the mesh in its own space.
+    uint64_t shape = Mix(key, 0x5BD1E9955BD1E995ull);
     for (int k = 0; k < 12; k++) {
         uint32_t bits;
         std::memcpy(&bits, &world[k], 4);
@@ -626,12 +688,14 @@ bool RtShadows::AddDraw(const Assembled& a, const float world[12], std::shared_p
     if (!a.mesh_source_key || mask) for (uint32_t k = 0, step = std::max(n / 16, 1u); k < n; k += step) {
         int64_t v = index(k);
         key = Mix(key, uint64_t(v));
+        shape = Mix(shape, uint64_t(v));
         float o[3];
         if (v >= 0 && ReadPosition(a, uint32_t(v), o)) {
             uint64_t xy, z = 0;
             std::memcpy(&xy, o, 8);
             std::memcpy(&z, o + 2, 4);
             key = Mix(Mix(key, xy), z);
+            shape = Mix(Mix(shape, xy), z);
         }
     }
     auto [it, fresh] = cache_.try_emplace(key);
@@ -660,6 +724,39 @@ bool RtShadows::AddDraw(const Assembled& a, const float world[12], std::shared_p
     e.serial = ++entry_serial_;
     e.lod_family = family;
     e.mask = std::move(mask);
+    for (int k = 0; k < 3; k++) {
+        e.lo[k] = 3.4e38f;
+        e.hi[k] = -3.4e38f;
+    }
+    if (auto found = shapes_.find(shape); found != shapes_.end()) {
+        Shape& s = found->second;
+        s.last = frame_;
+        shape_reuses_++;
+        e.idx = s.idx;
+        e.uv = s.uv;
+        e.pos.resize(s.local.size());
+        for (size_t v = 0; v + 2 < s.local.size(); v += 3) {
+            const float* o = &s.local[v];
+            for (int r = 0; r < 3; r++) {
+                float w = world[r * 4] * o[0] + world[r * 4 + 1] * o[1] + world[r * 4 + 2] * o[2] + world[r * 4 + 3];
+                e.pos[v + size_t(r)] = w;
+                e.lo[r] = std::min(e.lo[r], w);
+                e.hi[r] = std::max(e.hi[r], w);
+            }
+        }
+        frame_tris_ += e.idx.size() / 3;
+        draws_++;
+        if (e.mask) cutout_draws_++;
+        return true;
+    }
+    // A shape met a second time under another World is worth keeping.
+    std::vector<float> local;
+    bool keep_shape = false;
+    if (a.vertex_count <= kShapeMaxVertices) {
+        auto [seen_at, first] = shape_seen_.try_emplace(shape, frame_);
+        keep_shape = !first;
+        if (keep_shape) local.reserve(std::min(n, a.vertex_count ? a.vertex_count : n) * size_t(3));
+    }
     // each vertex the draw reads, moved to world space once
     const bool dense = a.vertex_count && a.vertex_count <= 262144u && uint64_t(a.vertex_count) <= uint64_t(n)*4;
     std::vector<uint32_t> remap;
@@ -670,10 +767,6 @@ bool RtShadows::AddDraw(const Assembled& a, const float world[12], std::shared_p
     e.pos.reserve(expected*3);
     if(e.mask) e.uv.reserve(expected*2);
     e.idx.reserve(a.strip ? size_t(n-2)*3 : n);
-    for (int k = 0; k < 3; k++) {
-        e.lo[k] = 3.4e38f;
-        e.hi[k] = -3.4e38f;
-    }
     bool bad_uv = false;
     auto vertex = [&](uint32_t k, uint32_t& out) -> bool {
         int64_t v = index(k);
@@ -699,6 +792,7 @@ bool RtShadows::AddDraw(const Assembled& a, const float world[12], std::shared_p
                 }
                 for (int c = 0; c < 2; c++) e.uv.push_back(t[uv.lane[c] & 3] * uv.scale[c] + uv.offset[c]);
             }
+            if (keep_shape) local.insert(local.end(), o, o + 3);
             for (int r = 0; r < 3; r++) {
                 float w = world[r * 4] * o[0] + world[r * 4 + 1] * o[1] + world[r * 4 + 2] * o[2] + world[r * 4 + 3];
                 e.pos.push_back(w);
@@ -721,10 +815,28 @@ bool RtShadows::AddDraw(const Assembled& a, const float world[12], std::shared_p
         if (i[0] == i[1] || i[1] == i[2] || i[0] == i[2]) continue;  // a strip's joins
         e.idx.insert(e.idx.end(), i, i + 3);
     }
+    if (keep_shape) shapes_[shape] = Shape{std::move(local), e.idx, e.uv, frame_};
     frame_tris_ += e.idx.size() / 3;
     draws_++;
     if (e.mask) cutout_draws_++;
     return true;
+}
+
+void RtShadows::CollisionScene(shards::Scene& out, const float eye[3], float distance) {
+    out.meshes.reserve(cache_.size());
+    for (auto& [_,ptr] : cache_) {
+        auto& e=*ptr;
+        if (e.mask || e.idx.empty() || (e.last!=frame_ && (e.frames<kStaticFrames || frame_-e.last>2))) continue;
+        float d2=0;
+        for (int i=0;i<3;++i) {
+            float d=std::max({e.lo[i]-eye[i],eye[i]-e.hi[i],0.f});
+            d2+=d*d;
+        }
+        if (!(d2<distance*distance)) continue;
+        if (!e.collision_blocks && e.idx.size()>576) e.collision_blocks=std::make_shared<shards::Blocks>();
+        out.meshes.push_back({{shards::Read(e.lo),shards::Read(e.hi)},ptr,e.pos.data(),&e.idx,
+                              e.collision_blocks,e.frames<2,{}});
+    }
 }
 
 // Only the render thread inspects age/bounds. Once published, vertex and
@@ -836,44 +948,109 @@ void RtShadows::Gather(const float vp[16]) {
     }
     // Preserve primitive indices for the shader's flat opaque and cutout streams.
     std::sort(selected.begin(), selected.end(), [](auto* a, auto* b) { return a->serial < b->serial; });
-    for (auto* e : selected) (e->mask ? cutout : opaque).push_back(e->serial);
     const bool reuse = app::Get().rt_reuse_scene;
-    const bool opaque_changed = !reuse || opaque != opaque_serials_;
+    // settled opaque geometry goes to the static part, refreshed at most every kStaticRefresh frames; everything
+    // else (the planes, whose world matrix makes them new entries each frame) to the small dynamic part
+    std::vector<uint64_t> dynamic;
+    bool static_changed = !reuse;
+    // The static part is one BLAS: any change rebuilds all of it. Refined (High
+    // preset) scenery makes that build cost grow with the level's triangle count,
+    // so a large static part is refreshed less often; new geometry rides in the
+    // dynamic part meanwhile.
+    const uint32_t static_tris = uint32_t(std::min<size_t>(static_indices_ / 3, UINT32_MAX));
+    const uint32_t refresh = kStaticRefresh * std::clamp(static_tris / 250000u, 1u, 4u);
+    if (!reuse || uint32_t(frame_ - static_frame_) >= refresh) {
+        static_frame_ = frame_;
+        for (auto* e : selected)
+            if (!e->mask && (!reuse || uint32_t(frame_ - e->first) >= kSettleFrames)) opaque.push_back(e->serial);
+        if (opaque != opaque_serials_) static_changed = true;
+    }
+    for (auto* e : selected) {
+        if (e->mask) cutout.push_back(e->serial);
+        else if (!static_changed ? !std::binary_search(opaque_serials_.begin(), opaque_serials_.end(), e->serial)
+                                 : !std::binary_search(opaque.begin(), opaque.end(), e->serial))
+            dynamic.push_back(e->serial);
+    }
     const bool cutout_changed = !reuse || cutout != cutout_serials_;
-    if (!opaque_changed && !cutout_changed) return;
+    const bool dynamic_changed = static_changed || dynamic != dynamic_serials_;
+    if (!static_changed && !dynamic_changed && !cutout_changed) return;
     ++scene_revision_;
-    size_t stable = 0;
-    if (opaque_changed) {
-        // Entries are immutable and sorted by unique creation serial. Moving
-        // objects usually change the tail while the terrain stays in place.
-        size_t vertices = 0, indices = 0;
+    // Keep bounds in the same order as the packed index stream, including
+    // retained entries no longer present in the current frame's selection.
+    auto recordCaster = [&](const Entry& e, UINT first) {
+        CasterRange range{};
+        range.first = first;
+        range.count = UINT(e.idx.size());
+        for (int i=0; i<3; ++i) {
+            range.center[i] = (e.lo[i]+e.hi[i])*.5f;
+            range.extent[i] = (e.hi[i]-e.lo[i])*.5f;
+        }
+        casters_.push_back(range);
+    };
+    size_t prefix_v = static_vertices_, prefix_i = static_indices_;
+    if (static_changed) {
+        // Entries are immutable and sorted by unique creation serial: the start of the old static part usually stays.
+        size_t stable = 0, vertices = 0, indices = 0;
         if (reuse) for (const auto* e : selected) {
-            if (e->mask) continue;
+            if (e->mask || !std::binary_search(opaque.begin(), opaque.end(), e->serial)) continue;
             if (stable == opaque_serials_.size() || opaque_serials_[stable] != e->serial) break;
             ++stable;
             vertices += e->pos.size();
             indices += e->idx.size();
         }
+        prefix_v = vertices;
+        prefix_i = indices;
+        if (raster_) casters_.resize(stable);
         positions_.resize(vertices);
         indices_.resize(indices);
-        // A slot can be several frames behind. Only bytes unchanged across
-        // every intervening gather can still be reused in that upload buffer.
-        for (auto& slot : slots_) {
-            slot.valid_vertices = std::min<uint64_t>(slot.valid_vertices, vertices * sizeof(float));
-            slot.valid_indices = std::min<uint64_t>(slot.valid_indices, indices * sizeof(uint32_t));
-        }
         ++opaque_revision_;
         opaque_serials_ = std::move(opaque);
+        for (auto* e : selected) {
+            if (e->mask || !std::binary_search(opaque_serials_.begin(), opaque_serials_.end(), e->serial)) continue;
+            if (stable) { --stable; continue; }
+            if (raster_) recordCaster(*e, UINT(indices_.size()));
+            uint32_t base = uint32_t(positions_.size() / 3);
+            positions_.insert(positions_.end(), e->pos.begin(), e->pos.end());
+            for (uint32_t i : e->idx) indices_.push_back(base + i);
+        }
+        static_vertices_ = positions_.size();
+        static_indices_ = indices_.size();
+        static_casters_ = casters_.size();
+    }
+    if (dynamic_changed) {
+        positions_.resize(static_vertices_);
+        indices_.resize(static_indices_);
+        if (raster_) casters_.resize(static_casters_);
+        for (auto* e : selected) {
+            if (e->mask || !std::binary_search(dynamic.begin(), dynamic.end(), e->serial)) continue;
+            if (raster_) recordCaster(*e, UINT(indices_.size()));
+            uint32_t base = uint32_t(positions_.size() / 3);
+            positions_.insert(positions_.end(), e->pos.begin(), e->pos.end());
+            for (uint32_t i : e->idx) indices_.push_back(base + i);
+        }
+        ++dynamic_revision_;
+        dynamic_serials_ = std::move(dynamic);
+    }
+    // A slot can be several frames behind. Only bytes unchanged across every intervening gather can still be reused
+    // in that upload buffer: the static part's common start, or all of it when only the dynamic part changed.
+    if (static_changed || dynamic_changed) {
+        // The unchanged start of the static part is the same bytes in every slot for
+        // DXR too: re-copying all of it made each refresh a multi-megabyte memcpy
+        // per slot with refined meshes. The BLAS is still rebuilt from the whole range.
+        const size_t keep_v = static_changed ? prefix_v : static_vertices_;
+        const size_t keep_i = static_changed ? prefix_i : static_indices_;
+        for (auto& slot : slots_) {
+            slot.valid_vertices = std::min<uint64_t>(slot.valid_vertices, keep_v * sizeof(float));
+            slot.valid_indices = std::min<uint64_t>(slot.valid_indices, keep_i * sizeof(uint32_t));
+        }
     }
     if (cutout_changed) {
         ++cutout_revision_;
         cutout_serials_ = std::move(cutout);
         cpos_.clear(); cuv_.clear(); cidx_.clear(); ctri_.clear(); masks_.clear();
-    }
-    std::unordered_map<const CutoutMask*, uint32_t> mask_ids;
-    for (auto* e : selected) {
-        if (e->mask) {
-            if (!cutout_changed) continue;
+        std::unordered_map<const CutoutMask*, uint32_t> mask_ids;
+        for (auto* e : selected) {
+            if (!e->mask) continue;
             size_t t = e->idx.size() / 3;
             auto [mt, added] = mask_ids.try_emplace(e->mask.get(), uint32_t(masks_.size()));
             if (added) masks_.push_back(e->mask);
@@ -882,12 +1059,6 @@ void RtShadows::Gather(const float vp[16]) {
             cuv_.insert(cuv_.end(), e->uv.begin(), e->uv.end());
             for (uint32_t i : e->idx) cidx_.push_back(base + i);
             ctri_.insert(ctri_.end(), t, mt->second);
-        } else {
-            if (!opaque_changed) continue;
-            if (stable) { --stable; continue; }
-            uint32_t base = uint32_t(positions_.size() / 3);
-            positions_.insert(positions_.end(), e->pos.begin(), e->pos.end());
-            for (uint32_t i : e->idx) indices_.push_back(base + i);
         }
     }
 }
@@ -1022,7 +1193,8 @@ void RtShadows::Apply(ID3D12GraphicsCommandList* cl, uint32_t slot, D3D12_CPU_DE
     auto align = [](uint64_t v) { return (v + 255) & ~255ull; };
     auto a16 = [](uint64_t v) { return (v + 15) & ~15ull; };
     uint64_t vbytes = positions_.size() * sizeof(float);
-    uint64_t ioff = align(vbytes);
+    // Avoid moving every static index when a plane enters or leaves the scene.
+    uint64_t ioff = raster_ ? (vbytes + 0xfffff) & ~0xfffffull : align(vbytes);
     uint64_t ibytes = indices_.size() * sizeof(uint32_t);
     uint64_t cpoff = align(ioff + ibytes);
     uint64_t cpbytes = cpos_.size() * sizeof(float);
@@ -1032,7 +1204,7 @@ void RtShadows::Apply(ID3D12GraphicsCommandList* cl, uint32_t slot, D3D12_CPU_DE
     uint64_t b_data = a16(b_hdr + masks_.size() * 8), mask_bytes = 0;
     for (const auto& m : masks_) mask_bytes += m->alpha.size();
     uint64_t instoff = align(blob + b_data + mask_bytes + 4);
-    uint64_t total = raster_ ? ioff + ibytes : instoff + 2 * sizeof(D3D12_RAYTRACING_INSTANCE_DESC);
+    uint64_t total = raster_ ? ioff + ibytes : instoff + 3 * sizeof(D3D12_RAYTRACING_INSTANCE_DESC);
     const bool reuse = app::Get().rt_reuse_scene && s.scene_revision == scene_revision_ && s.map && (raster_ || s.tlas);
     if (reuse) ++scene_reuses_; else ++scene_builds_;
     if (!reuse) {
@@ -1040,7 +1212,11 @@ void RtShadows::Apply(ID3D12GraphicsCommandList* cl, uint32_t slot, D3D12_CPU_DE
                                   s.opaque_revision == opaque_revision_;
         const bool reuse_cutout = app::Get().rt_reuse_scene && cutouts && s.cblas && cutout_revision_ != 0 &&
                                   s.cutout_revision == cutout_revision_;
-        s.scene_revision = s.opaque_revision = s.cutout_revision = 0; // publish only after successful recording
+        const size_t dyn_indices = indices_.size() - static_indices_;
+        const bool dynamic = dyn_indices != 0;
+        const bool reuse_dynamic = app::Get().rt_reuse_scene && dynamic && s.dblas && dynamic_revision_ != 0 &&
+                                   s.dynamic_revision == dynamic_revision_;
+        s.scene_revision = s.opaque_revision = s.cutout_revision = s.dynamic_revision = 0; // publish only after successful recording
         if (!s.map || s.upload_size < total) {
             s.valid_vertices = s.valid_indices = 0;
             s.map = nullptr;
@@ -1054,6 +1230,26 @@ void RtShadows::Apply(ID3D12GraphicsCommandList* cl, uint32_t slot, D3D12_CPU_DE
         if (s.valid_indices < ibytes)
             std::memcpy(s.map + ioff + s.valid_indices, indices_.data() + s.valid_indices / sizeof(uint32_t),
                         ibytes - s.valid_indices);
+        // Four shadow maps and the planar mirror read this stream. Stage its
+        // changed suffix once in local memory, falling back to upload on OOM.
+        if (raster_) {
+            const bool fresh = !s.raster_geometry || s.raster_capacity < total;
+            if (Ensure(s.raster_geometry, s.raster_capacity, total, false, D3D12_RESOURCE_STATE_COPY_DEST)) {
+                const uint64_t v = fresh ? 0 : s.valid_vertices;
+                const uint64_t i = fresh ? 0 : s.valid_indices;
+                if (v < vbytes || i < ibytes) {
+                    D3D12_RESOURCE_BARRIER b{};
+                    b.Transition.pResource = s.raster_geometry.Get();
+                    b.Transition.StateBefore = D3D12_RESOURCE_STATE_GENERIC_READ;
+                    b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+                    if (!fresh) cl->ResourceBarrier(1,&b);
+                    if (v < vbytes) cl->CopyBufferRegion(s.raster_geometry.Get(),v,s.upload.Get(),v,vbytes-v);
+                    if (i < ibytes) cl->CopyBufferRegion(s.raster_geometry.Get(),ioff+i,s.upload.Get(),ioff+i,ibytes-i);
+                    std::swap(b.Transition.StateBefore,b.Transition.StateAfter);
+                    cl->ResourceBarrier(1,&b);
+                }
+            }
+        }
         s.valid_vertices = vbytes;
         s.valid_indices = ibytes;
         s.index_offset = ioff;
@@ -1082,9 +1278,9 @@ void RtShadows::Apply(ID3D12GraphicsCommandList* cl, uint32_t slot, D3D12_CPU_DE
             geo.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
             geo.Triangles.VertexBuffer = {up, 12};
             geo.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
-            geo.Triangles.VertexCount = UINT(positions_.size() / 3);
+            geo.Triangles.VertexCount = UINT(static_vertices_ / 3);
             geo.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
-            geo.Triangles.IndexCount = UINT(indices_.size());
+            geo.Triangles.IndexCount = UINT(static_indices_);
             geo.Triangles.IndexBuffer = up + ioff;
             D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS bottom{};
             bottom.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
@@ -1101,13 +1297,21 @@ void RtShadows::Apply(ID3D12GraphicsCommandList* cl, uint32_t slot, D3D12_CPU_DE
             cgeo.Triangles.IndexBuffer = up + blob;
             D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS cbottom = bottom;
             cbottom.pGeometryDescs = &cgeo;
-            D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO bi{}, ci{}, ti{};
+            // the dynamic part: its indices follow the static ones and number the whole vertex stream
+            D3D12_RAYTRACING_GEOMETRY_DESC dgeo = geo;
+            dgeo.Triangles.VertexCount = UINT(positions_.size() / 3);
+            dgeo.Triangles.IndexCount = UINT(dyn_indices);
+            dgeo.Triangles.IndexBuffer = up + ioff + static_indices_ * sizeof(uint32_t);
+            D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS dbottom = bottom;
+            dbottom.pGeometryDescs = &dgeo;
+            D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO bi{}, ci{}, ti{}, di{};
+            if (dynamic && !reuse_dynamic) dev_->GetRaytracingAccelerationStructurePrebuildInfo(&dbottom, &di);
             if (!reuse_opaque) dev_->GetRaytracingAccelerationStructurePrebuildInfo(&bottom, &bi);
             if (cutouts && !reuse_cutout) dev_->GetRaytracingAccelerationStructurePrebuildInfo(&cbottom, &ci);
             D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS top{};
             top.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
             top.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
-            top.NumDescs = cutouts ? 2 : 1;
+            top.NumDescs = 1 + (cutouts ? 1 : 0) + (dynamic ? 1 : 0);
             top.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
             top.InstanceDescs = up + instoff;
             dev_->GetRaytracingAccelerationStructurePrebuildInfo(&top, &ti);
@@ -1118,10 +1322,13 @@ void RtShadows::Apply(ID3D12GraphicsCommandList* cl, uint32_t slot, D3D12_CPU_DE
                 !Ensure(s.tlas, s.tlas_size, ti.ResultDataMaxSizeInBytes, false, as_state) ||
                 !Ensure(s.scratch, s.scratch_size, scratch, false, D3D12_RESOURCE_STATE_UNORDERED_ACCESS) ||
                 (cutouts && !reuse_cutout && !Ensure(s.cscratch, s.cscratch_size, ci.ScratchDataSizeInBytes, false,
-                                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS))) {
+                                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS)) ||
+                (dynamic && !reuse_dynamic && (!Ensure(s.dblas, s.dblas_size, di.ResultDataMaxSizeInBytes, false, as_state) ||
+                    !Ensure(s.dscratch, s.dscratch_size, di.ScratchDataSizeInBytes, false,
+                            D3D12_RESOURCE_STATE_UNORDERED_ACCESS)))) {
                 return;
             }
-            D3D12_RAYTRACING_INSTANCE_DESC inst[2] = {};
+            D3D12_RAYTRACING_INSTANCE_DESC inst[3] = {};
             inst[0].Transform[0][0] = inst[0].Transform[1][1] = inst[0].Transform[2][2] = 1;
             inst[0].InstanceMask = 0x01;  // the opaque world: what reflections and GI trace
             inst[0].AccelerationStructure = s.blas->GetGPUVirtualAddress();
@@ -1130,6 +1337,14 @@ void RtShadows::Apply(ID3D12GraphicsCommandList* cl, uint32_t slot, D3D12_CPU_DE
                 inst[1].InstanceMask = 0x02;  // alpha tested: the shadows only
                 inst[1].InstanceID = 1;
                 inst[1].AccelerationStructure = s.cblas->GetGPUVirtualAddress();
+            }
+            if (dynamic) {
+                // InstanceID: the first triangle of the dynamic part in the flat index stream, which the hit
+                // shaders add to the primitive index
+                auto& d = inst[cutouts ? 2 : 1];
+                d = inst[0];
+                d.InstanceID = UINT(static_indices_ / 3);
+                d.AccelerationStructure = s.dblas->GetGPUVirtualAddress();
             }
             std::memcpy(s.map + instoff, inst, sizeof(inst));
 
@@ -1140,6 +1355,13 @@ void RtShadows::Apply(ID3D12GraphicsCommandList* cl, uint32_t slot, D3D12_CPU_DE
             if (!reuse_opaque) cl4->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
             else ++opaque_blas_reuses_;
             if (reuse_cutout) ++cutout_blas_reuses_;
+            if (dynamic && !reuse_dynamic) {
+                D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC db{};
+                db.Inputs = dbottom;
+                db.DestAccelerationStructureData = s.dblas->GetGPUVirtualAddress();
+                db.ScratchAccelerationStructureData = s.dscratch->GetGPUVirtualAddress();
+                cl4->BuildRaytracingAccelerationStructure(&db, 0, nullptr);
+            }
             if (cutouts && !reuse_cutout) {
                 D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC cb{};
                 cb.Inputs = cbottom;
@@ -1157,9 +1379,11 @@ void RtShadows::Apply(ID3D12GraphicsCommandList* cl, uint32_t slot, D3D12_CPU_DE
             s.scene_revision = scene_revision_;
             s.opaque_revision = opaque_revision_;
             s.cutout_revision = cutouts ? cutout_revision_ : 0;
+            s.dynamic_revision = dynamic ? dynamic_revision_ : 0;
         }
     }
-    const auto scene_up = s.upload->GetGPUVirtualAddress();
+    const auto scene_up = raster_ && s.raster_geometry ? s.raster_geometry->GetGPUVirtualAddress()
+                                                     : s.upload->GetGPUVirtualAddress();
     built_ = !raster_;
     scene_ = {raster_ ? 0 : s.tlas->GetGPUVirtualAddress(), scene_up, scene_up + ioff};
     failure_ = "scene only";
@@ -1189,7 +1413,7 @@ void RtShadows::Apply(ID3D12GraphicsCommandList* cl, uint32_t slot, D3D12_CPU_DE
     c.cut_at[3] = uint32_t(b_data);
     std::memcpy(c.soft, p.soft, sizeof(c.soft));
     // soft: the trace into its own target, then the filter over the colour; else one hard ray a pixel
-    bool soft = !raster_ && p.soft[3] > 0 && p.soft[0] > 0 && EnsureTraced(w, h);
+    bool soft = p.soft[3] > 0 && p.soft[0] > 0 && EnsureTraced(w, h);
     ID3D12PipelineState* trace = soft ? Pipeline(DXGI_FORMAT_R16G16B16A16_FLOAT, 1) : nullptr;
     ID3D12PipelineState* resolve = soft ? Pipeline(fmt, 2) : nullptr;
     soft = soft && trace && resolve;
@@ -1217,14 +1441,44 @@ void RtShadows::Apply(ID3D12GraphicsCommandList* cl, uint32_t slot, D3D12_CPU_DE
         cl->SetGraphicsRootShaderResourceView(0,scene_up);
         cl->SetGraphicsRootShaderResourceView(4,scene_up+ioff);
         cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        for (int k=0;k<3;k++) {
+        const D3D12_INDEX_BUFFER_VIEW ib{scene_up+ioff,UINT(ibytes),DXGI_FORMAT_R32_UINT};
+        cl->IASetIndexBuffer(&ib);
+        // Match LightBasis in the caster shader. Test the two light-space
+        // axes only: off-camera geometry can still shadow a visible receiver.
+        const float* z = c.sun;
+        float x[3] = {z[2],0,-z[0]};
+        if (std::abs(z[1]) >= .98f) { x[0]=0; x[1]=-z[2]; x[2]=z[1]; }
+        float scale = 1.f/std::sqrt(x[0]*x[0]+x[1]*x[1]+x[2]*x[2]);
+        for (float& value : x) value *= scale;
+        const float y[3] = {z[1]*x[2]-z[2]*x[1],z[2]*x[0]-z[0]*x[2],z[0]*x[1]-z[1]*x[0]};
+        constexpr float spans[] = {320,1440,6400,20000};
+        for (int k=0;k<4;k++) {
             D3D12_VIEWPORT view{float(k*1024),0,1024,1024,0,1};
             D3D12_RECT rect{k*1024,0,(k+1)*1024,1024};
             cl->RSSetViewports(1,&view);
             cl->RSSetScissorRects(1,&rect);
             c.cut_at[0] = k;
             cl->SetGraphicsRoot32BitConstants(2,36,&c,0);
-            cl->DrawInstanced(UINT(indices_.size()),1,0,0);
+            const float limit = spans[k]*(.5f+1.f/1024.f)+.1f; // include texel snapping
+            UINT first = 0, end = 0;
+            for (const auto& range : casters_) {
+                auto outside = [&](const float* axis) {
+                    float center = 0, radius = 0;
+                    for (int i=0; i<3; ++i) {
+                        center += axis[i]*(range.center[i]-c.eye[i]);
+                        radius += std::abs(axis[i])*range.extent[i];
+                    }
+                    return std::abs(center) > limit+radius;
+                };
+                if (outside(x) || outside(y)) continue;
+                // Bridge small gaps to bound CPU draw overhead.
+                if (end == 0 || range.first-end >= 3072) {
+                    if (end > first) cl->DrawIndexedInstanced(end-first,1,first,0,0);
+                    first = range.first;
+                }
+                end = range.first+range.count;
+            }
+            if (end > first) cl->DrawIndexedInstanced(end-first,1,first,0,0);
         }
         std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);
         cl->ResourceBarrier(1,&barrier);
@@ -1233,7 +1487,9 @@ void RtShadows::Apply(ID3D12GraphicsCommandList* cl, uint32_t slot, D3D12_CPU_DE
         sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
         sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         sv.Texture2D.MipLevels = 1;
-        dev_->CreateShaderResourceView(atlas_.Get(),&sv,traced_srv);
+        auto atlas_srv = traced_srv;
+        atlas_srv.ptr += dev_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        dev_->CreateShaderResourceView(atlas_.Get(),&sv,atlas_srv);
     } else cl->SetGraphicsRootShaderResourceView(0, s.tlas->GetGPUVirtualAddress());
     cl->SetGraphicsRootDescriptorTable(1, depth_srv);
     cl->SetGraphicsRoot32BitConstants(2, 36, &c, 0);

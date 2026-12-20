@@ -30,6 +30,8 @@ public:
     void Fire(const float pos[3], float size, const float col[3], float dt, float strength);
     // the light id stayed: not an explosion, its smoke and embers go
     void Linger(uint32_t id);
+    void Splash(float x,float z,float strength);
+    void ClearFire();
     // move them on by dt (0 while the game is paused); wind in units a second
     void Update(float dt, const float wind[3]);
     // the pass's particles, nearest last (drawn back to front): pos r | stretch kind+seed | rgb a | heat age rot -
@@ -39,7 +41,7 @@ public:
     void Clear() { parts_.clear(); }
 
 private:
-    enum Kind : uint8_t { kSpark, kEmber, kSmoke };
+    enum Kind : uint8_t { kSpark, kEmber, kSmoke, kDrop };
     struct Part {
         float pos[3], vel[3];
         float age, life, size, grow, drag, rise, rot, spin, seed, heat;

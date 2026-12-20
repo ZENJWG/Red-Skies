@@ -98,16 +98,17 @@ struct Original {
     std::vector<uint32_t> sequence, source, remap;
     Key key = 0;
 
-    bool Identify(const Assembled& a, const Layout& l, uint32_t n) {
+    bool Identify(const Assembled& a, const Layout& l, uint32_t n, bool primary_only = false) {
         if (a.index_count && !a.index_src) return false;
         key = 14695981039346656037ull;
         auto mix = [&](uint32_t x) { key = (key ^ x) * 1099511628211ull; };
-        mix(a.regs);
+        const uint16_t regs = primary_only ? 63 : a.regs;
+        mix(regs);
         mix(a.strip);
         mix(n);
         mix(a.vertex_count);
         for (int r = 0; r < 16; ++r)
-            if (a.regs & (1u << r)) {
+            if (regs & (1u << r)) {
                 auto e = a.elements[r];
                 mix(e.format | uint32_t(e.buffer) << 8 | uint32_t(e.offset) << 16);
                 mix(a.buffers[e.buffer].stride);
@@ -367,12 +368,35 @@ struct Terrain {
     std::vector<Vertex> vertices;
     std::vector<std::array<uint16_t, 2>> parents;
     std::vector<uint16_t> indices;
-    bool have_channels = false;
-    uint64_t upload_id = 0;
+    // Instances can alternate between two sets of light/UV channels.
+    // Retain the previous expansion only once a second variant is seen.
+    std::vector<Vertex> previous;
+    uint64_t upload_id = 0, previous_id = 0;
     float lo[3] = {1e30f,1e30f,1e30f}, hi[3] = {-1e30f,-1e30f,-1e30f};
 
+    // Player aircraft add v6-v9 (four float3s) or v6-v7 (float3 + float4).
+    // Keep the live shader declaration and match the same v0-v5 geometry.
+    static bool Auxiliary(const Assembled& a) {
+        if (a.buffer_count != 2 || (a.regs != 1023 && a.regs != 255)) return false;
+        const bool full = a.regs == 1023;
+        const auto stride = a.buffers[1].stride;
+        if (full ? stride != 48 : (stride != 28 && stride != 32 && stride != 48)) return false;
+        for (int r = 6; r < (full ? 10 : 8); ++r) {
+            const auto e = a.elements[r];
+            const auto format = !full && r == 7 ? DXGI_FORMAT_R32G32B32A32_FLOAT : DXGI_FORMAT_R32G32B32_FLOAT;
+            if (e.buffer != 1 || e.offset != 12*(r-6) || e.format != format) return false;
+        }
+        return true;
+    }
+
     static bool Compatible(const Assembled& a) {
-        if (a.regs != 63 || a.buffer_count != 1 || a.buffers[0].stride != 32 ||
+        if (a.regs != 63 || a.buffer_count != 1) return false;
+        return Primary(a);
+    }
+
+    static bool Primary(const Assembled& a) {
+        for (int r = 0; r < 6; ++r) if (a.elements[r].buffer != 0) return false;
+        if (a.buffers[0].stride != 32 ||
             a.elements[0].format != DXGI_FORMAT_R32G32B32_FLOAT || a.elements[0].offset ||
             a.elements[1].format != DXGI_FORMAT_R32_UINT || a.elements[1].offset != 12 ||
             ((a.decode >> 4) & 15) != kDecodePacked) return false;
@@ -414,34 +438,60 @@ struct Terrain {
     }
 
     bool Load(const fs::path& path, uintmax_t bytes, const Assembled& a, uint32_t offset) {
-        if (!Compatible(a)) return false;
+        if (!Compatible(a) && !(Auxiliary(a) && Primary(a))) return false;
         if (vertices.empty() && !ReadFile(path, bytes, offset)) return false;
         return vertices.size() >= parents.size() && vertices.size() - parents.size() == a.vertex_count;
     }
 
     void Bind(Assembled& a, const std::array<int16_t,8>* channels = nullptr) {
         const uint32_t base = uint32_t(vertices.size() - parents.size());
-        bool changed = !have_channels;
-        for (uint32_t i = 0; i < base; ++i) {
-            const void* src = channels ? static_cast<const void*>(channels[i].data()) :
-                static_cast<const void*>(a.buffers[0].src + 32*i + 16);
-            auto dst = vertices[i].channels.data();
-            if (changed || std::memcmp(dst, src, 16)) {
-                std::memcpy(dst, src, 16);
-                changed = true;
-            }
+        auto source = [&](uint32_t i) -> const void* {
+            if (channels) return channels[i].data();
+            return a.buffers[0].src + 32*i + 16;
+        };
+        auto matches = [&](const std::vector<Vertex>& v) {
+            for (uint32_t i = 0; i < base; ++i)
+                if (std::memcmp(v[i].channels.data(), source(i), 16)) return false;
+            return true;
+        };
+        bool changed = !upload_id || !matches(vertices);
+        if (changed && upload_id && app::Get().mesh_gpu_cache) {
+            // Geometry is immutable for this replacement. Swap the complete
+            // buffer and its GPU identity together, including midpoint data.
+            if (previous.empty()) previous = vertices;
+            previous.swap(vertices);
+            std::swap(previous_id, upload_id);
+            changed = !upload_id || !matches(vertices);
         }
         if (changed) {
+            for (uint32_t i = 0; i < base; ++i)
+                std::memcpy(vertices[i].channels.data(), source(i), 16);
             for (size_t i = 0; i < parents.size(); ++i) {
                 auto [a0, a1] = parents[i];
                 auto& out = vertices[base+i].channels;
                 for (size_t k = 0; k < out.size(); ++k)
                     out[k] = int16_t((int(vertices[a0].channels[k]) + vertices[a1].channels[k]) / 2);
             }
-            have_channels = true;
             upload_id = ++upload_serial;
         }
+        if (a.buffer_count == 2) {
+            // Interpolate the live per-vertex shading data using the same
+            // parent chain as UVs. Never reuse a previous draw's light data.
+            static thread_local std::vector<float> extra;
+            auto& stream = a.buffers[1];
+            const size_t width = stream.stride / sizeof(float);
+            extra.resize(vertices.size()*width);
+            std::memcpy(extra.data(), stream.src, size_t(base)*stream.stride);
+            for (size_t i = 0; i < parents.size(); ++i) {
+                const auto [left, right] = parents[i];
+                for (size_t k = 0; k < width; ++k)
+                    extra[(base+i)*width+k] = .5f*extra[left*width+k] + .5f*extra[right*width+k];
+            }
+            stream.src = reinterpret_cast<const uint8_t*>(extra.data());
+            stream.bytes = uint32_t(extra.size()*sizeof(float));
+        }
         a.mesh_upload_id = upload_id;
+        a.mesh_terrain = true;
         a.vertex_count = uint32_t(vertices.size());
         a.buffers[0] = {reinterpret_cast<const uint8_t*>(vertices.data()), a.vertex_count*32, 32};
         a.strip = false;
@@ -467,6 +517,9 @@ struct Replacement {
 
     bool Prepare(const Original& orig, const Assembled& a) {
         if (is_terrain) return terrain.Load(path, bytes, a, offset);
+        expanded = {};
+        source_max = -1;
+        indices16.clear();
         if (!obj.Load(path)) return false;
         uint64_t stride = 0;
         for (unsigned i = 0; i < a.buffer_count; ++i) stride += a.buffers[i].stride;
@@ -496,12 +549,83 @@ struct Replacement {
             a.mesh_revision = revision;
             return;
         }
-        // Separate scratch buffers: Assemble can itself be reading from a.gathered for sparse draws.
-        static std::array<std::vector<uint8_t>, 16> scratch;
+        // The expanded model is the OBJ's positions, UVs and normals over the
+        // original's other channels. Rebuilding it on every draw cost a pass over
+        // every corner (more on Medium and High) and a fresh GPU upload each
+        // frame. Keep it per replacement, keyed by the original's bytes and
+        // layout, under an upload id so the GPU copy persists too.
         uint32_t count = uint32_t(obj.corners.size());
+        uint64_t sig = 1469598103934665603ull;
+        auto mix = [&](uint64_t w) { sig = (sig ^ w) * 1099511628211ull; sig ^= sig >> 29; };
+        mix(revision);
+        mix(a.buffer_count | uint64_t(uint16_t(l.uv)) << 8 | uint64_t(uint16_t(l.normal)) << 24);
+        for (int r : {0, l.uv, l.normal}) {
+            if (r < 0) continue;
+            const auto& e = a.elements[r];
+            mix(uint64_t(e.format) | uint64_t(e.buffer) << 16 | uint64_t(e.offset) << 32);
+        }
+        if (source_max < 0) for (uint32_t v : source) source_max = std::max<int64_t>(source_max, v);
         for (unsigned i = 0; i < a.buffer_count; ++i) {
-            auto& b = a.buffers[i];
-            auto& dst = scratch[i];
+            const auto& b = a.buffers[i];
+            mix(b.stride);
+            const size_t bytes = size_t(source_max + 1) * b.stride;
+            const uint8_t* p = b.src;
+            size_t k = 0;
+            for (; k + 8 <= bytes; k += 8) {
+                uint64_t w;
+                std::memcpy(&w, p + k, 8);
+                mix(w);
+            }
+            for (; k < bytes; ++k) mix(p[k]);
+        }
+        Expanded* slot = nullptr;
+        for (auto& x : expanded)
+            if (x.id && x.sig == sig) slot = &x;
+        if (!slot) {
+            slot = &expanded[0];
+            for (auto& x : expanded)
+                if (x.last < slot->last) slot = &x;
+            slot->sig = sig;
+            slot->id = ++upload_serial;
+            Expand(a, l, count, slot->data);
+        }
+        slot->last = ++expand_clock;
+        for (unsigned i = 0; i < a.buffer_count; ++i) {
+            a.buffers[i].src = slot->data[i].data();
+            a.buffers[i].bytes = uint32_t(slot->data[i].size());
+        }
+        a.mesh_upload_id = slot->id;
+        a.mesh_revision = revision;
+        a.vertex_count = count;
+        a.strip = false;
+        a.base_vertex = 0;
+        a.draw_count = 0;
+        // 16-bit indices when they fit: the persistent GPU mesh cache takes those.
+        if (count <= 65535) {
+            if (indices16.size() != obj.indices.size())
+                indices16.assign(obj.indices.begin(), obj.indices.end());
+            a.index16 = true;
+            a.index_src = indices16.data();
+        } else {
+            a.index16 = false;
+            a.index_src = obj.indices.data();
+        }
+        a.index_count = uint32_t(obj.indices.size());
+    }
+
+    struct Expanded {
+        uint64_t sig = 0, id = 0, last = 0;
+        std::array<std::vector<uint8_t>, 16> data;
+    };
+    std::array<Expanded, 3> expanded;  // a model met with a few vertex colour variants keeps each
+    uint64_t expand_clock = 0;
+    int64_t source_max = -1;
+    std::vector<uint16_t> indices16;
+
+    void Expand(const Assembled& a, const Layout& l, uint32_t count, std::array<std::vector<uint8_t>, 16>& out) {
+        for (unsigned i = 0; i < a.buffer_count; ++i) {
+            const auto& b = a.buffers[i];
+            auto& dst = out[i];
             dst.resize(size_t(count) * b.stride);
             for (size_t j = 0; j < count; ++j) {
                 const auto& c = obj.corners[j];
@@ -523,17 +647,7 @@ struct Replacement {
                     } else std::memcpy(p + e.offset, n.data(), 12);
                 }
             }
-            b.src = dst.data();
-            b.bytes = uint32_t(dst.size());
         }
-        a.mesh_revision = revision;
-        a.vertex_count = count;
-        a.strip = false;
-        a.index16 = false;
-        a.base_vertex = 0;
-        a.draw_count = 0;
-        a.index_src = obj.indices.data();
-        a.index_count = uint32_t(obj.indices.size());
     }
 };
 
@@ -669,6 +783,29 @@ struct LodAliases {
     }
 };
 
+// Queued vertex copies move between render batches. Select a bucket by
+// immutable draw data, then verify every position, normal and index below.
+// A collision only costs a full Identify, never a different replacement.
+Key IdentityBucket(const Assembled& a, uint32_t n) {
+    Key k = (Key(n) << 32) | a.vertex_count;
+    auto mix = [&](uint64_t word) { k = (k ^ word) * 1099511628211ull; };
+    for (uint32_t i : {0u, a.vertex_count / 2, a.vertex_count - 1}) {
+        uint64_t words[2];
+        std::memcpy(words, a.buffers[0].src + size_t(i) * 32, sizeof(words));
+        mix(words[0]);
+        mix(words[1]);
+    }
+    if (a.index_count) {
+        const size_t width = a.index16 ? 2 : 4;
+        for (uint32_t i : {0u, n / 2, n - 1}) {
+            uint32_t ix = 0;
+            std::memcpy(&ix, static_cast<const uint8_t*>(a.index_src) + size_t(i) * width, width);
+            mix(ix);
+        }
+    }
+    return k;
+}
+
 struct IdentitySnapshot {
     Key key = 0;
     uint32_t count = 0, vertices = 0, stride = 0;
@@ -697,9 +834,79 @@ struct IdentitySnapshot {
     }
 };
 
+// Bounds are taken from the original indexed section. The tessellation of
+// either replacement must never influence the switch point.
+struct Bounds {
+    Vec centre{}, extent{};
+    bool Distant(const State& s, bool programmable, float distance) const {
+        float squared = 0;
+        for (int r = 0; r < 3; ++r) {
+            float row[4]{};
+            if (programmable) {
+                // Same world rows and camera as the shadow and water passes.
+                std::copy_n(s.vsc[96 + 14 + r].data(), 4, row);
+                row[3] -= s.vsc[96 + 18][r];
+            } else {
+                // Fixed-function matrices use row vectors. World * View
+                // already has the camera at the origin.
+                for (int c = 0; c < 4; ++c)
+                    for (int k = 0; k < 4; ++k)
+                        row[c] += s.transforms[256][4*c+k] * s.transforms[2][4*k+r];
+            }
+            float position = row[3], radius = 0;
+            for (int c = 0; c < 3; ++c) {
+                position += row[c] * centre[c];
+                radius += std::abs(row[c]) * extent[c];
+            }
+            const float gap = std::max(0.f, std::abs(position) - radius);
+            squared += gap * gap;
+        }
+        return std::isfinite(squared) && squared >= distance * distance;
+    }
+};
+
 struct Pack {
-    ModelDetails details;
-    LodAliases aliases;
+    ModelDetails details, local, lod;
+    // Keep decoded sections for presets that leave either slot. Moving
+    // indices avoids another disk read when a preset returns in either role.
+    std::array<ModelDetails, 3> inactive;
+    bool prefer_local = false;
+    uint32_t normal_quality = 1, lod_quality = 3, lod_distance = 1500;
+    LodAliases aliases, lod_aliases;
+    std::unordered_map<Key, Bounds> bounds;
+    bool Distant(Key key, const Assembled& a, const State& s, bool programmable) {
+        if (!prefer_local || lod_quality >= normal_quality ||
+            (!lod.items.contains(key) && !lod_aliases.items.contains(key) && !aliases.items.contains(key)))
+            return false;
+        auto it = bounds.find(key);
+        if (it == bounds.end()) {
+            Vec lo{1e30f,1e30f,1e30f}, hi{-1e30f,-1e30f,-1e30f};
+            const uint32_t count = a.index_count ? a.index_count : a.draw_count;
+            for (uint32_t i = 0; i < count; ++i) {
+                int64_t v = i;
+                if (a.index_count) {
+                    uint32_t index = 0;
+                    const size_t width = a.index16 ? 2 : 4;
+                    std::memcpy(&index, static_cast<const uint8_t*>(a.index_src) + i * width, width);
+                    v = int64_t(index) + a.base_vertex;
+                }
+                if (v < 0 || v >= a.vertex_count) return false;
+                const Vec p = Read(a, 0, uint32_t(v));
+                if (!Valid(p)) return false;
+                for (int c = 0; c < 3; ++c) {
+                    lo[c] = std::min(lo[c], p[c]);
+                    hi[c] = std::max(hi[c], p[c]);
+                }
+            }
+            Bounds b;
+            for (int c = 0; c < 3; ++c) {
+                b.centre[c] = (lo[c] + hi[c]) * .5f;
+                b.extent[c] = (hi[c] - lo[c]) * .5f;
+            }
+            it = bounds.emplace(key, b).first;
+        }
+        return it->second.Distant(s, programmable, float(lod_distance));
+    }
     fs::path root;
     bool enabled = false, dumping = false;
     Clock::time_point refresh{};
@@ -709,22 +916,32 @@ struct Pack {
     uint64_t revision = 0;
     unsigned long long generation = 0;
     Original orig;
-    std::unordered_map<const uint8_t*, IdentitySnapshot> identities;
+    std::unordered_map<Key, IdentitySnapshot> identities;
     size_t identity_bytes = 0;
-    Replacement* Find(Key k) {
+    Replacement* Find(Key k, bool distant = false) {
         auto own=files.find(k);
+        if (own != files.end() && !own->second.is_terrain) return &own->second;
+        if (prefer_local) {
+            if (distant) {
+                auto lower = lod.items.find(k);
+                if (lower != lod.items.end()) return &lower->second;
+            }
+            auto generated = local.items.find(k);
+            if (generated != local.items.end()) return &generated->second;
+        }
         if (own != files.end()) return &own->second;
         auto bundled=details.items.find(k);
         return bundled == details.items.end() ? nullptr : &bundled->second;
     }
     // Explicit OBJ edits are authoritative, even over generated aliases.
-    bool BindAlias(Key key, Assembled& a) {
-        auto it=aliases.items.find(key);
-        if (it==aliases.items.end()) return false;
-        auto* direct=Find(key);
+    bool BindAlias(Key key, Assembled& a, bool distant) {
+        auto& table = distant && lod_aliases.items.contains(key) ? lod_aliases : aliases;
+        auto it=table.items.find(key);
+        if (it==table.items.end()) return false;
+        auto* direct=Find(key, distant);
         if (direct && !direct->is_terrain) return false;
         auto& alias=it->second;
-        auto* f=Find(alias.target);
+        auto* f=Find(alias.target, distant);
         if (!f || !f->is_terrain || (f->tried && !f->revision)) return false;
         if (!alias.Transfer(a)) {
             if (!alias.warned) LOGR("mesh pack: LOD alias %016llx has incompatible live layout; retaining original draw",(unsigned long long)key);
@@ -751,6 +968,32 @@ struct Pack {
     Writer writer;
 
     void Scan() {
+        static constexpr const char* names[] = {"low", "medium", "high"};
+        const auto base = root / "replacement" / "_local";
+        auto normal_path = base / names[normal_quality];
+        // Older builds published an unlabelled pack. Keep it usable as
+        // a normal fallback, never as a second copy of the distant model.
+        std::error_code error;
+        if (!fs::is_regular_file(normal_path / "local.rsp", error)) normal_path = base;
+        auto load = [&](ModelDetails& models, const fs::path& dir) {
+            auto stamp = models.stamp;
+            auto size = models.size;
+            const auto path = dir / "local.rsp";
+            if (!models.items.empty() && models.items.begin()->second.path != path) {
+                models = {};
+                ++generation;
+            }
+            models.Update(path);
+            if (stamp != models.stamp || size != models.size) ++generation;
+        };
+        if (prefer_local) {
+            load(local, normal_path);
+            if (lod_quality < normal_quality) {
+                const auto dir = base / names[lod_quality];
+                load(lod, dir);
+                if (lod_aliases.Update(dir / "NativeLodAliases.rla")) ++generation;
+            }
+        }
         const auto old_stamp = details.stamp;
         const auto old_size = details.size;
         details.Update(root / "replacement" / "ModelDetails" / "ModelDetails.rsp");
@@ -801,7 +1044,9 @@ struct Pack {
         if (next.size() != files.size()) LOGR("mesh pack: %zu replacements", next.size());
         files.swap(next);
         counts.swap(next_counts);
-        if (aliases.Update(root / "replacement" / "NativeLodAliases.rla")) ++generation;
+        auto table = root / "replacement" / "NativeLodAliases.rla";
+        if (prefer_local && local.size) table = normal_path / "NativeLodAliases.rla";
+        if (aliases.Update(table)) ++generation;
     }
 };
 Pack pack;
@@ -809,8 +1054,70 @@ Pack pack;
 
 unsigned long long Generation() { return pack.generation; }
 
+unsigned FoliageProfile(const Assembled& a) {
+    // The same atlas covers cargo, rocks, trunks and fronds. Only known
+    // vegetation sections with the original packed UV layout can move.
+    if (!Terrain::Compatible(a)) return 0;
+    Key key = a.mesh_source_key;
+    if (!key) {
+        // Native draws have no pack key. Restrict identification to the
+        // original strip sizes, then verify the full model identity.
+        switch (a.index_count) {
+            case 499: case 508: case 529: case 717:
+            case 385: case 388: case 706:
+            case 298: case 352: case 394:
+            case 165: case 166: case 237: break;
+            default: return 0;
+        }
+        Layout layout;
+        if (!a.strip || a.vertex_count > kMaxVertices || !Attributes(a, layout) ||
+            !pack.orig.Identify(a, layout, a.index_count)) return 0;
+        key = pack.orig.key;
+    }
+    // Draw keys from NativeLodInventory. Values select the raw v2.x
+    // atlas ranges in FoliageShift, before the guest transforms the UVs.
+    switch (key) {
+        case 0xcf01d2b93f81442aull: case 0xce11fd48de834f2dull:
+        case 0x03392e59b021dc1aull: case 0x03a7f3b597296b37ull:
+        case 0x27d5c3bc88bb1e40ull: case 0x44be01ddb1d3f3fdull:
+        case 0x710d8439697b6bceull: case 0xa9d610149d50926dull:
+        case 0xb2205fd0db6fb465ull: case 0xc274a99ee9a7da67ull:
+        case 0xe4319a75b23d8d47ull: return 1;  // Sea Haven palms
+        case 0x765792cf037d0c90ull: case 0x2352cf8128a4616eull:
+        case 0x06b03ddb750a2fc2ull: return 2;  // Chicago trees
+        case 0x6af613d8dc716b3eull: case 0xcd2e60262db3f4b5ull:
+        case 0xd5a89a86550541fcull: return 3;  // Lost City trees
+        case 0xd197d1da5c30d485ull: case 0x9162543e17a38606ull:
+        case 0x9290d7a93dab047full: return 4;  // Arizona sage
+        default: return 0;
+    }
+}
+
 void Update() {
     const auto& s = app::Get();
+    const auto normal = std::min(2u, s.mesh_quality);
+    const auto lod = s.mesh_lod_quality < normal ? s.mesh_lod_quality : 3u;
+    if (pack.prefer_local != s.local_meshes || pack.normal_quality != normal || pack.lod_quality != lod) {
+        if (pack.prefer_local && s.local_meshes) {
+            std::swap(pack.local, pack.inactive[pack.normal_quality]);
+            if (pack.lod_quality < pack.normal_quality) std::swap(pack.lod, pack.inactive[pack.lod_quality]);
+            std::swap(pack.local, pack.inactive[normal]);
+            if (lod < normal) std::swap(pack.lod, pack.inactive[lod]);
+        } else {
+            pack.local = {};
+            pack.lod = {};
+            pack.inactive = {};
+        }
+        pack.prefer_local = s.local_meshes;
+        pack.normal_quality = normal;
+        pack.lod_quality = lod;
+        pack.refresh = {};
+        pack.aliases = {};
+        pack.lod_aliases = {};
+        pack.bounds.clear();
+        ++pack.generation;
+    }
+    pack.lod_distance = s.mesh_lod_distance;
     if (pack.enabled != s.custom_meshes) ++pack.generation;
     auto now = Clock::now();
     bool changed = pack.enabled != s.custom_meshes || pack.dumping != s.dump_meshes;
@@ -830,6 +1137,11 @@ void Update() {
     else {
         pack.identities.clear(); pack.identity_bytes=0;
         pack.details = {};
+        pack.inactive = {};
+        pack.lod = {};
+        pack.lod_aliases = {};
+        pack.bounds.clear();
+        pack.local = {};
         pack.aliases = {};
         pack.files.clear();
         pack.counts.clear();
@@ -840,52 +1152,70 @@ void PrewarmLooseTerrain() {
     if (!pack.enabled) return;
     constexpr uint64_t budget = 64ull << 20;
     std::vector<std::pair<Key, Replacement*>> candidates;
-    for (auto& [key, f] : pack.files)
-        if (f.is_terrain && !f.offset && !f.tried && f.terrain.vertices.empty() && f.bytes <= kMaxBytes)
-            candidates.emplace_back(key, &f);
+    // Only decode the winning replacement. Generated terrain shares a lazy
+    // index with small props, so bound file opens as well as decoded bytes.
+    auto collect = [&](auto& entries, bool distant = false) {
+        for (auto& [key, f] : entries)
+            if (f.is_terrain && !f.tried && f.terrain.vertices.empty() && f.bytes <= kMaxBytes &&
+                pack.Find(key, distant) == &f)
+                candidates.emplace_back(key, &f);
+    };
+    collect(pack.files);
+    if (pack.prefer_local) {
+        collect(pack.local.items);
+        collect(pack.lod.items, true);
+    }
     std::sort(candidates.begin(), candidates.end(), [](const auto& a, const auto& b) {
         if (a.second->bytes != b.second->bytes) return a.second->bytes > b.second->bytes;
         return a.first < b.first;
     });
     uint64_t reserved = 0;
     unsigned count = 0;
+    size_t reads = 0;
     for (auto& entry : candidates) {
         auto& f = *entry.second;
         // Expanded terrain vertices are 32 bytes versus the file's 16-byte
         // position/normal records, so 2x on-disk bytes bounds the decoded body.
         if (f.bytes * 2 > budget - reserved) continue;
         Terrain decoded;
-        if (!decoded.ReadFile(f.path, f.bytes, 0)) continue;
+        if (++reads > 128) break;
+        if (!decoded.ReadFile(f.path, f.bytes, f.offset)) continue;
         reserved += f.bytes * 2;
         f.terrain = std::move(decoded);
         ++count;
     }
-    if (count) LOGR("mesh pack: predecoded %u loose terrain sections before first world, <=%llu MiB decoded estimate",
+    if (count) LOGR("mesh pack: predecoded %u active mesh sections before first world, <=%llu MiB decoded estimate",
                     count, (unsigned long long)((reserved + (1ull<<20)-1) >> 20));
 }
 
-void Apply(Assembled& a, bool depth_write) {
+void Apply(Assembled& a, bool depth_write, const State& state, bool programmable) {
     uint32_t n = a.index_count ? a.index_count : a.draw_count;
     bool save = pack.dumping && depth_write && pack.dumped.size() < kMaxDumps;
-    if (!save && !pack.counts.contains(n) && !pack.details.counts.contains(n) && !pack.aliases.counts.contains(n)) return;
+    if (!save && !pack.counts.contains(n) && !pack.details.counts.contains(n) && !pack.local.counts.contains(n) &&
+        !pack.lod.counts.contains(n) && !pack.aliases.counts.contains(n) && !pack.lod_aliases.counts.contains(n)) return;
     if (n < 3 || n > kMaxIndices || a.vertex_count > kMaxVertices || a.pretransformed ||
         a.topology != Topology::Triangles) return;
     Layout l;
     auto& orig = pack.orig;
     if (!Attributes(a, l)) return;
     // RSM identity contains position and packed normal only for this exact layout.
-    const bool snapshot = app::Get().mesh_gpu_cache && !save && a.buffer_count==1 && a.buffers[0].stride==32 &&
-        a.regs==63 && l.uv<0 && l.normal==1 && a.elements[0].format==DXGI_FORMAT_R32G32B32_FLOAT &&
+    const bool auxiliary = Terrain::Auxiliary(a) && Terrain::Primary(a);
+    // A newly installed exact-layout edit must override even a cached primary match.
+    const bool exact_first = auxiliary && (save || pack.counts.contains(n));
+    const bool snapshot = app::Get().mesh_gpu_cache && !save && !exact_first &&
+        (a.buffer_count==1 || auxiliary) && a.buffers[0].stride==32 &&
+        (a.regs==63 || auxiliary) && l.uv<0 && l.normal==1 && a.elements[0].format==DXGI_FORMAT_R32G32B32_FLOAT &&
         a.elements[0].offset==0 && a.elements[1].format==DXGI_FORMAT_R32_UINT && a.elements[1].offset==12 &&
         ((a.decode>>4)&15)==kDecodePacked && (!a.index_count || a.index_src) &&
-        size_t(a.vertex_count)*16+size_t(n)*4 <= 128u*1024u;
-    const auto* ptr = a.buffers[0].src;
+        a.vertex_count >= 3 && size_t(a.vertex_count)*16+size_t(n)*(a.index16 ? 2 : 4) <= 512u*1024u;
+    const Key bucket = snapshot ? IdentityBucket(a,n) : 0;
     if (snapshot) {
-        auto it=pack.identities.find(ptr);
+        auto it=pack.identities.find(bucket);
         if (it!=pack.identities.end() && it->second.Matches(a,n)) {
             // Check the current pack each time: live OBJ edits still take priority.
-            if (pack.BindAlias(it->second.key,a)) return;
-            Replacement* f=pack.Find(it->second.key);
+            const bool distant = pack.Distant(it->second.key, a, state, programmable);
+            if (pack.BindAlias(it->second.key, a, distant)) return;
+            Replacement* f=pack.Find(it->second.key, distant);
             if (f && f->is_terrain && f->revision) {
                 a.mesh_source_key = it->second.key;
                 f->Bind(a,l);
@@ -893,7 +1223,7 @@ void Apply(Assembled& a, bool depth_write) {
             }
         }
     }
-    if (!orig.Identify(a, l, n)) return;
+    if (!orig.Identify(a, l, n, auxiliary && !exact_first)) return;
     if (save && !pack.dumped.contains(orig.key)) {
         Dump d;
         char filename[48];
@@ -905,28 +1235,24 @@ void Apply(Assembled& a, bool depth_write) {
             if (pack.dumped.size() == kMaxDumps) LOGR("mesh dump: reached %zu keys, toggle saving to resume", kMaxDumps);
         }
     }
+    // Preserve exact-layout OBJ overrides and dump names. Only retry
+    // known auxiliary declarations against the pack's primary stream key.
+    if (exact_first && !pack.files.contains(orig.key) && !orig.Identify(a, l, n, true)) return;
     // Snapshot the incoming draw before alias binding changes its buffers.
-    if (pack.aliases.items.contains(orig.key)) {
-        if (snapshot) {
-            if (pack.identities.size() >= 8192 || pack.identity_bytes >= (32u<<20)) {
-                pack.identities.clear(); pack.identity_bytes=0;
-            }
-            auto& entry=pack.identities[ptr];
-            pack.identity_bytes -= entry.data.size()+entry.indices.size();
-            entry.Capture(a,n,orig.key);
-            pack.identity_bytes += entry.data.size()+entry.indices.size();
+    const bool distant = pack.Distant(orig.key, a, state, programmable);
+    const bool alias = pack.aliases.items.contains(orig.key) || pack.lod_aliases.items.contains(orig.key);
+    auto* match = pack.Find(orig.key, distant);
+    if (snapshot && (alias || (match && match->is_terrain))) {
+        if (pack.identities.size() >= 8192 || pack.identity_bytes >= (32u<<20)) {
+            pack.identities.clear(); pack.identity_bytes=0;
         }
-        if (pack.BindAlias(orig.key,a)) return;
+        auto& entry=pack.identities[bucket];
+        pack.identity_bytes -= entry.data.size()+entry.indices.size();
+        entry.Capture(a,n,orig.key);
+        pack.identity_bytes += entry.data.size()+entry.indices.size();
     }
-    auto found = pack.files.find(orig.key);
-    // User-supplied files take priority over the bundled defaults.
-    Replacement* match = nullptr;
-    if (found != pack.files.end()) match = &found->second;
-    else {
-        auto detail = pack.details.items.find(orig.key);
-        if (detail == pack.details.items.end()) return;
-        match = &detail->second;
-    }
+    if (alias && pack.BindAlias(orig.key, a, distant)) return;
+    if (!match) return;
     auto& file = *match;
     if (!file.tried) {
         file.tried = true;
@@ -940,16 +1266,7 @@ void Apply(Assembled& a, bool depth_write) {
             LOGE("mesh pack: invalid or incompatible replacement %016llx, using original", (unsigned long long)orig.key);
         }
     }
-    if (snapshot && file.revision && file.is_terrain) {
-        if (pack.identities.size() >= 8192 || pack.identity_bytes >= (32u<<20)) {
-            pack.identities.clear(); pack.identity_bytes=0;
-        }
-        auto& entry=pack.identities[ptr];
-        pack.identity_bytes -= entry.data.size()+entry.indices.size();
-        entry.Capture(a,n,orig.key);
-        pack.identity_bytes += entry.data.size()+entry.indices.size();
-    }
-    // A matched replacement is authoritative at every projected size and in every pass.
+    // One replacement per draw. Raster and ray tracing share the result.
     if (file.revision) {
         a.mesh_source_key = orig.key;
         file.Bind(a, l);

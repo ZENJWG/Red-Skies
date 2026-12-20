@@ -22,6 +22,13 @@ enum : uint8_t {
     kTexUpscale = 16,  // a large linear image magnified on screen (video frames, stills): upscale() instead of a tap
 };
 
+// Upper three TexInfo flag bits identify the HUD artwork in the pixel shader key.
+constexpr unsigned kMarkerShift = 5;
+enum HudMarker : uint8_t {
+    kNoMarker, kCornerBracket, kFriendlyBracket, kTrackingCross,
+    kPointerSolid, kPointerOutline, kGunsight, kFriendlyGunsight
+};
+
 constexpr uint32_t kEnvStageMask = 0xF;   // PixelKey::env: the stage + 1
 constexpr uint32_t kEnvAlphaBlend = 0x10;     // the draw's colour reaches the target times its alpha
 constexpr uint32_t kEnvInvAlphaBlend = 0x20;  // times one minus its alpha
@@ -37,7 +44,7 @@ constexpr uint32_t kSoftMul = 4, kSoftMul2 = 8;
 // test, and faded softly where a surface comes in front of that, instead of cut by the wing or wall it sits on
 constexpr uint32_t kSoftGlow = 16;
 // PixelKey::material: lit by its material map; and its material written to SV_Target1 for the effect lights
-constexpr uint32_t kMaterialOn = 1, kMaterialOut = 2;
+constexpr uint32_t kMaterialOn = 1, kMaterialOut = 2, kMaterialAuto = 4;
 
 struct PixelKey {
     uint32_t programmable = 0;
@@ -64,11 +71,14 @@ struct PixelKey {
     uint32_t soft = 0;
     // smoke lighting: an alpha blended effect shaded by the sun across its own alpha's slope (DrawConstants::sunfx)
     uint32_t smoke = 0;
+    uint32_t haze = 0;  // second output for translucent coverage and depth
     uint32_t cloud = 0;  // 1-3 local cloud banks, 4 storm sheet
     uint32_t airflow = 0; // local wake pixel variant, only for blended world effects
+    uint32_t ground_cover = 0; // terrain albedo stage + 1, zero outside eligible draws
     // surface detail: an opaque world draw given relief from stage 0's texture, its brightness read as height and
     // lit from the sun's side on screen
     uint32_t relief = 0;
+    uint32_t pom = 0;
     // material map (PBR): an opaque world draw whose stage 0 texture has a texture pack material map, bound at t4
     // (R normal x, G normal y up, B roughness, A metallic), lit by the sun and sky in its place (DrawConstants::matcam).
     // kMaterialOut: SV_Target1 (uint4) gets the bumped normal, roughness, metallic and depth for the effect lights
@@ -168,7 +178,7 @@ struct DrawConstants {
     float jitter[4];     // an upscaler's sub-pixel camera offset, in clip units (x y), for the world's 3D draws; else 0
     float sunfx[4];      // the sun's direction on screen (x right, y down), surface detail strength, smoke strength
     float sunfx2[4];     // the sun's colour (linear), how much the camera looks toward it (-1 to 1)
-    float sway[4];       // foliage sway: amplitude (0 off), time, clip scale, object phase
+    float sway[4];       // foliage sway: amplitude (0 off), time, foliage profile, object phase
     // material maps (PixelKey::material), the camera's: [0] 1 / projection x and y scale, 2 / target width and height;
     // [1] toward the sun in the camera's axes (x right, y up, z ahead), bump strength; [2] the world's up in them,
     // shine strength; [3] [4] [5] the camera's right, up and ahead in the world (w: 1 while the effect lights read)
@@ -176,9 +186,12 @@ struct DrawConstants {
     // the planes' wakes, for a blended effect's vertices (smoke, fire, explosions, dust; 0 segments for anything
     // else): [0] the eye, the count; then each segment: its start and radius; its length (start to end) and outward
     // push; its swirl (radians), drag along it and depletion. Rows 71/72 store union bounds and blend mode.
-    // matcam is set with them (the current camera's axes)
+    // Terrain uses rows 69-70 for quality, distance and motion. The shared
+    // airflow volume occupies rows 1-36 and its bounds use rows 71-72.
     float wake[kWakeRows][4];
+    float surface_params[4];  // roughness, metallic, signed parallax depth, sample budget
     float mesh_depth[4];  // object-space reversed clip row when jitter.z is set
+    float alpha_distance[4];  // mask stage, range weight, blend only, depth coverage (2 for foliage)
 };
 
 }  // namespace gpu

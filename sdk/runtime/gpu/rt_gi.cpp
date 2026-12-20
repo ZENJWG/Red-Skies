@@ -198,10 +198,12 @@ float4 trace(O i) : SV_Target {
     if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return float4(0, 0, 0, 1);
     float t = q.CommittedRayT();
     float radius = amb.w;
-    float ao = saturate(t / radius);
-    ao = ao * (2 - ao);
+    // Preserve close contacts. The old squared falloff left only one
+    // quarter of the occlusion halfway through the search radius.
+    float ao = smoothstep(0.0, radius, t);
+    if (misc.y <= 0) return float4(0,0,0,ao);
     float3 h = r.Origin + R * t;
-    uint3 ix = indices.Load3(q.CommittedPrimitiveIndex() * 12);
+    uint3 ix = indices.Load3((q.CommittedPrimitiveIndex() + q.CommittedInstanceID()) * 12);
     float3 va = Vertex(ix.x), vb = Vertex(ix.y), vc = Vertex(ix.z);
     float3 n = cross(vb - va, vc - va);
     n = dot(n, n) > 0 ? normalize(n) : float3(0, 1, 0);
@@ -271,7 +273,9 @@ T temporal(O i) {
         float4 c = mul(prev_vp, float4(P, 1));
         if (c.w > 0) {
             float2 uv = float2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
-            float2 hpp = uv * size.xy - 0.5;
+            // Trace samples full-resolution pixels hp * divisor, centred
+            // at hp * divisor + 0.5. Invert that mapping even for odd sizes.
+            float2 hpp = (uv * size.zw - 0.5) / misc.w;
             int2 b = int2(floor(hpp));
             float2 f = hpp - float2(b);
             float pd = length(P - prev_eye.xyz);
@@ -309,7 +313,7 @@ float4 composite(O i) : SV_Target {
     float dist = length(P - eye.xyz);
     if (!all(isfinite(P))) discard;
     float3 N = NormalAt(p, P);
-    float2 hc = (float2(p) + 0.5) / misc.w - 0.5;
+    float2 hc = float2(p) / misc.w;
     int2 b = int2(floor(hc)) - 1;
     float tol = 0.03 * dist + 0.1;
     float4 acc = 0;
@@ -334,28 +338,22 @@ float4 composite(O i) : SV_Target {
         A = 0.35;
     }
     float ndl = saturate(dot(N, sun.xyz));
-    float lit = 1;
-#ifndef RASTER
-    // Match the DXR shadow pass on both sides of a ridge. Keep the
-    // incident cosine for diffuse light, independent of visibility.
-    float3 sunSide = dot(N, sun.xyz) < 0 ? -N : N;
-    if (sun.w < 0.999 && Blocked(P + sunSide * ReceiverBias(P), sun.xyz)) lit = pow(max(sun.w, 0), 2.2);
-#endif
-    float3 E = (A + S * ndl) * lit;
+    // lin already includes filtered sun visibility. Re-tracing a binary
+    // centre ray here reintroduces per-face shadow edges into the bounce.
+    float3 E = A + S * ndl;
     float3 albedo = saturate(lin / max(E, 0.04));
-    float ao = lerp(1, g.a, saturate(misc.x));
+    float ao = lerp(1, saturate(g.a), saturate(misc.x));
     ao = pow(ao, 1 + max(misc.x - 1, 0));  // past 100%: a stronger curve
     // the bounce, bounded: the game's own lighting (its ambient, the light cubes indoors) already holds most of the
     // bounce, and where its sun and ambient constants are not the light (the hangar) the albedo estimate reads 1
     // everywhere; unbounded, a closed room's light was added again in full and clipped every bright texture flat.
     // At most half the pixel's own light more, at 100%, so the texture's detail is always kept
     float3 bounce = min(albedo * g.rgb * misc.y, lin * 0.5 * misc.y);
-#ifdef RASTER
-    // Approximate multiple diffuse bounces on bright surfaces.
-    float3 outc = lin - albedo*A*(1-ao)*(1-0.45*albedo) + bounce;
-#else
-    float3 outc = lin - albedo * A * lit * (1 - ao) + bounce;
-#endif
+    // Guest ambient constants can be zero even on bright lightmapped
+    // terrain. Apply visibility to the incoming diffuse light instead of
+    // subtracting c6. Preserve a direct-light floor on sunlit surfaces.
+    float diffuse = lerp(0.88, 0.55, ndl);
+    float3 outc = lin * (1 - diffuse * (1 - ao)) + bounce * ao;
     outc = max(outc, lin * 0.2);
     return float4(pow(max(outc, 0), 1 / 2.2), 1);
 }
@@ -718,6 +716,11 @@ void RtGi::Apply(ID3D12GraphicsCommandList* cl, uint64_t frame, const Views& vie
     cl->DrawInstanced(3, 1, 0, 0);
     timer_.End(cl);
 
+    if (last_ao_ != p.ao || !have_history_ || optionsChanged) {
+        LOGR("%s lighting submitted: AO %.0f%%, GI %.0f%%, %ux%u, divisor %u",
+             tlas ? "DXR" : "Raster", p.ao*100, p.gi*100, hw, hh, divisor);
+        last_ao_ = p.ao;
+    }
     if (!tlas && (optionsChanged || !have_history_ || frame%600==0))
         LOGR("raster lighting submitted: %ux%u, depth levels %u, XeGTAO %d, bent normals %d, SSILVB %d, "
              "probe grid %d, sky IBL %d, temporal history %d", hw, hh, unsigned(depth->GetDesc().MipLevels),

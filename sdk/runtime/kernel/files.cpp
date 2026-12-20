@@ -334,6 +334,14 @@ void NoteOpenedFile(const std::string& name) {
     if (base.size() < 5 || base.compare(base.size() - 4, 4, ".bin") != 0) return;
     int region = base.rfind("sh_", 0) == 0 ? 1 : base.rfind("ax_", 0) == 0 ? 2 : base.rfind("ch_", 0) == 0 ? 3
                : base.rfind("lc_", 0) == 0 ? 4 : base.rfind("final_", 0) == 0 ? 5 : 0;
+    // Water!1.dds is referenced by hundreds of sea tiles in SH and dozens in CH.
+    // LC has only local patches. Never infer an ocean from a flat tile there.
+    if (region || base.rfind("mp_", 0) == 0 || base == "pandorabridge.bin") {
+        const bool sea = region == 1 || region == 3 || base == "mp_sh1.bin" || base == "mp_ch1.bin";
+        g_level_sea.store(sea);
+        const auto previous = g_level_bundle.load();
+        if (!previous || *previous != base) g_level_bundle.store(std::make_shared<const std::string>(base));
+    }
     // The Sea Haven boss sky is a solid colour. Its texture carries no cloud information.
     if (region) g_level_thunderstorm.store(base == "sh_boss.bin");
     // Bundles containing LightningFlash.tga and the storm sound set.

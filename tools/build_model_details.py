@@ -9,7 +9,7 @@ import zipfile
 
 import numpy as np
 
-from build_rock_pack import (ROOT, ROCKS, MATERIALS, clean_faces, generate, draw_key, face_normals, models,
+from build_rock_pack import (ROOT, ROCKS, MATERIALS, clean_faces, generate, draw_key, face_normals, models, skip_model,
                              obj_text, pack, sections, split_selected, triangles, unit, unpack)
 
 
@@ -24,11 +24,11 @@ def bundles(root):
 
 def category(name):
     for label, pattern in [
-        ('Aircraft', 'airplane|fuselage|fusalage|autogyro'),
+        ('Aircraft', '^pf_|^ai_|airplane|fuselage|fusalage|autogyro|biplane'),
         ('Airships', 'zep|blimp|pandora'),
         ('Characters', 'char_|paratrooper|seagull|whale|chicken|pilot'),
         ('Vehicles', 'train|truck|car_|tug|boat|ship|freight|cab_'),
-        ('Vegetation', 'tree|palm|sage|cactus|bush|grass|leaf'),
+        ('Vegetation', '_tree|palm|sage|cactus|bush|grass|leaf'),
         ('Architecture', 'bld|hang|tower|bridge|temple|station|depot|ruin|pier|dock|pillar|warehouse|stairs|shack'),
     ]:
         if re.search(pattern, name):
@@ -36,7 +36,130 @@ def category(name):
     return 'Props and scenery'
 
 
-def refine(name, mat, vertices, seq):
+def round_airframe(p, n, f, quality, npc=False):
+    # Find complete cross sections perpendicular to the model's local axes.
+    # Separate UV islands can have slightly different coordinates at a seam.
+    # Fit the same circle to both sides without welding their shader channels.
+    base = len(p)
+    empty = (p, n, f, [], np.zeros(base, bool))
+    # NPC airframes have coarser, slightly eccentric rings and more split UVs.
+    minimum = 6 if npc else 8
+    if not quality or base < minimum:
+        return empty
+    tol = max(np.ptp(p, axis=0).max()*2.e-6, 1.e-8)
+    axis = np.full(base, -1)
+    coarse = np.zeros(base,bool)
+    center = np.zeros_like(p)
+    for k in (2, 0, 1):
+        xy = [(k+1)%3, (k+2)%3]
+        order = np.argsort(p[:,k])
+        planes = np.split(order, np.flatnonzero(np.diff(p[order,k]) > tol)+1)
+        if npc:
+            # Twin engines can share one axial coordinate. Try each isolated
+            # cluster separately after attempting the intact cross section.
+            for ids in tuple(planes):
+                if len(ids)<2*minimum: continue
+                for dim in xy:
+                    sorted_ids = ids[np.argsort(p[ids,dim])]
+                    values = p[sorted_ids,dim]
+                    gaps = np.diff(values)
+                    cut = int(np.argmax(gaps))+1
+                    if gaps[cut-1] > .45*np.ptp(values) and minimum <= cut <= len(ids)-minimum:
+                        planes.extend((sorted_ids[:cut],sorted_ids[cut:]))
+                        break
+        for ids in planes:
+            if len(ids) < minimum or (axis[ids]>=0).any(): continue
+            q = p[ids][:,xy]
+            origin = q.mean(0)
+            q = q-origin
+            ab = np.column_stack((2*q, np.ones(len(q))))
+            fit,_,rank,_ = np.linalg.lstsq(ab, (q*q).sum(1), rcond=None)
+            if rank != 3: continue
+            q -= fit[:2]
+            radius = np.linalg.norm(q,axis=1)
+            if radius.min() < 50*tol or np.ptp(radius) > max(4*tol,.045*radius.mean() if npc else 0): continue
+            angles = np.sort(np.arctan2(q[:,1],q[:,0]))
+            gaps = np.diff(angles,append=angles[0]+2*np.pi)
+            count = (gaps>.003).sum()
+            if gaps.max() > (1.07 if npc else .80) or count<minimum: continue
+            # Reject flat disks and unrelated coplanar details.
+            radial = (unit(q)*n[ids][:,xy]).sum(1)
+            if np.median(radial) < .45: continue
+            if npc and np.median((unit(q)*unit(n[ids][:,xy])).sum(1))<.94: continue
+            axis[ids] = k
+            coarse[ids] = npc and count<16
+            center[np.ix_(ids,xy)] = origin+fit[:2]
+    if not (axis>=0).any(): return empty
+    parents = []
+    for level in range(quality+int(coarse.any())):
+        edges, inv = np.unique(np.sort(f[:,[[0,1],[1,2],[2,0]]].reshape(-1,2),axis=1),
+                               axis=0,return_inverse=True)
+        a,b = edges.T
+        # Include the tip of a spinner if it lies on the axis of its ring.
+        for u,v in ((a,b),(b,a)):
+            src = (axis[u]>=0) & (axis[v]<0)
+            i,j = u[src],v[src]
+            d = p[j]-center[i]
+            d[np.arange(len(i)),axis[i]] = 0
+            tip = (np.linalg.norm(d,axis=1)<tol) & (np.abs(n[j,axis[i]])>.995)
+            tip &= np.abs(p[i,axis[i]]-p[j,axis[i]]) > tol
+            axis[j[tip]],center[j[tip]] = axis[i[tip]],center[i[tip]]
+        take = (axis[a]>=0) & (axis[a]==axis[b]) & (np.linalg.norm(center[a]-center[b],axis=1)<4*tol)
+        take &= (n[a]*n[b]).sum(1)>.35
+        if level == quality:
+            # One more circumferential split on sparse rings only.
+            take &= coarse[a] & coarse[b]
+        ii = np.flatnonzero(take)
+        i,j = a[ii],b[ii]
+        axial = np.eye(3)[axis[i]]
+        def profile_at(v):
+            z = (p[v]*axial).sum(1)
+            ray = p[v]-center[v]-z[:,None]*axial
+            return unit(ray), np.column_stack((np.linalg.norm(ray,axis=1),z))
+        left,x = profile_at(i)
+        right,y = profile_at(j)
+        left[x[:,0]<tol] = right[x[:,0]<tol]
+        right[y[:,0]<tol] = left[y[:,0]<tol]
+        # Bisect the azimuth exactly. Interpolate the longitudinal profile
+        # in radius/axis space so conical and rounded parts meet cleanly.
+        ray = unit(left+right)
+        def projected(v,r):
+            return unit(np.column_stack(((n[v]*r).sum(1),(n[v]*axial).sum(1))))
+        nl,nr = projected(i,left),projected(j,right)
+        bend = (((y-x)*nr).sum(1)[:,None]*nr-((y-x)*nl).sum(1)[:,None]*nl)/8
+        bend[np.abs(x[:,1]-y[:,1])<4*tol] = 0
+        target = (x+y)*.5+bend
+        mid = (center[i]+center[j])*.5 + ray*target[:,0,None]+axial*target[:,1,None]
+        length = np.linalg.norm(p[i]-p[j],axis=1)
+        cosine = (left*right).sum(1)
+        valid = (cosine>(.47 if npc else .68)) & (length>tol)
+        if level == quality:
+            valid &= cosine<.99999
+        valid &= np.linalg.norm(mid-(p[i]+p[j])*.5,axis=1)<.18*length
+        take[ii] = valid
+        if not take.any() or len(p)+take.sum()>65535 or f.size*4>1048576: break
+        pp,nn,ff,links = split_selected(p,n,f,edges,inv.ravel(),take)
+        old = face_normals(pp,ff)
+        # Keep a thin cap or strut from blocking every other ring in the model.
+        linear = pp[len(p):].copy()
+        pp[len(p):] = mid[valid]
+        for trial in range(5):
+            now = face_normals(pp.astype('<f4').astype(float),ff)
+            bad = (old*now).sum(1)<.4*(old*old).sum(1)
+            if not bad.any(): break
+            rejected = np.unique(ff[bad])
+            rejected = rejected[rejected>=len(p)]
+            pp[rejected] = linear[rejected-len(p)]
+        else: break
+        parents.extend(links)
+        coarse = np.r_[coarse,coarse[i[valid]] & coarse[j[valid]]]
+        axis = np.r_[axis,axis[i[valid]]]
+        center = np.vstack((center,(center[i[valid]]+center[j[valid]])*.5))
+        p,n,f = pp,nn,ff
+    return (p,n,f,parents,axis>=0) if parents else empty
+
+
+def refine(name, mat, vertices, seq, quality=2):
     # Stay in local space. The original vertices and every open edge remain in
     # place, so animated attachments and separate material sections still meet.
     p = vertices[:, :3].view('<f4').astype(float)
@@ -46,7 +169,16 @@ def refine(name, mat, vertices, seq):
     if not before or not np.isfinite(p).all() or np.abs(p).max() > 1.e7:
         return
     kind = category(name)
-    _, weld = np.unique(p, axis=0, return_inverse=True)
+    base = len(p)
+    parents = []
+    rounded = None
+    npc = name.startswith(('airplaneai_', 'airplaneamb_', 'ai_'))
+    if quality and (kind in ('Aircraft','Airships') or re.search('boat|tug|ship|barge|hull|carrier',name)):
+        p,n,f,parents,rounded = round_airframe(p,n,f,quality,npc)
+    # Match nearly coincident NPC seam copies for curvature only. Keep
+    # their positions and UV indices independent for animation and paint.
+    points = np.rint(p/max(np.ptp(p,axis=0).max()*2.e-6,1.e-8)) if npc else p
+    _, weld = np.unique(points, axis=0, return_inverse=True)
     weld = weld.ravel()
     pairs = f[:, [[0, 1], [1, 2], [2, 0]]]
     edges, ids = np.unique(np.sort(pairs.reshape(-1, 2), axis=1), axis=0, return_inverse=True)
@@ -70,18 +202,15 @@ def refine(name, mat, vertices, seq):
     tangent = ((delta*nr).sum(1)[:, None]*nr - (delta*nl).sum(1)[:, None]*nl) / 8.
     span = max(np.ptp(p, axis=0).max(), 1.e-6)
     bend = np.linalg.norm(tangent, axis=1)
-    limit = .11 if kind == 'Characters' else .085
+    limit = .11 if npc or kind == 'Characters' else .085
     tangent *= np.minimum(1., np.minimum(limit*length, span*.014)/np.maximum(bend, 1.e-10))[:, None]
     score = np.zeros(len(physical))
     np.maximum.at(score, group, bend * (bend > .009*length) * ((nl*nr).sum(1) > -.1))
+    if parents:
+        smooth[group[rounded[a] & rounded[b]]] = False
     score[~smooth] = 0
-    # Broad leaf surfaces get a shallow central fold. No deformation on effects.
-    leaves = kind == 'Vegetation'
-    if leaves:
-        flat = smooth[group] & (bend < .001*length) & (length > span*.09)
-        tangent[flat] = nl[flat]*np.minimum(.033*length[flat], .009*span)[:, None]
-        np.maximum.at(score, group[flat], .025*length[flat])
     density = .52 if kind in ('Aircraft', 'Characters', 'Vehicles', 'Airships') else .32
+    density *= ((.35, .8, 1.25) if npc else (.25, .60, 1.))[quality]
     chosen = (score > span*.00018) & (score >= np.quantile(score, 1.-density))
     # A small highlight roll at hard corners without rounding off building outlines.
     avg = np.zeros((weld.max()+1, 3))
@@ -92,14 +221,13 @@ def refine(name, mat, vertices, seq):
     if kind == 'Characters':
         amount *= .4
     normals = unit(n + amount[:, None]*avg)
-    base = len(p)
-    parents = []
+    start = len(p)
     if chosen.any():
         use = chosen[group]
         p, normals, f, added = split_selected(p, normals, f, edges, ids, use)
         parents.extend(added)
         offsets = np.zeros_like(p)
-        offsets[base:] = tangent[use]
+        offsets[start:] = tangent[use]
         original = face_normals(p, f)
         area = (original*original).sum(1)
         for attempt in range(6):
@@ -107,8 +235,8 @@ def refine(name, mat, vertices, seq):
             bad = (area > 1.e-20) & ((new*original).sum(1) < .4*area)
             if not bad.any():
                 break
-            groups = group[use][np.unique(f[bad][f[bad] >= base])-base]
-            offsets[base:][np.isin(group[use], groups)] *= .5 if attempt < 4 else 0.
+            groups = group[use][np.unique(f[bad][f[bad] >= start])-start]
+            offsets[start:][np.isin(group[use], groups)] *= .5 if attempt < 4 else 0.
         p += offsets
     # Recess isolated rectangular window and door panels. Generate an inner
     # rim at one eighth of the half-width with three successive UV midpoints.
@@ -142,17 +270,17 @@ def refine(name, mat, vertices, seq):
     if not parents and not amount.any():
         # Independent flat cards (girders, boards, trim and foliage) have no
         # shared hard corner. Roll the lighting out toward their perimeter.
-        if re.search('prop_disc|glass|glow|_blur|lightcone|smoke|_flare', mat):
+        if re.search('prop_disc|glow|_blur|lightcone|smoke|_flare', mat):
             return
         use_count = np.bincount(ids.ravel(), minlength=len(edges))
         perimeter = edges[use_count == 1]
         if not len(perimeter):
-            return
+            perimeter = edges
         outward = np.zeros_like(p)
         for i, j in (perimeter.T, perimeter[:, ::-1].T):
             np.add.at(outward, i, unit(p[i]-p[j]))
         outward -= (outward*n).sum(1)[:, None]*n
-        amount = .24 if leaves else .11
+        amount = .11
         normals = unit(n + amount * unit(outward))
         if not np.any(np.abs(normals-n) > .002):
             return
@@ -164,7 +292,7 @@ def refine(name, mat, vertices, seq):
     return before, p, normals, f, blob
 
 
-def window_trim(v, seq):
+def window_trim(v, seq, quality=2):
     # A window draw may contain several unrelated panels. Only pair a diagonal
     # shared by two coplanar triangles forming a rectangular vertical pane.
     p = v[:, :3].view('<f4').astype(float)
@@ -194,7 +322,7 @@ def window_trim(v, seq):
         # The glass stays flush with the original wall to avoid exposing a
         # backing surface. Lift a narrow double-beveled surround in front.
         normal = fn[i]
-        depth = min(.021*width, .38)
+        depth = min((.009,.016,.021)[quality]*width, .38)
         mid = len(points)
         points.append(center)
         norms.append(normal)
@@ -238,14 +366,14 @@ def window_trim(v, seq):
     return before, p, n, faces, data
 
 
-def scenery(name, mat, v, seq):
+def scenery(name, mat, v, seq, quality=2):
     if name.startswith(('chz_bld_', 'ch_end_')) and mat.startswith('chn_win'):
         return window_trim(v, seq)
     if mat == 'mp_cliff_a' and name.startswith(('mp_g', 'all_lc_')):
         # Shallow relief on tunnel walls preserves the narrow flight path.
-        return generate(name, v, seq, cave='stalagmite' not in name)
+        return generate(name, v, seq, quality=quality, cave='stalagmite' not in name)
     if name.startswith(('mp_rubble_', 'az_gravelpile')) and mat.startswith(('mp_stones','az_adobe_rubble')):
-        return generate(name, v, seq)
+        return generate(name, v, seq, quality=quality)
 
 
 def read_pack(path):
@@ -277,21 +405,28 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--assets', type=Path, default=ROOT/'assets')
     parser.add_argument('--output', type=Path, default=ROOT/'out/build/release/meshes/replacement/ModelDetails')
+    parser.add_argument('--textures', type=Path)
     parser.add_argument('--objects', type=Path)
     parser.add_argument('--preserve', type=Path, help='Retain unrelated indexed replacements from this RSP')
+    parser.add_argument('--quality', type=int, choices=range(3), default=2)
     args = parser.parse_args()
+    from mesh_surfaces import assignment, finish, profile, texture_index, excluded_model
+    textures = texture_index(args.textures)
+    mapping = {}
     prior = read_pack(args.preserve) if args.preserve else {}
     terrain = set()
     entries = {}
     names = set()
     cache = {}
+    excluded = set()
     for path, data in bundles(args.assets):
         for name, raw in models(data, rocks_only=False):
             names.add(name)
-            if re.search(r'camera\d+\.x|^default|emptymodel|^ui_|_sky(?:morning|storm|_twilight)|_redsky|_surf_|_lava\.|lightcone|fireball|emitter|cloud|_blurred', name):
+            if skip_model(name):
                 continue
             untextured = name in ('landingstrip.x', 'debris_glass.x')
             for mat, v, seq in sections(raw, rocks_only=False, untextured=untextured):
+                diffuse, scale = assignment(raw, v, mat)
                 lo, hi = seq.min(), seq.max()
                 v = v[lo:hi+1]
                 seq = seq-lo
@@ -300,7 +435,13 @@ def main():
                 if not key:
                     key = draw_key(v, seq)
                     cache[signature] = key
-                    entries.setdefault(key, (mat, v.copy(), seq, set(), set()))
+                    entries.setdefault(key, (diffuse, v.copy(), seq, set(), set()))
+                # A draw key is shared across texture variants. Never bind a
+                # replacement to any occurrence of an excluded prop.
+                if excluded_model(name, diffuse): excluded.add(key)
+                assignment_key = (diffuse, scale, v[:,4].tobytes())
+                if mapping.setdefault(key, assignment_key) != assignment_key:
+                    mapping[key] = None
                 if ROCKS.match(name) and mat in MATERIALS and len(np.unique(seq)) == len(v):
                     terrain.add(key)
                 entries[key][3].add(name)
@@ -320,14 +461,23 @@ def main():
         if key in terrain:
             modified.update(aliases)
             continue  # An alias like mp_g_arch_c can share a terrain draw.
-        name = min(aliases)
-        result = scenery(name, mat, v, seq)
-        if result:
-            totals['scenery'] += 1
-        elif key in prior:
-            result = decode(prior[key], v, seq)
+        if key in excluded:
+            totals['original'] += 1
+            continue
+        name = min(aliases, key=lambda n: (not n.startswith(('airplaneai_', 'airplaneamb_', 'ai_')),n))
+        kind = profile(name,mat)
+        scale = mapping[key][1] if mapping[key] else 0
+        texture = textures.get(mat) if scale else None
+        if key in prior:
+            result, method = decode(prior[key], v, seq), 'preserved'
         else:
-            result = refine(name, mat, v, seq)
+            result = scenery(name, mat, v, seq, args.quality)
+            if result:
+                totals['scenery'] += 1
+            else:
+                result = refine(name, mat, v, seq, args.quality)
+            result, method = finish(result,v,seq,kind,texture,scale,args.quality)
+        totals[method] += 1
         if not result:
             continue
         before, p, n, f, blob = result
@@ -339,9 +489,15 @@ def main():
         totals['geometry' if before != len(f) else 'normals'] += 1
         if archive:
             archive.writestr(f'{category(name)}/{name[:-2]}/{key}.obj', ''.join(obj_text(name[:-2], p, n, f)))
-        rows.append((category(name), key, before, len(f), mat, ' | '.join(sorted(aliases)), ' | '.join(sorted(sources))))
+        rows.append((kind, key, before, len(f), mat, ' | '.join(sorted(aliases)), ' | '.join(sorted(sources)),
+                     method, texture.name if texture else ''))
     if archive:
         archive.close()
+    with (args.output/'OriginalModels.csv').open('w',newline='',encoding='utf-8-sig') as out:
+        writer = csv.writer(out)
+        writer.writerow(['Draw key','Models'])
+        for key in sorted(excluded-terrain):
+            writer.writerow([key,' | '.join(sorted(entries[key][3]))])
     dest = args.output/'ModelDetails.rsp'
     with dest.with_suffix('.tmp').open('wb') as out:
         out.write(struct.pack('<4sI', b'RSP1', len(index)))
@@ -351,7 +507,7 @@ def main():
     dest.with_suffix('.tmp').replace(dest)
     with (args.output/'models.csv').open('w', newline='', encoding='utf-8-sig') as out:
         writer = csv.writer(out)
-        writer.writerow(['Category', 'Draw key', 'Original triangles', 'New triangles', 'Material', 'Models', 'Bundles'])
+        writer.writerow(['Category', 'Draw key', 'Original triangles', 'New triangles', 'Material', 'Models', 'Bundles', 'Method', 'Texture'])
         writer.writerows(sorted(rows))
     print('Covered including terrain:', len(modified | {n for n in names if ROCKS.match(n)}))
     print(len(index), 'indexed sections', totals)

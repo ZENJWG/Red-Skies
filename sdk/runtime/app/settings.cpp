@@ -63,10 +63,12 @@ void Load() {
     s.height = t["height"].value_or(s.height);
     s.render_percent = t["render_percent"].value_or(s.render_percent);
     s.fps_cap = t["fps_cap"].value_or(s.fps_cap);
+    s.interface_animations = std::min(2u, t["interface_animations"].value_or(s.interface_animations));
     s.vsync = t["vsync"].value_or(s.vsync);
     s.aniso = t["anisotropic_filtering"].value_or(s.aniso);
     s.sharpening = std::min(t["sharpening"].value_or(s.sharpening), 100u);
     s.original_aspect = t["original_aspect"].value_or(s.original_aspect);
+    s.modern_target_markers = t["modern_target_markers"].value_or(s.modern_target_markers);
     s.fit_hud = t["fit_hud"].value_or(s.fit_hud);
     s.hud_scale = std::clamp(t["hud_scale"].value_or(s.hud_scale), 50u, 200u);
     s.overlay_scale = std::clamp(t["overlay_scale"].value_or(s.overlay_scale), 50u, 300u);
@@ -74,6 +76,26 @@ void Load() {
     s.replace_movies = t["replace_movies"].value_or(s.replace_movies);
     s.dump_video_codec = std::min(t["dump_video_codec"].value_or(s.dump_video_codec), 2u);
     s.dump_video_format = std::min(t["dump_video_format"].value_or(s.dump_video_format), 1u);
+    s.mesh_quality = std::clamp(t["mesh_quality"].value_or(s.mesh_quality), 0u, 2u);
+    s.mesh_lod_quality = t["mesh_lod_quality"].value_or(s.mesh_lod_quality);
+    if (s.mesh_lod_quality >= s.mesh_quality) s.mesh_lod_quality = 3;
+    s.mesh_lod_distance = std::clamp(t["mesh_lod_distance"].value_or(s.mesh_lod_distance), 50u, 20000u);
+    s.clean_model = t["clean_model"].value_or(s.clean_model);
+    s.upscale_model = t["upscale_model"].value_or(s.upscale_model);
+    s.material_replacements = t["material_replacements"].value_or(s.material_replacements);
+    s.local_materials = t["local_materials"].value_or(s.local_materials);
+    s.pom = t["pom"].value_or(s.pom);
+    s.pom_invert = t["pom_invert"].value_or(s.pom_invert);
+    s.pom_depth = std::clamp(t["pom_depth"].value_or(s.pom_depth), 0u, 8u);
+    s.pom_steps = std::clamp(t["pom_steps"].value_or(s.pom_steps), 8u, 48u);
+    s.roughness_scale = std::clamp(t["roughness_scale"].value_or(s.roughness_scale), 0u, 200u);
+    s.metal_scale = std::clamp(t["metal_scale"].value_or(s.metal_scale), 0u, 200u);
+    s.normal_only = t["normal_only"].value_or(s.normal_only);
+    s.normal_invert = t["normal_invert"].value_or(s.normal_invert);
+    s.normal_radius = std::clamp(t["normal_radius"].value_or(s.normal_radius), 1u, 4u);
+    s.local_meshes = t["local_meshes"].value_or(s.local_meshes);
+    s.delete_source_pngs = t["delete_source_pngs"].value_or(s.delete_source_pngs);
+    s.local_textures = t["local_textures"].value_or(s.local_textures);
     s.custom_meshes = t["custom_meshes"].value_or(s.custom_meshes);
     s.mesh_gpu_cache = t["mesh_gpu_cache"].value_or(s.mesh_gpu_cache);
     s.rt_reuse_scene = t["rt_reuse_scene"].value_or(s.rt_reuse_scene);
@@ -159,10 +181,13 @@ void Load() {
     s.lens_softness = std::min(t["lens_softness"].value_or(s.lens_softness), 100u);
     s.shockwaves = t["shockwaves"].value_or(s.shockwaves);
     s.explosion_debris = t["explosion_debris"].value_or(s.explosion_debris);
+    s.debris_physics = t["debris_physics"].value_or(s.debris_physics);
+    s.debris_lifetime = std::clamp(t["debris_lifetime"].value_or(s.debris_lifetime), 1u, 10u);
     s.debris_amount = std::clamp(t["debris_amount"].value_or(s.debris_amount), 25u, 200u);
     s.light_halos = std::min(t["light_halos"].value_or(s.light_halos), 200u);
     s.glossy_planes = t["glossy_planes"].value_or(s.glossy_planes);
     s.water_caustics = t["water_caustics"].value_or(s.water_caustics);
+    s.ground_cover = t["ground_cover"].value_or(s.ground_cover);
     s.foliage_sway = std::min(t["foliage_sway"].value_or(s.foliage_sway), 200u);
     s.air_asset_wakes = t["air_asset_wakes"].value_or(s.air_asset_wakes);
     s.air_wake_budget = std::clamp(t["air_wake_budget"].value_or(s.air_wake_budget), 4u, 12u);
@@ -264,10 +289,12 @@ toml::table Table() {
                   {"height", int64_t(s.height)},
                   {"render_percent", int64_t(s.render_percent)},
                   {"fps_cap", int64_t(s.fps_cap)},
+                  {"interface_animations", int64_t(s.interface_animations)},
                   {"vsync", s.vsync},
                   {"anisotropic_filtering", int64_t(s.aniso)},
                   {"sharpening", int64_t(s.sharpening)},
                   {"original_aspect", s.original_aspect},
+                  {"modern_target_markers", s.modern_target_markers},
                   {"fit_hud", s.fit_hud},
                   {"hud_scale", int64_t(s.hud_scale)},
                   {"overlay_scale", int64_t(s.overlay_scale)},
@@ -275,6 +302,25 @@ toml::table Table() {
                   {"replace_movies", s.replace_movies},
                   {"dump_video_codec", int64_t(s.dump_video_codec)},
                   {"dump_video_format", int64_t(s.dump_video_format)},
+                  {"mesh_quality", s.mesh_quality},
+                  {"mesh_lod_quality", s.mesh_lod_quality},
+                  {"mesh_lod_distance", s.mesh_lod_distance},
+                  {"clean_model", s.clean_model},
+                  {"upscale_model", s.upscale_model},
+                  {"material_replacements", s.material_replacements},
+                  {"local_materials", s.local_materials},
+                  {"pom", s.pom},
+                  {"pom_invert", s.pom_invert},
+                  {"pom_depth", s.pom_depth},
+                  {"pom_steps", s.pom_steps},
+                  {"roughness_scale", s.roughness_scale},
+                  {"metal_scale", s.metal_scale},
+                  {"normal_only", s.normal_only},
+                  {"normal_invert", s.normal_invert},
+                  {"normal_radius", s.normal_radius},
+                  {"local_meshes", s.local_meshes},
+                  {"delete_source_pngs", s.delete_source_pngs},
+                  {"local_textures", s.local_textures},
                   {"custom_meshes", s.custom_meshes},
                   {"mesh_gpu_cache", s.mesh_gpu_cache},
                   {"rt_reuse_scene", s.rt_reuse_scene},
@@ -362,10 +408,13 @@ toml::table Table() {
                   {"lens_softness", int64_t(s.lens_softness)},
                   {"shockwaves", s.shockwaves},
                   {"explosion_debris", s.explosion_debris},
+                  {"debris_physics", s.debris_physics},
+                  {"debris_lifetime", int64_t(s.debris_lifetime)},
                   {"debris_amount", int64_t(s.debris_amount)},
                   {"light_halos", int64_t(s.light_halos)},
                   {"glossy_planes", s.glossy_planes},
                   {"water_caustics", s.water_caustics},
+                  {"ground_cover", s.ground_cover},
                   {"foliage_sway", int64_t(s.foliage_sway)},
                   {"effect_wake", int64_t(s.effect_wake)},
                   {"air_wake_budget", int64_t(s.air_wake_budget)},

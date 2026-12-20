@@ -9,6 +9,9 @@ start=s.index('RtShadows::MistSnapshot RtShadows::SnapshotMist(')
 end=s.index('\nbool RtShadows::Ensure', start)
 fn=s[start:end]
 upload=s[s.index('        if (s.index_offset != ioff)'):s.index('        s.index_offset = ioff;')+len('        s.index_offset = ioff;')]
+# The raster path stages the stream in a D3D12 buffer; this CPU double tests the upload slice only.
+raster=upload.index('        if (raster_) {')
+upload=upload[:raster]+upload[upload.index('        s.valid_vertices = vbytes;'):]
 pre=r'''
 #include <algorithm>
 #include <cassert>
@@ -23,7 +26,7 @@ pre=r'''
 namespace app { struct Settings {bool rt_cutout_geometry=true,rt_reuse_scene=true;}; Settings& Get(){static Settings s;return s;} }
 struct CutoutMask {};
 struct RtShadows {
- struct Entry {std::vector<float> pos,uv;std::vector<uint32_t> idx;std::shared_ptr<const CutoutMask> mask;float lo[3]{},hi[3]{};uint32_t last=1,frames=3,last_outside=0;uint64_t serial=0,lod_family=0;};
+ struct Entry {std::vector<float> pos,uv;std::vector<uint32_t> idx;std::shared_ptr<const CutoutMask> mask;float lo[3]{},hi[3]{};uint32_t first=0,last=1,frames=3,last_outside=0;uint64_t serial=0,lod_family=0;};
  uint32_t kept_=0,grace_draws_=0,frame_=1;size_t kept_tris_=0;static constexpr size_t kRetainTriangles=4; static constexpr uint32_t kStaticFrames=3; uint32_t retain_frames_=1800;
  std::unordered_map<uint64_t,std::shared_ptr<Entry>> cache_;
  struct MistSnapshot {
@@ -34,6 +37,10 @@ struct RtShadows {
  MistSnapshot SnapshotMist(float,float,float) const;
  void StaticTriangles(float,float,float,std::vector<float>&,bool=false) const;
  std::vector<uint64_t> opaque_serials_,cutout_serials_;
+ // the static/dynamic split of the opaque part (DXR: raster_ false)
+ using UINT=unsigned; struct CasterRange{float center[3],extent[3];UINT first,count;}; std::vector<CasterRange> casters_;
+ bool raster_=false; uint32_t kSettleFrames=0,kStaticRefresh=0,static_frame_=0;  // 0: every gather settles and refreshes, the original one-part contract
+ std::vector<uint64_t> dynamic_serials_; uint64_t dynamic_revision_=0; size_t static_vertices_=0,static_indices_=0,static_casters_=0;
  uint64_t scene_revision_=0,opaque_revision_=0,cutout_revision_=0;
  std::vector<float> positions_,cpos_,cuv_;std::vector<uint32_t> indices_,cidx_,ctri_;std::vector<std::shared_ptr<const CutoutMask>> masks_;
  struct Slot { uint8_t* map=nullptr; uint64_t valid_vertices=0,valid_indices=0,index_offset=0; } slots_[3];
@@ -140,6 +147,21 @@ int main(){
  std::weak_ptr<const CutoutMask> weak=life.cache_[1]->mask;life.cache_.clear();
  assert(!weak.expired());life.Gather(vp);assert(weak.expired());
  std::cout<<"PASS: LOD supersession and cutout mask lifetime\n";
+ // The split: settled geometry joins the static part on a refresh; newer
+ // geometry rides in the dynamic part without touching the static BLAS.
+ RtShadows split;split.kSettleFrames=30;split.kStaticRefresh=30;split.frame_=100;
+ auto old_rock=make(1,false);old_rock.first=0;old_rock.last=100;
+ split.cache_[1]=std::make_shared<RtShadows::Entry>(old_rock);
+ split.Gather(vp);
+ assert(split.opaque_revision_==1&&split.static_indices_==3&&split.indices_.size()==3);
+ auto fresh=make(2,false);fresh.first=100;fresh.last=100;fresh.pos[0]=7;
+ split.cache_[2]=std::make_shared<RtShadows::Entry>(fresh);
+ split.frame_=101;split.cache_[1]->last=101;split.cache_[2]->last=101;split.Gather(vp);
+ assert(split.opaque_revision_==1&&split.dynamic_revision_==2&&split.static_indices_==3&&split.indices_.size()==6);
+ assert(split.positions_[9]==7&&split.indices_[3]==3);
+ split.frame_=131;split.cache_[1]->last=131;split.cache_[2]->last=131;split.Gather(vp);
+ assert(split.opaque_revision_==2&&split.static_indices_==6&&split.dynamic_serials_.empty());
+ std::cout<<"PASS: static part refresh with settled geometry, dynamic part for new geometry\n";
  std::cout<<"PASS: actual Keep/Gather component revisions, retained-only budget, refined caster grace, stable indices, mask reuse, cutout toggles and reuse-off fallback\n";
 }
 '''

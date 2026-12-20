@@ -3,7 +3,7 @@
 cmake_minimum_required(VERSION 3.25)
 # the release version: the launcher shows it;
 # tools/make_release.ps1 packs this version
-project(crimsonskies VERSION 1.24.0 LANGUAGES C CXX)
+project(crimsonskies VERSION 1.25.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -44,7 +44,11 @@ add_xbe_image(RedSkies default.xbe game.toml ${GAME_PARTITIONS} game)
 target_sources(RedSkies PRIVATE ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp)
 target_link_libraries(RedSkies PRIVATE d3d11 comdlg32 winhttp bcrypt shell32)
 target_compile_definitions(RedSkies PRIVATE CS_VERSION="${PROJECT_VERSION}")
-target_sources(RedSkies PRIVATE res/RedSkies.rc)  # the icon
+target_sources(RedSkies PRIVATE vendor/bc7enc/bc7enc.cpp)
+target_include_directories(RedSkies PRIVATE vendor/bc7enc)
+target_sources(RedSkies PRIVATE res/RedSkies.rc)
+set_source_files_properties(res/RedSkies.rc PROPERTIES COMPILE_DEFINITIONS
+    "CS_VERSION_NUM=${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH},0")
 # RecompLauncher's achievements (src/common/achievements.cpp): the Recomp Achievements library, events only
 add_subdirectory(vendor/rl_achievements/sdk EXCLUDE_FROM_ALL)
 target_link_libraries(RedSkies PRIVATE rl_achievements)
@@ -53,3 +57,9 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/subtitles)
     add_custom_command(TARGET RedSkies POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_CURRENT_SOURCE_DIR}/subtitles" "$<TARGET_FILE_DIR:RedSkies>/subtitles")
 endif()
+
+# Local refinement scripts only. Never stage generated game assets or model weights.
+configure_file(tools/setup.ps1 refine/setup.ps1 COPYONLY)
+foreach(script refine skies_materials mesh_surfaces build_model_details build_rock_pack build_native_lod_aliases extract_xiso validate_mesh_packs)
+    configure_file(tools/${script}.py refine/${script}.py COPYONLY)
+endforeach()

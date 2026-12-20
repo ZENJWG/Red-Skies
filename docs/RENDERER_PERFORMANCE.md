@@ -23,10 +23,26 @@ Enable GPU geometry cache and Reuse unchanged RT scene for all profiles. Adaptiv
 
 ## Implementation
 
-- Generated immutable RSM vertex/index buffers live in append-only GPU-local pages (8 MiB each, 128 MiB maximum); idle pages retire through the frame-fence lifetime mechanism. Allocator-local uploads remain the fallback for oversized meshes, full cache or high reported VRAM pressure. Live channel changes invalidate generated content IDs; dynamic vertex attributes are not split into separate streams.
-- Exact position/normal and index byte comparison avoids rebuilding mesh identity on eligible layouts. The bounded 32 MiB CPU snapshot cache is conservative and rechecks the live pack mapping, including OBJ precedence.
+- Generated RSM meshes use frame-local uploads on first use. Meshes seen again on a later frame can enter GPU-local memory in 8 MiB pages. The limit follows 1/32 of the reported VRAM budget, rounded down to whole pages and clamped to 128?384 MiB. Pages are allocated on demand. Under memory pressure the renderer stops allocating pages and retires excess pages after their GPU work completes.
+- The 32 MiB CPU cache looks up meshes by sampled geometry and verifies all position, normal and index bytes before reuse. This keeps queued vertex copies reusable across different addresses. Each section can retain two expanded lighting and UV variants, with an exact channel comparison before reusing either upload. Live pack changes and OBJ precedence still apply.
 - Dense index remap reduces ray-tracing collector CPU work. Stable scene ordering allows reuse of the existing collected geometry revision and acceleration structure in an unchanged frame slot. Moving geometry can invalidate this reuse. This is not per-object BLAS instancing; the existing reflection/GI triangle indexing contract is retained.
 - AO/GI history and cloud resources resize to the selected divisor, with history reinitialization. FFT and coastal updates are independently throttled; a reset or relevant state change forces an update. Existing wake loops gain a conservative XZ broad-phase rejection. Dynamic light selection is capped; it is not tiled light culling.
+- **OBJ replacements (1.25.0).** Aircraft, boats, vehicles and props from Local refinement used to be expanded
+  (every corner copied over the original's channels, normals packed) and uploaded on every draw. The cost grew with
+  the preset's triangle count, not with GPU work. `Replacement::Bind` keeps up to three expanded variants per model,
+  keyed by a hash of the original's bytes and layout. Each has its own `mesh_upload_id` and 16-bit indices when
+  they fit, so the GPU mesh cache above keeps it resident. `Assembled::mesh_terrain` now marks RSM sections, so OBJ
+  models with an upload id are not classed as cliff surfaces or fed to the coast collector as source geometry.
+- **RT collector shapes (1.25.0).** A moving draw is a new RT cache entry each frame, because World is in its key.
+  `RtShadows` keeps the object-space positions, indices and UVs of any shape met under a second World
+  (`shapes_`, unused for 600 frames it goes). Later frames transform it with one matrix a vertex. The log's
+  `RT component reuse` line counts `moving shapes`.
+- **Static BLAS refresh (1.25.0).** The static part is one BLAS, rebuilt whole when its set changes. It now refreshes
+  every 30 frames below 250k triangles, up to every 120 frames above 1M. DXR upload slots keep the unchanged prefix
+  of the vertex and index streams, as the raster path already did, instead of re-copying the whole static part.
+- **Hitch reading.** "its thread held up ... resources" in a `hitch:` line is the game waiting for the render thread
+  to finish a batch that still reads a resource it wants to lock. Vertex refills are already copied (`vertex
+  refills: ... 0 left fenced`), so these waits measure render thread backlog. Check that hitch's `passes:`.
 - Expanded FPS diagnostics and periodic log records expose mesh CPU cost, RT gathering CPU cost, camera CPU cost, GPU cache hits/misses/reserved bytes, RT scene builds/reuses, and measured GPU effect times. Measurements are delayed/smoothed, and only cover instrumented passes, not an additive full-frame benchmark.
 
 ## Benchmark

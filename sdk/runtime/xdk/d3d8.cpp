@@ -1580,6 +1580,10 @@ HLE_STDCALL(D3DDevice_End, 0) {
 
 // a light glow's mark, through the renderer's queue in order with the draws (gpu/post_fx.h)
 namespace gpu {
+void StreamHudProjection(float x, float y) {
+    if (::d3d::g_backend) ::d3d::g_backend->HudProjection(x, y);
+}
+
 void StreamGlow(uint32_t mode, const GlowLight* light) {
     if (!::d3d::g_backend) return;
     float l[8] = {};

@@ -30,6 +30,9 @@ struct TextureDesc {
     bool linear = false;
 };
 
+// Game-specific bundle reader for loading-screen resource allocation.
+inline std::vector<TextureDesc> (*g_bundle_layouts)(const std::vector<uint8_t>&) = nullptr;
+
 bool Describe(uint32_t header, TextureDesc& out);
 bool DescribeSurface(const Surface& s, TextureDesc& out);
 uint32_t LevelSize(const TextureDesc& d, uint32_t level);

@@ -168,6 +168,9 @@ struct State {
         uint32_t stride = 0;
     };
     std::array<Stream, 16> streams{};
+    // Render-thread only, outside the serialized state ranges. Each entry
+    // starts at this draw's lowest referenced vertex.
+    const uint8_t* const* captured_streams = nullptr;
     uint32_t index_buffer = 0, index_data = 0, base_vertex = 0;
     uint32_t vs_handle = 0;  // programmable when bit 0 set, otherwise an FVF
     std::shared_ptr<VertexShader> vs;

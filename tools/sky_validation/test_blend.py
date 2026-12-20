@@ -7,7 +7,14 @@ assert s.count('GradeClouds(r.rgb, r.a, rd)') == 2
 assert 'T = 1.0 - (1.0 - T) * keep;' in s
 assert 'paintedThrough * paintedThrough' in s
 assert s.count('R"(')==s.count(')";')==4
-assert 'kCloudHlsl + airflow::kKernelHlsl + kAirSkyHlsl + kSkyHlsl' in s
+gpu=Path(__file__).resolve().parents[2]/'sdk/runtime/gpu'
+compiler=(gpu/'raster/compile.py').read_text()
+sky=compiler.split("    sky=",1)[1].splitlines()[0]
+parts=['kCloudHlsl','kKernelHlsl','kAirSkyHlsl','kSkyHlsl']
+positions=[sky.index(part) for part in parts]
+assert positions == sorted(positions)
+assert "compile_set('sky_draw',sky," in compiler
+assert 'RasterBlob(sky_draw_psmarch)' in s and 'RasterBlob(sky_draw_psoverlay)' in s
 assert 'float4(ndc, world ? d : 0.5, 1)' in s
 assert 'float4(ndc, d, 1)' in s and 'float4(ndc, 0.0, 1.0)' in s
 # A fully selected backdrop preserves its artwork; intermediate values interpolate.
@@ -56,3 +63,12 @@ for scatter in [(0., 0., 0.), (.15, .1, .08), (.02, .45, .3)]:
                 if not max(scatter):
                     assert dest_weight == transmission
 print('PASS: sun visibility and bounded shaft blending.')
+
+# Full automatic dome uses the same guest RGB for the horizon and vertex fog.
+assert 'if (cloud6.y < 0) return fog.rgb;' in s
+assert 'tf = cloud6.y < 0 ? 1.0 : exp(-FogDepth(v, dist));' in s
+assert 'if (cloud6.y < 0) return float4(DisplayRadiance(col), 1);' in s
+for byte in range(256):
+    radiance = -math.log(max(1 - (byte / 255)**2.2, .0001)) / 1.1
+    assert round(255 * (1 - math.exp(-radiance * 1.1))**(1/2.2)) == byte
+print('PASS: mission fog display round trip across all 256 channel values.')

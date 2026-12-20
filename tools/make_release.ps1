@@ -69,6 +69,11 @@ $compiler = Join-Path $bin "compiler"
 foreach ($item in "xbe_recomp.exe", "clang.exe", "lld-link.exe", "LLVM-LICENSE.txt", "RedSkies.lib", "config", "include", "xdk") {
     Copy-Item (Join-Path $compiler $item) (Join-Path $stage "compiler") -Recurse
 }
+New-Item -ItemType Directory -Force (Join-Path $stage "refine"), (Join-Path $stage "models") | Out-Null
+Copy-Item (Join-Path $root "tools\setup.ps1") (Join-Path $stage "refine")
+foreach ($script in "refine", "skies_materials", "mesh_surfaces", "build_model_details", "build_rock_pack", "build_native_lod_aliases", "extract_xiso", "validate_mesh_packs") {
+    Copy-Item (Join-Path $root "tools\$script.py") (Join-Path $stage "refine")
+}
 Copy-Item (Join-Path $root "release\README.txt") $stage
 Copy-Item (Join-Path $root "release\Install-SM86.ps1") $stage
 Copy-Item (Join-Path $root "changelog.txt") $stage
@@ -91,6 +96,7 @@ Copy-Item (Join-Path $root "LICENSE") (Join-Path $lic "crimson-skies-recomp.txt"
 Copy-Item (Join-Path $root "THIRD_PARTY_NOTICES.md") $lic
 Copy-Item (Join-Path $root "vendor\lighting\XeGTAO-LICENSE.txt") $lic
 Copy-Item (Join-Path $root "vendor\lighting\SSSR-LICENSE.txt") $lic
+Copy-Item (Join-Path $root "vendor\bc7enc\LICENSE") (Join-Path $lic "bc7enc.txt")
 Copy-Item (Join-Path $root "sdk\LICENSE") (Join-Path $lic "xboxxberecomp.txt")
 Copy-Item (Join-Path $root "sdk\THIRD_PARTY.txt") (Join-Path $lic "xboxxberecomp-third-party.txt")
 Copy-Item (Join-Path $compiler "LLVM-LICENSE.txt") (Join-Path $lic "llvm.txt")

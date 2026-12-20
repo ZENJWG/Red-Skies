@@ -552,6 +552,19 @@ void Paint(HDC dc, const RECT& client, int unit) {
     RECT filled = l.bar;
     filled.right = l.bar.left + LONG(float(l.bar.right - l.bar.left) * Fraction());
     FillBox(dc, filled, kBarFull);
+    if (!ready && Get().interface_animations == 2) {
+        // The existing 50 ms repaint drives a highlight inside completed work.
+        const LONG step = std::max(1, unit / 2);
+        LONG x = filled.left - 8*step + LONG((NowMs() % 1850) * (filled.right-filled.left + 16*step) / 1850);
+        for (int i = -7; i <= 7; ++i) {
+            RECT line = filled;
+            line.left = std::max(filled.left, x + i*step);
+            line.right = std::min(filled.right, x + (i+1)*step);
+            int light = (8 - std::abs(i))*8;
+            if (line.right > line.left)
+                FillBox(dc, line, RGB(145+light, 158+light, 130+light));
+        }
+    }
     if (ready) {
         PaintChoices(dc, l, unit);
         return;

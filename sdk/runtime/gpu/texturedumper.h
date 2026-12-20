@@ -32,6 +32,10 @@ enum class Lookup { None, Loading, Ready };
 // latches the texture settings, the render thread's, and lists the pack again once its files changed.
 // true then: every pack image loads anew, GPU copies made before are stale
 bool Update();
+void ConvertFolder(const std::filesystem::path& dir, bool removeSources);
+void SetTextureBuildActive(bool active);
+bool ConversionBusy();
+std::string ConversionStatus();
 // changes with any texture setting: every texture's key and pack image are looked up again
 uint32_t Generation();
 // replacement on and the pack holds images

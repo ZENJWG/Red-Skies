@@ -18,6 +18,10 @@ MATERIALS = {'sh_valcano', 'sh_detail_objects', 'az_mesawall', 'az_mesatops', 'a
              'mp_detail_objects', 'mp_cliff_a', 'mp_terrain'}
 
 
+def skip_model(name):
+    return re.search(r'camera\d+\.x|^default|emptymodel|^ui_|_sky(?:morning|storm|_twilight)|_redsky|_surf_|_lava\.|lightcone|fireball|emitter|cloud|_blurred', name) is not None
+
+
 def models(data, rocks_only=True):
     for record in MODELS.finditer(data):
         name = record[2].decode('ascii').partition('|')[0].lower()
@@ -349,7 +353,7 @@ def outcrops(p, n, f, name, scale, parents):
     return np.vstack((p, points)), np.vstack((n, norms)), np.vstack((f, faces))
 
 
-def generate(name, v, seq, *, cave=False):
+def generate(name, v, seq, *, cave=False, quality=2):
     p = v[:, :3].view('<f4').astype(float)
     n = unpack(v[:, 3])
     f = triangles(seq)
@@ -365,13 +369,15 @@ def generate(name, v, seq, *, cave=False):
     if not cave and (before < 180 or name == 'sh_volcano_b.x'):
         fractions += (.28,)
     parents = []
+    if quality < 2:
+        fractions = tuple(x * (.6 if quality == 0 else .85) for x in fractions[:quality+1])
     for fraction in fractions:
         p, n, f, edges = split(p, n, f, fraction)
         parents.append(edges)
     p = p.astype('<f4').astype(float)
     f = clean_faces(p, f)
     p, n = sculpt(p, n, f, name, scale, cave)
-    if not cave and re.search(r'^sh_(rock_[a-z]\.|island|volcano|lavadome)|^mp_(rock_[a-z]\.|rubble)|^az_(gravel|pillar)', name):
+    if quality > 0 and not cave and re.search(r'^sh_(rock_[a-z]\.|island|volcano|lavadome)|^mp_(rock_[a-z]\.|rubble)|^az_(gravel|pillar)', name):
         p, n, f = outcrops(p, n, f, name, scale, parents)
     f = clean_faces(p.astype('<f4'), f)
     if len(p) > 65535 or len(f)*3 > 1048576:
@@ -399,12 +405,21 @@ def main():
     parser.add_argument('--assets', type=Path, default=ROOT / 'assets')
     parser.add_argument('--output', type=Path, default=ROOT / 'out/build/release/meshes/replacement/RockFormations')
     parser.add_argument('--objects', type=Path, help='Optional ZIP of OBJ geometry for inspection in Blender')
+    parser.add_argument('--quality', type=int, choices=range(3), default=2)
+    parser.add_argument('--textures', type=Path)
     options = parser.parse_args()
+    from mesh_surfaces import assignment, finish, texture_index
+    textures = texture_index(options.textures)
+    mapping = {}
     entries = {}
     for path in sorted(options.assets.glob('*.bin')):
         for name, data in models(path.read_bytes()):
             for mat, stream, strip in sections(data):
                 key = draw_key(stream, strip)
+                diffuse,scale = assignment(data,stream,mat)
+                assignment_key = (diffuse, scale, stream[:,4].tobytes())
+                if mapping.setdefault(key,assignment_key) != assignment_key:
+                    mapping[key] = None
                 if key not in entries:
                     entries[key] = (name, mat, stream, strip, set())
                 entries[key][4].add(path.name)
@@ -418,7 +433,11 @@ def main():
         archive = zipfile.ZipFile(options.objects, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=3)
     try:
         for key, (name, mat, stream, seq, sources) in sorted(entries.items(), key=lambda x: x[1][0]):
-            before, p, n, f, blob = generate(name, stream, seq)
+            result = generate(name, stream, seq, quality=options.quality)
+            diffuse,scale,_ = mapping[key] or (mat,0,None)
+            texture = textures.get(diffuse) if scale else None
+            result,method = finish(result,stream,seq,'land',texture,scale,options.quality,rock=True)
+            before, p, n, f, blob = result
             folder = options.output / name[:-2]
             folder.mkdir(exist_ok=True)
             dest = folder / (key + '.rsm')
@@ -427,13 +446,13 @@ def main():
             temp.replace(dest)
             if archive:
                 archive.writestr(f'{name[:-2]}/{key}.obj', ''.join(obj_text(name[:-2], p, n, f)))
-            rows.append((name, mat, key, before, len(f), ' | '.join(sorted(sources))))
+            rows.append((name, diffuse, key, before, len(f), ' | '.join(sorted(sources)), method, texture.name if texture else ''))
     finally:
         if archive:
             archive.close()
     with (options.output / 'models.csv').open('w', newline='', encoding='utf-8-sig') as file:
         writer = csv.writer(file)
-        writer.writerow(['Model', 'Material', 'Draw key', 'Original triangles', 'New triangles', 'Source bundles'])
+        writer.writerow(['Model', 'Material', 'Draw key', 'Original triangles', 'New triangles', 'Source bundles', 'Method', 'Texture'])
         writer.writerows(rows)
     print(f'{len(set(r[0] for r in rows))} models, {len(rows)} sections, '
           f'{sum(r[3] for r in rows):,} -> {sum(r[4] for r in rows):,} triangles')

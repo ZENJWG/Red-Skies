@@ -111,6 +111,7 @@ public:
     // empty for none; make: fills in the fisheye (RGBA8, w x h), run on a thread of its own. strength 0 to 1; dt
     // seconds since the last call. It does not turn: fixed to the world, as the game's own sky is
     using DomeMaker = std::function<bool(std::vector<uint8_t>& rgba, uint32_t& w, uint32_t& h)>;
+    bool MissionDome() const { return mission_dome_; }
     void Dome(const std::string& name, DomeMaker make, float strength, float dt);
     // the clouds' coarse density (0 to 1, CloudDensity without the detail) at a place in the world, worked out on the
     // CPU from a copy of the base noise read back once after it is made; -1 until that copy is in, or with the
@@ -167,6 +168,9 @@ private:
     };
     Half half_[2];  // this frame's and last frame's, by frame & 1
     Half fog_;      // the march's second target: the fog's light, for the overlay (RTV 3)
+    Half spare_half_[2], spare_fog_;
+    uint32_t spare_w_ = 0, spare_h_ = 0;
+    bool near_clouds_ = false;
     uint32_t half_w_ = 0, half_h_ = 0;
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> rtv_heap_;
     uint32_t rtv_inc_ = 0;
@@ -194,6 +198,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Resource> dome_tex_, star_tex_;  // star_tex_: none, its view stays null
     std::string dome_name_, dome_want_, dome_loading_;
     std::future<Picture> dome_job_;
+    bool mission_dome_ = false;
     float dome_fade_ = 0, dome_strength_ = 0;
     static Picture MakePicture(const std::string& name, const DomeMaker& make);
     ID3D12Resource* Upload(ID3D12GraphicsCommandList* cl, const Picture& p);

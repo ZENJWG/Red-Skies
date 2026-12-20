@@ -22,12 +22,14 @@ struct Settings {
     uint32_t render_percent = 100;   // of the output height
     uint32_t fps_cap = 240;           // 0 unlimited, kFpsCapRefresh the monitor's refresh rate
     bool vsync = true;
+    uint32_t interface_animations = 2;  // off, reduced, full
     uint32_t aniso = 16;              // 0 as the game asks
     uint32_t sharpening = 25;         // AMD RCAS on the presented frame, 0 (off) to 100%
     bool original_aspect = false;    // 4:3 with bars at the sides on any output, the console told of a 4:3 TV
     uint32_t hud_scale = 80;        // the HUD's size in percent (50-200), each element in its own shape: corner and edge
                                      // elements grow from their corner or edge, the rest about their own centre
     uint32_t overlay_scale = 75;    // the FPS counter's and the notes' size in percent (50-300)
+    bool modern_target_markers = true;
     bool fit_hud = true;             // wider than 4:3: 2D (HUD, menus) keeps its shape and 4:3 layout, centered
     bool upscale_videos = true;      // video frames and stills: bicubic and deinterlaced instead of bilinear
     uint32_t dump_video_format = 1;  // the launcher's dump writes the cutscenes as 0 their Bink files as they are, 1 MP4 (lossless)
@@ -46,6 +48,24 @@ struct Settings {
     uint32_t effects_profile = 0; // manual, balanced, performance
     bool adaptive_effects = false;
     uint32_t effects_gpu_budget = 10;
+    uint32_t mesh_quality = 1;        // normal model, low/medium/high
+    uint32_t mesh_lod_quality = 3;    // a lower preset, 3 disables distance switching
+    uint32_t mesh_lod_distance = 1500;  // game units from the nearest model bound
+    std::string clean_model;
+    std::string upscale_model;
+    bool local_materials = false;
+    bool material_replacements = false;
+    bool pom = false;
+    bool pom_invert = false;
+    uint32_t pom_depth = 2;
+    uint32_t pom_steps = 16;
+    uint32_t roughness_scale = 100;
+    uint32_t metal_scale = 100;
+    bool normal_only = false;
+    bool normal_invert = false;
+    uint32_t normal_radius = 1;
+    bool delete_source_pngs = true;
+    bool local_meshes = false, local_textures = false;
     bool custom_meshes = true;       // OBJ overrides in meshes\replacement
     bool dump_meshes = false;        // original geometry to meshes\dumps during play
     bool custom_textures = true;     // images in textures\replacement\ beside the exe replace the game's
@@ -117,10 +137,13 @@ struct Settings {
     uint32_t lens_softness = 0;         // the picture's edges soft, as an old lens, 0 to 100%
     bool shockwaves = true;             // explosions send a ring of bent light out (with the effect lights)
     bool explosion_debris = true;       // sparks, embers and lingering smoke from explosions and fires (gpu/debris.h)
+    bool debris_physics = true;
+    uint32_t debris_lifetime = 4;       // multiplier for newly spawned fragments, casings and extra effects
     uint32_t debris_amount = 100;       // how many of them, 25 to 200%
     uint32_t light_halos = 100;         // lamps and fires glow through fog and haze, strongest at night, 0 to 200%
     bool glossy_planes = true;          // shiny surfaces reflect more at grazing angles (with ray traced reflections)
     bool water_caustics = true;         // modern water: rippling light on the seabed in the shallows, a sharper sun glitter
+    bool ground_cover = false;       // procedural terrain grass and moss
     uint32_t foliage_sway = 100;        // trees and bushes sway in the wind, 0 to 200%
     bool air_asset_wakes = true;       // detect elevated rigid moving assets not in the unit list
     uint32_t air_wake_budget = 8;      // local atmospheric wake capsules, 4 to 12

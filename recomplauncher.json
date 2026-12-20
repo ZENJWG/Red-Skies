@@ -42,7 +42,7 @@
       "--no-launcher",
       "--game={input:game}"
     ],
-    "label": "Prepare game (optional asset packs and asset dump)",
+    "label": "Prepare game (optional asset dump)",
     "options": [
       {
         "id": "dump_game",
@@ -50,24 +50,6 @@
         "note": "Optional: dumps textures as PNG and cutscenes as raw Bink or lossless MP4, according to the video dump format. MP4 downloads FFmpeg (119 MB) once and needs substantial disk space. Matching replacement textures and MP4 movies can be used in game.",
         "args": [
           "--dump-game"
-        ],
-        "default": false
-      },
-      {
-        "id": "install_mesh_pack",
-        "label": "Download mesh replacement pack",
-        "note": "Optional: downloads Zeneric’s mesh replacements and installs them beside RedSkies.exe. Requires extra disk space.",
-        "args": [
-          "--install-mesh-pack"
-        ],
-        "default": false
-      },
-      {
-        "id": "install_texture_pack",
-        "label": "Download texture + PBR replacement pack",
-        "note": "Optional: downloads Zeneric’s textures and material maps. Requires extra disk space.",
-        "args": [
-          "--install-texture-pack"
         ],
         "default": false
       }
@@ -803,7 +785,7 @@
       "id": "draw_distance",
       "label": "Draw distance",
       "group": "Graphics",
-      "help": "How far the world is drawn, with its fog pushed back as far. 100% is the original; far settings cost frame rate.",
+      "help": "Extends world visibility, fog and detail on transparent surfaces such as railings and foliage. 100% uses the original range. Higher settings can reduce performance.",
       "choices": [
         {
           "label": "100% (original)",
@@ -3985,6 +3967,78 @@
       "advanced": true
     },
     {
+      "id": "debris_lifetime",
+      "label": "Debris lifetime",
+      "group": "Water and effects",
+      "help": "How long new fragments, ejected casings and extra explosion particles last. Higher values can fill the particle pool sooner.",
+      "choices": [
+        {
+          "label": "1x (original)",
+          "set": {
+            "debris_lifetime": "1"
+          }
+        },
+        {
+          "label": "2x",
+          "set": {
+            "debris_lifetime": "2"
+          }
+        },
+        {
+          "label": "3x",
+          "set": {
+            "debris_lifetime": "3"
+          }
+        },
+        {
+          "label": "4x",
+          "set": {
+            "debris_lifetime": "4"
+          }
+        },
+        {
+          "label": "5x",
+          "set": {
+            "debris_lifetime": "5"
+          }
+        },
+        {
+          "label": "6x",
+          "set": {
+            "debris_lifetime": "6"
+          }
+        },
+        {
+          "label": "7x",
+          "set": {
+            "debris_lifetime": "7"
+          }
+        },
+        {
+          "label": "8x",
+          "set": {
+            "debris_lifetime": "8"
+          }
+        },
+        {
+          "label": "9x",
+          "set": {
+            "debris_lifetime": "9"
+          }
+        },
+        {
+          "label": "10x",
+          "set": {
+            "debris_lifetime": "10"
+          }
+        }
+      ],
+      "defaults": {
+        "debris_lifetime": "4"
+      },
+      "advanced": true
+    },
+    {
       "id": "debris_amount",
       "label": "Debris amount",
       "group": "Water and effects",
@@ -4765,6 +4819,30 @@
       "advanced": true
     },
     {
+      "id": "ground_cover",
+      "label": "Grass and moss",
+      "group": "Surfaces and weather",
+      "help": "Add grass and moss on recognized terrain. Grass bends in wind and aircraft wakes.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "ground_cover": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "ground_cover": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "ground_cover": "false"
+      },
+      "advanced": true
+    },
+    {
       "id": "surface_detail",
       "label": "Surface detail",
       "group": "Surfaces and weather",
@@ -4858,7 +4936,7 @@
       "id": "material_maps",
       "label": "Material maps (PBR)",
       "group": "Surfaces and weather",
-      "help": "With a texture pack that has material maps (<name>_rs images, made with pbrtools): its textures get real bumps lit by the sun and sky, a sun highlight sized by their roughness, and metal that reflects. Textures without one keep Surface detail. Needs Texture pack on.",
+      "help": "Light surfaces with local or manual material maps. In the native launcher or Insert menu, open Graphics > Local refinement > Materials to build maps and adjust roughness and metallic response. Manual maps require Texture replacements.",
       "choices": [
         {
           "label": "Off",

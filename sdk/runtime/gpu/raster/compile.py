@@ -60,6 +60,6 @@ if 'sky' in selected:
 if 'depth' in selected: compile_set('depth',(here/'depth.hlsl').read_text(),'build')
 if 'ambient' in selected: compile_set('ambient',ambient(),'vs trace temporal composite updateProbes')
 if 'water' in selected: compile_set('water',water(),'vs ps resolveWater mirrorVS mirrorPS')
-if 'shadow' in selected: compile_set('shadow','#define RASTER 1\n'+raw('modern_sky.cpp','kCloudHlsl')+raw('rt_shadows.cpp','kShadowHlsl'),'vs psmain caster')
+if 'shadow' in selected: compile_set('shadow','#define RASTER 1\n'+raw('modern_sky.cpp','kCloudHlsl')+raw('rt_shadows.cpp','kShadowHlsl'),'vs psmain caster pstrace psresolve')
 
 

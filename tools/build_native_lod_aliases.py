@@ -14,7 +14,8 @@ import re
 import struct
 import zipfile
 import numpy as np
-from build_rock_pack import models, sections, draw_key, triangles, ROOT
+from build_rock_pack import models, skip_model, sections, draw_key, triangles, ROOT
+from mesh_surfaces import assignment, excluded_model
 from extract_xiso import find_partition, walk
 
 LOD = re.compile(r'[_-]lod[_-]?(\d+)(?=\.x$)', re.I)
@@ -95,9 +96,10 @@ def collect(bundles):
     for bundle, raw in bundles:
         for name, body in models(raw, rocks_only=False):
             serial += 1
-            if re.search(r'camera\d+\.x|^default|emptymodel|^ui_|_sky|_redsky|_surf_|_lava\.|lightcone|fireball|emitter|cloud|_blurred', name):
+            if skip_model(name):
                 continue
             for mat, v, seq in sections(body, rocks_only=False, untextured=name in ('landingstrip.x','debris_glass.x')):
+                mat, _ = assignment(body, v, mat)
                 # Same range normalization as the existing pack generator.
                 start, end = int(seq.min()), int(seq.max())
                 v, seq = v[start:end+1], seq-start
@@ -105,6 +107,7 @@ def collect(bundles):
                 if key not in entries:
                     entries[key] = {'v':v.copy(),'tri':len(triangles(seq)), 'names':set(), 'mats':set(), 'records':set()}
                 e=entries[key]
+                if excluded_model(name,mat): e['excluded']=True
                 e['names'].add(name); e['mats'].add(mat); e['records'].add(serial)
                 groups[family(name)[0],mat].add(key)
     return entries, groups
@@ -139,10 +142,12 @@ def candidates(entries, groups, available):
         if len(keys)<2: continue
         for lowkey in keys:
             low=entries[lowkey]
+            if low.get('excluded'): continue
             if len(low['mats'])!=1 or {family(n)[0] for n in low['names']}!={name}: continue
             for highkey in keys:
                 if lowkey==highkey or highkey not in available: continue
                 high=entries[highkey]
+                if high.get('excluded'): continue
                 if available[highkey]!=len(high['v']) or len(high['mats'])!=1 or {family(n)[0] for n in high['names']}!={name}: continue
                 if low['records'] & high['records']: continue
                 if high['tri'] < low['tri']*1.25: continue
@@ -232,7 +237,7 @@ def main():
         with args.pairs.open(newline='',encoding='utf-8-sig') as f:
             for row in csv.DictReader(f):
                 lo,hi=row['Source'].lower(),row['Target'].lower()
-                if lo not in entries or hi not in entries or hi not in available or available[hi]!=len(entries[hi]['v']) or entries[lo]['mats']!=entries[hi]['mats'] or not shape_guard(entries[lo],entries[hi],True):
+                if lo not in entries or hi not in entries or entries[lo].get('excluded') or entries[hi].get('excluded') or hi not in available or available[hi]!=len(entries[hi]['v']) or entries[lo]['mats']!=entries[hi]['mats'] or not shape_guard(entries[lo],entries[hi],True):
                     raise ValueError(f'Unsafe or missing reviewed pair: {lo} -> {hi}')
                 pairs[lo]=hi
     # Report before publication: inspect ambiguous candidates rather than silently

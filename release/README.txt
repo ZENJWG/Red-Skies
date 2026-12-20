@@ -5,49 +5,13 @@ Red Skies is an unofficial native Windows port of Crimson Skies: High Road to Re
 recompilation with Xbox XBE Recomp. No emulator. This download contains none of the game's data or code: you need
 your own copy of the game, and the game's code is translated on your own PC from your own copy.
 
-New in 1.24.0
-  Modern Sky adds branching lightning and sparks during storms. Strikes light
-  clouds, aircraft, buildings and terrain. Thunder keeps its original timing.
-  Rain spreads outward in forward flight and follows turns and rolls.
-  Reduced DXR shadow popping when turning back toward scenery and corrected
-  dark triangles caused by damaged Lost City texture mip levels.
-  When the cinematic bars retract, the renderer can briefly reuse the last
-  lit scene to cover a blank frame.
-  Open Graphics > Advanced graphics > Lighting mode in the launcher or the
-  Insert menu. Auto selects DXR on GPUs with DXR 1.1 and Shader Model 6.5.
-  Other GPUs use Raster for shadows, ambient occlusion, indirect lighting
-  and water reflections. Restart after changing modes in game.
-  Waves now wash up the beach and recede. Foam and wet sand follow the waterline.
-  Precompiled sky and water shaders reduce compilation work at mission start.
-  Fixed a free camera issue that sent movement to an invisible view. During a
-  mission, press Insert and choose Minimize to fly. Press Insert to hold the
-  view and reopen the menu, then Insert again to return to the plane.
-
-New in 1.23.0
-  Distant meshes and ray-traced shadows now share a depth calculation on matching
-  draws. Fog and mist follow the same camera jitter to reduce visible flicker.
-  Matching replacement meshes stay active at every distance. Dump meshes is off
-  by default. Optional LOD aliases can extend coverage to lower-detail models.
-  Effects Quality offers Manual, Balanced and Performance profiles.
-  Aircraft leave wakes on water and stir nearby smoke, clouds and mist.
-  Real-time cinematics use synchronized side bars and reset history on camera cuts.
-  Updated HDR calibration, DLSS sizing, sky lighting and loading-screen textures.
-  Normal startup is restored. Texture packs load individual images as the game needs them.
-  Optional scenery meshes add coastal ridges, layered mesas, cave walls, rubble and
-  window trim. Build them from your own extracted game with the tools in the source
-  repository. See docs/MESH_PACKS.md and enable Graphics > Mesh pack. Collision stays
-  the same. Extra triangles may affect performance, especially with ray tracing.
-  During single-player, open Insert > Cheats > Campaign missions. The first tab
-  shows five Sea Haven entries. Click another region or press Tab, Shift+Tab,
-  Page Down, Page Up or LB/RB to see the other scenes. Select one of the 20 entries
-  with Enter or A. Resume or press Insert to start it from the beginning.
-  Clear selection cancels the jump. The selection applies once.
-  Save first. Unsaved progress is lost and normal autosaves may affect the active pilot.
-  Subsequent achievements in this session count as Casual.
-  Press Insert during a mission and choose Minimize. Only the winged Red Skies badge stays
-  in the lower left. Press Insert once to restore the menu and again to close it.
-  Modern water combines wind waves and swell with a GPU simulation of shallow water
-  and drifting foam. Adjust wind, choppiness and foam in Graphics.
+New in 1.25.0
+  Raster shadows and water reflections now share cached geometry.
+  Enable Grass and moss under Advanced graphics. Display controls modern
+  target markers and interface animations in the launcher and Insert menu.
+  Local refinement keeps all mesh presets and converts PNGs to BC7 DDS.
+  To keep editable PNGs, turn off Delete source PNGs before playing.
+  See changelog.txt for details.
 
 Optional frame generation
   Keep an upscaler or native AA active, select Auto for the generator and restart.
@@ -64,16 +28,38 @@ Optional frame generation
 Support
   If you enjoy Red Skies, you can support Zeneric's work on it on Patreon: https://www.patreon.com/cw/zeneric09
 
-Optional asset packs
-  Open the pre-game launcher > Graphics > Download asset packs, then choose either pack.
-  RecompLauncher also offers optional setup checkboxes. Nothing downloads unless selected.
-  Mesh replacements: https://drive.google.com/file/d/1X1_m_gFlclwi-FTThhgcoydqnrSYLuSp/view?usp=sharing
-  Texture + PBR replacements: https://drive.google.com/file/d/1qUoh5kB0__B4w8zE8b-AdBAzVJjFKAp0/view?usp=sharing
-  The installer extracts into meshes\replacement or textures\replacement beside RedSkies.exe.
-  Matching asset keys are replaced; unrelated local files are preserved. The pack is enabled on success.
-  If Drive blocks automatic download, open its page and choose Install archive from file after downloading.
-  Windows tar.exe must support the archive (ZIP, 7z or RAR). Close other Red Skies instances first.
-  Allow space for the archive and extracted files. Turn off the corresponding Graphics setting to disable.
+Local refinement
+----------------
+Open Graphics > Local refinement in the launcher or Insert menu.
+
+Textures
+  Delete source PNGs is ON by default. Turn it off before playing or
+  converting to keep originals. BC7 is lossy. Back up editable artwork.
+  This applies to replacement PNGs loaded during play and generated images.
+
+  1. Select Open generated folder (textures\replacement\generated).
+  2. Add PNGs, including subfolders. Any name works for conversion.
+  3. Select Convert PNGs to BC7 DDS. No model or Python setup is needed.
+     Each DDS is saved beside its PNG with mipmaps. Dimensions round up to
+     multiples of four. Conflicts and failed conversions keep the source.
+
+  For in-game use, enable Texture replacements and include the original
+  16-digit hexadecimal texture key in the filename. A supplied DDS takes
+  priority. Move it aside before converting edited artwork with the same name.
+
+Game asset builds
+  Select your game first. Setup may download private Python tools. Keep
+  the menu open or minimized until processing finishes.
+  - Meshes. Choose Normal models and optional lower-detail LOD models.
+    Set LOD switch distance in game units. Refine game meshes builds missing
+    presets or rebuilds only the normal preset. Low, Medium and High persist.
+  - Textures. Put trusted weights in models, choose Clean or Upscale or both,
+    then Process game textures. Repeat with the same models to resume.
+  - Materials. Build local materials uses original textures unless Build
+    from replacements is enabled. Normals only bypasses material maps.
+  Rebuilding textures or materials replaces matching PNGs and DDS files
+  anywhere under generated. Other filenames stay untouched. Keep custom
+  files outside the managed _local and _materials folders.
 
 What you need
   - Your own Crimson Skies: High Road to Revenge disc for the original Xbox (the USA retail release), dumped to a

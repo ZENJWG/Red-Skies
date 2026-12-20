@@ -1,366 +1,63 @@
-Red Skies changelog
-==================
+Red Skies 1.25.0
+================
 
-1.24.0 (changes since 1.23.1)
------------------------------
+Rendering and performance
+- Raster shadows now skip geometry outside each cascade. Shadows and planar
+  water reflections share GPU-cached geometry and reuse transformed vertices
+  within each draw. Soft shadow setup starts during loading.
+- Reduced vertex buffer waits and texture loading work. DXR reuses static
+  scenery. Close clouds use a lower tracing resolution.
+- Modern sky follows mission colors and fog. Restored coastal water and
+  fixed water appearing over the Arixo desert.
+- Improved terrain shadows, ambient occlusion and distant cutouts. Press F4
+  to toggle sun shadows in Raster or DXR.
+- Refined aircraft, boats, vehicles and props are built once and stay on the
+  GPU instead of being rebuilt and uploaded every frame. Medium and High
+  presets no longer drag the frame rate down.
+- Ray traced scenes reuse moving models' shapes and copy only changed world
+  geometry. Large refined levels rebuild their static scenery less often.
+  Fewer stutters in dogfights and while flying over new ground.
+- Light from rockets, gunfire, explosions and hangar lamps falls off more
+  naturally. Rocks, sand and hangar walls no longer show bright rims at their
+  edges, and sunlit sand no longer blows out.
 
-- Added Raster and DXR lighting modes to Advanced graphics in the launcher
-  and in-game menu. The Active effects row reports GPU time during play.
-  Raster works without hardware ray tracing. DXR requires a compatible GPU.
-- Modern Sky now replaces storm flashes with branching lightning and sparks.
-  Strikes light the clouds, terrain, aircraft and buildings. Thunder keeps
-  its original timing.
-- Rain streaks spread outward during forward flight and change direction
-  as the camera turns or rolls. Nearby drops move faster than distant ones.
-- Reduced DXR shadow popping when the camera turns back toward scenery.
-- Fixed dark triangles on Lost City terrain by detecting damaged texture
-  mip levels while allowing corrected replacements to load.
-- Added a short recovery window for black frames as cinematic bars retract.
-  If the world is also blank, the renderer can briefly reuse the last lit
-  scene during retraction and the first four frames after the bars disappear.
-- Added cascaded sun shadows, XeGTAO ambient occlusion, color bounce, sky
-  lighting and irradiance probes to Raster mode. Water reflections support
-  both FidelityFX screen-space reflections and planar reflections.
-- Precompiled 19 sky and water shaders. Moved setup for shadow casting,
-  irradiance probes, planar reflections and the depth pyramid into loading
-  to reduce stalls on the first mission frame.
-- Extended wave motion onto sloping beaches. Foam, spray and wet sand now
-  follow the moving waterline. Softened underwater light patterns near shore.
-- Fixed free camera selection when several views share the same resolution.
-  The camera now favors the position shared by the world views and skips
-  the overlay at the world origin.
+Debris physics
+- Fragments, shell casings and sparks bounce off rocks, beaches, buildings,
+  aircraft, boats and vehicles, and off each other.
+- Casings carry the plane's speed, then trail behind it in the wind and in
+  aircraft wakes.
+- Debris splashes into the sea and sinks slowly. Sparks go out.
+- Turn it off under Advanced graphics > Water and effects > Debris physics.
 
-1.23.1 (changes since 1.23.0)
------------------------------
+Launcher and Insert menu
+- Added Debris lifetime under Advanced graphics > Water and effects. New
+  fragments, casings and extra explosion particles last 4x as long by default.
+  Choose 1x for original timing or up to 10x.
+- Advanced graphics > Grass and moss adds terrain detail that fades with
+  distance. Grass bends in wind and aircraft wakes. Off by default.
+- Display > Modern target markers smooths brackets, pointers and gunsights.
+  Turn it off for original or custom sprites. Improved scaled HUD tracking.
+- Display > Interface animations offers Full (default), Reduced and Off.
 
-    Prevented Direct3D 12 from overwriting texture descriptors still in use. Soft particles now refresh their depth binding after a mid-frame flush.
-    Added checks for failed GPU submissions and device loss. The game logs the failure and exits with an error code before reusing affected frame resources.
-    Added Run-RedSkies-DRED.bat for optional GPU hang diagnostics. It enables GPU breadcrumbs, page fault reports and render pass markers where supported.
+Graphics > Local refinement
+- Keep Low, Medium and High presets together. Choose normal and distant
+  models and set one switch distance. Rebuild older presets for this update.
+- Refine terrain, buildings, boats, airships and player or AI aircraft.
+  Improved rounding on Medium and High. Props, trees and animals retain
+  their original meshes.
+- Upscale textures and generate material maps locally. Rebuilds replace
+  matching filenames throughout generated/. Fixed intermittent changes in
+  aircraft shine when automatic materials selected the wrong map.
+- Convert custom PNGs to mipmapped BC7 DDS without Python or AI models.
+  Standalone conversion preserves conflicts. BC7 is lossy. Delete source
+  PNGs defaults to On, including automatic conversions during play.
+  Turn it off before loading replacements to keep editable originals.
 
-1.23.0 (changes since 1.22.1)
------------------------------
-
-- Added optional mesh and texture + PBR pack installation from Google Drive in the
-  launcher, with progress, cancellation during download and local archive import.
-  RecompLauncher setup has two independent opt-in pack options. Matching asset
-  keys are updated, unrelated files retained, and successful installs enabled.
-- Started compiling queued world shaders ahead of the opening cutscene.
-  Moved initial DLSS, frame generation and DXR setup into loading.
-- Reset interpolation history as cinematic bars disappear to address a flash
-  when gameplay resumes. Wide HUD strips now preserve scene motion.
-- Addressed distant terrain flicker by matching mesh depth to the ray-tracing
-  camera. Fog and mist read reversed depth directly with the current camera jitter.
-  Sea Haven cliffs use smoother mip transitions and skip foliage and particle effects.
-- Kept matching replacement meshes active at all distances. Added optional native
-  LOD aliases, mesh optimization tools and caching for repeated geometry.
-- Updated ray-traced shadows, ambient occlusion and indirect lighting to follow
-  replacement geometry. Added shadow coverage counters to the renderer log.
-- Added effects quality profiles, adaptive budgets and separate reuse of opaque
-  and cutout ray-tracing geometry. Expanded CPU and GPU timing diagnostics.
-- Added aircraft water wakes and airflow through local smoke, clouds and mist.
-  Wingtip vapour now depends on local moisture.
-- Updated HDR10 calibration, DLSS render sizing and foliage motion. Prioritized
-  replacement loading screens before their first draw.
-- Centered real-time cinematics in 4:3 with synchronized side bars. Reset temporal
-  history on camera cuts and prewarm cinematic rendering resources.
-- Updated the Windows icon and added a resource verification tool.
-- Fixed a source of clipped highlights around the sun. The sky and light shafts
-  now use the same point on the painted dome to check sun visibility.
-- Matched volumetric clouds, high clouds and local cloud banks to each mission's
-  sky palette. Preserved the painted sky's brightness and reduced extra glare
-  over dark areas. New profiles use 100% sky dome strength.
-- Restoring the menu from free camera holds the current view. Minimize to keep
-  exploring or close the menu to return to your plane.
-- Reduced setup work on the first mission frame by preparing graphics pipelines
-  during renderer initialization and opening the audio device in parallel.
-- Reduced cloud highlights in daylight and at night. Modern sky now ray marches
-  cloud puffs and the Sea Haven storm layer on the original moving geometry.
-- Adjusted RT shadow depth sampling and bias at steep edges. Sea Haven cliff
-  surfaces now cast solid shadows where texture alpha previously cut holes.
-- Removed the custom startup loading screen and preloading option. The game follows
-  its original startup sequence and loads replacement textures on demand.
-- Added Campaign missions to the in-game Cheats tab. Pick any of 20 single-player
-  scenes by name and region, then resume to start it once. Clear selection cancels it.
-  Mission travel marks achievements Casual for the session.
-- Addressed possible causes of the Windows 10 freezes reported in #1 and #2.
-  Rejected game pipelines retry with FXC. Pipeline and presentation failures now
-  record the HRESULT and device status. Updated frame generation during scene changes.
-- Reworked the ocean with directional wind and swell, terrain-driven shallow water,
-  and persistent foam that follows the current. Shore data can be built without DXR.
-- Minimized free camera hides the overlays except for the winged Red Skies badge.
-  Insert restores the menu. Press it again to close.
-- Added provider limits for 2x to 6x frame generation and an optional installer
-  for dlssg_for_sm86. FSR frame generation remains at 2x.
-- Included the mesh pack loader, authoring tools and guide. Added the video to README.
-- Updated the optional mesh generators for all 20 campaign scenes and five multiplayer
-  map bundles. Sea Haven gains fractured ridges and boulders, Arixo gains sandstone
-  ledges, Lost City gains cave and rubble detail, and Chicago gains beveled window trim.
-- Reserved terrain draw keys across model aliases to prevent duplicate replacements.
-  Added an offline mesh validator and an option to retain unrelated indexed meshes.
-
-1.22.1 (changes since 1.22.0)
------------------------------
-
-Light from the game's glows
-- Glows no longer show through planes, buildings and hills: a glow is tested against what is in front of it by its
-  depth, pulled toward the camera by half its size, so only the wing or wall the light sits on no longer cuts it.
-
-1.22.0 (changes since 1.21.0)
------------------------------
-
-Planes stir the effects
-- New: smoke, fire, explosions, dust and spray react to the planes flying through them. Each plane leaves a wake of
-  stirred air along its path that pushes the effects aside, swirls them around its path (one way on each side, like
-  wingtip vortices) and drags them a little along with it. The wake widens and weakens over about three seconds and
-  the effects settle back. Faster planes stir more. Every plane does it, not only yours.
-- Launcher: "Wake through effects" sets how strong it is, 0 (off) to 200%. Setting: effect_wake.
-- The log says every 600 frames how many planes are followed and how many effect draws were moved.
-
-Material maps (PBR)
-- New: a texture pack can carry material maps, one image per texture (<name>_rs.png beside it: normal, roughness and
-  metallic packed in one, the way Proper Shaders packs them for GTA SA). Textures with one get real bumps lit by the
-  sun and the sky, a sun highlight sized by how rough they are, metal that reflects the sky in its own colour, and
-  the same bumps and highlights from every fire, explosion, muzzle flash and tracer. The game's own lighting and
-  shadows stay; the maps add to them.
-- The sun's highlight and the sky's reflection follow the bumps, not each triangle's facing, so low-poly rocks and
-  hills no longer show their facets as pale triangles; rough surfaces get the sky's reflection at its true, faint
-  strength at grazing angles.
-- Low-poly rocks and hills no longer show a patchwork of darker and lighter triangles, near or far: a generated map
-  has broad slopes across whole regions as well as its fine bumps, and each triangle turned its region's slope its
-  own way, by how its texture runs. Only the fine bumps are used now (the map less its own blur around each point),
-  and they fade out with distance as the detail goes, leaving the game's own lighting far away.
-  The bumps lean the same on every triangle however its texture is stretched, fade by distance alike on all of
-  them, and lighten and darken evenly both ways, so no triangle comes out lighter or darker on average.
-- Nothing in the material maps' light depends on each triangle's own facing any more: the bumps' light, the sky's
-  reflection and the sun's highlight follow only how the bumps lean, which comes to nothing over a whole triangle.
-  Rocks and hills had shown their triangles as lighter and darker patches, as the bumps shortened the normal toward
-  each face and the reflections followed each face's angle. Metal keeps its brightness from an even sky reflection.
-- pbrtools makes them: its new --redskies mode reads the texture pack (or the dumps) and writes the _rs maps.
-- Compressed texture pack images: when a .dds sits beside a PNG of the same name, the game always loads the .dds.
-  pbrtools' --bc7 writes a BC7 .dds beside each map (a quarter of the memory of the PNG, mipmaps included), and
-  --compress turns a whole texture pack's PNGs into BC7 (--compress-only textures leaves the _rs maps alone).
-- Settings (modern graphics page, Surfaces and weather): Material maps (PBR) (On), Material bumps and Material shine
-  (0 to 200%). Textures without a map keep Surface detail.
-
-Light from the game's glows
-- Every glow the game draws now lights what is around it: besides the lamps it tests for being hidden, the planes'
-  running and blinking lights, beacons and the other glows drawn without that test, which had given no light at all.
-  A blinking light lights its wing and the ground under it only while it is on.
-- A running or blinking light lights in its own colour and only close around it: it was also taken as a separate white
-  effect light reaching far enough to light planes flying nearby.
-- A glow's light takes the colour the glow is drawn in: a green or red running light lights green or red, not
-  white (its colour is often in its picture, with the game's own colour for it white). The game's glows now reach
-  the renderer in order with its draws, so each glow's sprite is told apart from the effects drawn around it.
-- A glow no longer looks cut off by the wing, wall or lamp post it sits on: it is drawn as if pulled toward the
-  camera by half its size and fades softly where something comes in front of it, instead of a hard line.
-- The log counts the game's glows of each kind and how many of them are lighting.
-- The alive camera's log line says, for the last 15 s, how many frames were in flight, had the main view, were
-  measured and had the game's time still, to find why it saw no movement in a flight.
-
-Wingtip vapour and halos
-- Wingtip vapour now needs damp air: through smoke, dust and the terrain's mist it trails like it does in a cloud (more
-  in hard turns), and low over the sea it is water vapour, finer, whiter and quicker to go. In a dry, clear sky hard
-  turns no longer pull vapour off the wingtips.
-- Light halos around fire, explosions and tracers are a tight glow around the flame instead of a wide bloom over
-  the smoke and sky around it, softly held under white, and fainter by day.
-
-Smoother play
-- Fewer stutters when a new area's surfaces first appear: a surface whose material map (or surface detail) is not
-  ready yet is drawn plain for those few frames while its shader and pipeline are made in the background, instead of
-  the frame waiting for them.
-- Shaders and pipelines finished in the background are taken in at once, not only when the draw that asked for them
-  comes back.
-- Frame pacing in the log: every 10 s the average frame time, the worst 1% and the worst frame, and how many hitches;
-  each hitch is logged with where its time went (the game's own work, compiling, texture pack uploads, the present,
-  Reflex, waiting for the GPU, drawing) and the video memory in use, in place of the old "long frame" lines.
-- A shorter hitch as a level first comes up: the upscaler (DLSS, FSR, XeSS) is made during the menus and the
-  level's loading, while the renderer mostly waits for the game, instead of in the first frame of the world, where it
-  took about 120 ms. Frame generation still starts with the world. Hitch lines name any one-off set up and its time.
-- Leaving a real-time cutscene (or any camera cut: a respawn, a switched view) no longer shows a second of a dark,
-  warped or torn picture: the upscaler and frame generation start their history over at a cut instead of blending
-  the last view into the new one. The log notes each cut.
-- A hitch line names the passes that took its time (the ray traced scene, the modern sky and water, the camera
-  effects, textures made and so on), to find what a stutter at the start of a level goes to.
-
-Texture dumps
-- New: Sort dumped textures (launcher, Graphics, On by default). Textures saved while you play go into four folders
-  in textures\dumps by what the game draws with them: particles (smoke, fire, sparks, glows), hud (the flight's 2D),
-  menus (menus, text and other 2D) and world (the textures on 3D models). Each texture goes by its first use.
-- The launcher's dump of the whole disc sorts every texture too: by what the game has been seen drawing it as (from
-  textures\dumps\categories.txt, which the in-game dump keeps), else by its original name (smoke, fire, sparks,
-  tracers and the like to particles, hud_ to hud, ui_ and menu_ to menus, the rest to world). Textures dumped before
-  into one folder are moved into theirs. Off: one folder as before.
-
-1.21.0 (changes since 1.20.0)
------------------------------
-
-Alive camera
-- New: the flight camera reacts to your plane, like a camera mounted on a real one. It leans into turns, swings
-  out of them and looks a little ahead; it dips as you pull up and lags behind rolls; it pulls back when you speed
-  up or boost and pushes in when you brake; and it drifts gently like a handheld camera, with a fine buffet at
-  high speed.
-- Your main guns kick it with a fast buzz, rockets and other secondary weapons thump it, the afterburner shakes it,
-  and being hit or crashing jolts and shakes it. It feels the game's own rumble, so this works with the keyboard
-  and mouse too.
-- Only while flying a mission: not in menus, split screen or the free camera. It holds still while paused.
-- Settings (Graphics tab, launcher and in-game menu): Alive camera (On), Alive camera motion and Alive camera shake
-  (Off to 200%).
-
-Explosions and fire
-- New: explosion debris. Each explosion throws out streaking white-hot sparks that fall and cool to orange, embers
-  that drift up and flicker as they cool, and a ring of smoke that glows from the fire at first, then rises, grows,
-  turns grey and lingers in the wind for 7 to 13 seconds. Burning wrecks give off a rising column of smoke and the
-  odd ember. The smoke is lit by the sun and the sky and fades softly into the ground and buildings.
-- New: explosion shockwaves, a ring of bent air running out from each blast.
-- New: light halos. Lamps, searchlights and fires glow through fog and haze, strongest at night and in grey
-  weather.
-- Soft particles improved and extended: the fade depth follows how dense the particle is, so thin smoke melts into
-  surfaces while a dense core keeps its shape, and the game's screen-blended and multiplied effects fade too. New
-  setting: Soft particle depth (25 to 400%).
-- The debris is drawn after the upscale, at full resolution, so DLSS/DLAA, FSR and XeSS don't smear it behind the
-  moving camera. Smoke from fires that burn on is kept to a light, steady column (at most 72 puffs in all), and a
-  puff right by the camera thins out instead of filling the screen, so the frame rate holds with many fires.
-- A flash's light (an explosion, or the spark of the lamp in the Mission Review hangar) now peaks for a moment, then
-  dies away fast with a flicker as its reach draws in. It used to light the whole area flat and steady for a few
-  seconds, then cut out. Paused or in a menu, a new flash gives no light, debris or shockwave.
-- Steadier effect lights: a fire or flash missing for a frame or two no longer counts as a new one (its light flashed
-  again and its shockwave restarted, a visible stutter), and with many effects at once the lights near the limit of
-  48 no longer swap places each frame and blink.
-- Gunfire's light keeps up with the guns: a tracer's light follows its bullet instead of trailing behind and lighting
-  the sea where it had been, a muzzle flash's light pulses with each shot instead of glowing steadily, and a tracer
-  in flight gives much less light and glow in the air (no more orange orb ahead of the plane).
-- Settings (modern graphics page): Explosion debris (On), Debris amount (25 to 200%), Explosion shockwaves (On),
-  Light halos (Off to 200%). They need Effect lights on.
-
-Sky, fog and light
-- Horizon haze: the fog now also covers the sky just above the horizon, fading out naturally upward, instead of
-  stopping at the sea's edge. New setting: Horizon haze (0 to 100%, default 50%).
-- New: light shafts. The haze is lit only where sunlight gets through the clouds, so the sun falls in shafts.
-  Setting: Light shafts (Off to 200%).
-- New: a colour grade for each region: Sea Haven warm with teal shadows, Arixo dusty amber, Chicago cool and
-  smoggy, the Lost City humid green, and a more dramatic finale. Grey weather mutes it. Settings: Region colour
-  grade (On) and its strength.
-- New: lens softness, an old lens's slightly soft edges, alongside the film looks, grain and vignette (Off by
-  default).
-
-Planes, water and trees
-- Glossy planes: reflections are stronger at glancing angles and weaker face on, like real paint and metal, and
-  shiny surfaces catch a sharp glint of the sun.
-- Water: a moving net of light (caustics) on the sand in the shallows, and sharp sun glitter on the waves.
-  Setting: Caustics (On).
-- Coasts look more natural: the surf's foam comes in streaks and patches with water between them instead of a
-  speckled white band, its finest detail fades out with distance instead of turning to noise from the air, the
-  surf zone is narrower, and the shallows are a softer, less saturated colour.
-- Fixed: a flat diamond of bright cyan, with no waves or foam, over the sea around some docks and rocks. It was the
-  game's own shallow-water sheet drawn over the modern sea; flat sheets at sea level are now left to the modern sea.
-- Foliage sway: trees and bushes sway gently, more in windy levels. Setting: Foliage sway (Off to 200%).
-- Wingtip vapour: hard, fast turns pull vapour trails off the wingtips in any sky, more in damp weather.
-  Setting: Wingtip vapour (On, with Contrails).
-
-Widescreen
-- Fixed: in the real time cutscenes, planes and props popped in near the edges of the old 4:3 picture. The game
-  decided what was in view with its original 4:3 shape; that is now as wide as your screen.
-- Fixed: a thin line of the picture showed along the bottom (and top) edge of the screen under the cutscenes'
-  black bars. The bars now reach past the screen's edges.
-
-Smoother play
-- Much shorter hitches at the start of each level: the renderer's own effects (sky, water, shadows, reflections,
-  camera effects) are now kept in the pipeline library on disk too, so they are no longer built again for every
-  level. Pipelines from earlier runs load almost instantly, and new ones are added as they are made.
-- The texture pack loads onto the GPU at most 16 MB and 3 ms a frame (it was 48 MB), so a level's first second has
-  no 40 to 80 ms frames; its high resolution images are all in place within a second or two.
-- Terrain mist and the coast map are rebuilt only after the camera has moved a good way (or the level's ground
-  changed), not every few seconds: no more small regular hitches while flying.
-- Faster clouds (On by default): the clouds are traced for half the screen's pixels each frame and the rest filled
-  in from the frame before, for a noticeably higher frame rate with the modern sky.
-- Fewer terrain mist samples where little mist is in view.
-- No more 133 MB crash dump at every level change: a game thread that faults while the game hands over to the next
-  level is now left to end quietly (the log notes it).
-
-1.20.0 (changes since 1.19.0)
------------------------------
-
-Achievements
-- New: 24 achievements (680 points) for RecompLauncher, none of them for simply starting a level: finish each
-  region and the campaign (also on the two harder difficulties), find every hidden upgrade in a region and in all
-  four, find and upgrade every plane, finish side jobs (5, 15 and all 19), shoot down aces (25, 100 and all 200),
-  beat both Sea Haven race records, hold 25,000 money, and earn every other one.
-- They unlock as you play when RecompLauncher starts the game. Progress already in your save unlocks quietly at
-  start-up as "earned earlier", without a popup. Turning a cheat on marks the session as casual.
-- New: an in-game popup in the menu's own look (a crimson panel with brass trim, a points medallion and the title)
-  slides in at the bottom right corner when one unlocks.
-
-Graphics
-- Fog: light near you and heavy far away, so the distance fades fully into the sky and hides the horizon's edge.
-- Terrain mist reworked: thinner and softer, lit by the sun and sky instead of glowing, and only up to about 3500
-  units away, so it no longer covers the land in a flat bright band.
-- Fixed: surfaces in the Pandora's hangar (walkways, rails, Nathan's jacket) lost their textures to flat tan. A
-  lamp's glow there was taken for an explosion and lit the hangar so brightly the colours clipped. Lights from
-  effects now never wash a surface out flat, and a large glow that stays in one place for more than a few seconds
-  is no longer treated as one.
-
-Smoother play
-- Fewer stutters when new effects, planes or places first appear: shaders and pipelines the game has not used yet
-  are made on worker threads, and the effect is drawn from the next frame instead of the game waiting for it
-  (async_shaders in settings.toml, on by default).
-- The texture pack loads onto the GPU at most 48 MB a frame, so a new area's large images come in over a few
-  frames, with the game's own textures shown for that moment, instead of one long frame.
-- The log notes any long frame with what it was doing (shaders, pipelines, texture pack uploads), for reports.
-
-Fixed
-- The keyboard cursor on Register Pilot (and other menu screens) was in the wrong place when the HUD size was not
-  100%. HUD size now applies only while flying.
-
-Project
-- README.md, readme.txt and the release README.txt link Zeneric's optional texture pack (844 MB, Google Drive)
-  and say how to install it.
-- The release includes the licenses of Recomp Achievements, rcheevos and cJSON.
-
-1.19.0 (changes since 1.18.1)
------------------------------
-
-Water and coasts
-- New: breaking waves along the coasts. A map of each coast is made from the level itself (how far every point is
-  from land, and the seabed), and the waves swell up, curl over and roll in to the beach as foam, the way Horizon
-  Forbidden West's coasts work (its technique only, nothing of its assets).
-- Each wave is different: its own height, strength and foam, changing along its length. Strong waves leave thick
-  foam with a long trail, weak ones thin, patchy, see-through foam.
-- Waves are taller (about 3 to 7 units) and break 140 to 220 units from the beach.
-- The wash running up and down the beaches is in step along the coast instead of jumping about.
-- Foam lines fade in and out together between waves instead of cutting off.
-- Fixed: octagon-shaped foam rings around small rocks and posts out at sea.
-- Fixed: the far sea ended in a hard line at the horizon. It now fades into the sky's own colour there.
-- Fixed: the terrain mist and the coast map were never built (they ran after the camera had been cleared).
-
-Sky and lighting
-- The sun is no longer a flat white ball: it has a soft edge, a darker rim and a glow that fades into the sky.
-- Faster sky, fog and god rays. The light that is the same for the whole screen is now worked out once a frame
-  instead of in every pixel, the fog's colour comes from the half resolution sky, and the god rays take half the
-  samples for the same look.
-- Fixed: propeller discs were cut off at the horizon (a dark half circle against the sky). They are now drawn over
-  the fogged world, the same over sea and sky.
-- Fixed: ray traced shadows popping in and out as the camera turned. Hills and buildings off screen are kept for 30
-  seconds, whatever the frame rate.
-- Fixed: noise and sparkle in the cockpit canopy's reflections.
-
-Effects
-- The boost's speed blur follows how fast your plane really goes: faint on the first, slower planes and stronger
-  the faster the plane, as each plane's own speed sets it.
-- The boost's blur and heat haze stop as soon as you let go of boost, instead of lingering for about a second while
-  the game faded its own shimmer out.
-
-Launcher and in-game menu
-- New: Add to Steam (launcher, Game tab). Adds Red Skies to your Steam library as a non-Steam game, with its icon,
-  so you can start it from Steam (and the Steam Deck's game mode). Close Steam first; the row says when it is done.
-- New: a Minimize button in the in-game menu's top right corner, on every tab. The old Minimize row on the Game tab
-  is gone.
-- New: the mouse wheel changes the free camera's speed (1 to 2000 m/s), shown on screen and in the help line.
-- Fixed: the free camera did not move (it could pick an unused view at the world's origin).
-- New: Advanced graphics, Ray tracing: a Status row with the GPU's DXR level, the ray traced effects running and
-  their GPU time each frame.
-- RedSkies.exe has the Red Skies badge as its icon.
-
-Project
-- README.md, readme.txt and the release README.txt list the new features and a Patreon link to support Zeneric.
-- The RecompLauncher badge in README.md links to the game's own page (recomplauncher.com/game/red-skies).
-- This changelog, also in the release download.
+Earlier releases
+----------------
+1.24.0  Storm lighting, rain, shoreline foam and free camera fixes.
+1.23.x  Mesh and material packs, GPU diagnostics and descriptor fixes.
+1.22.x  Aircraft wakes in smoke and spray, improved glow visibility.
+1.21.0  Flight camera motion.
+1.20.0  RecompLauncher achievements.
+1.19.0  Breaking waves and coastal effects.

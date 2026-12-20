@@ -1014,7 +1014,7 @@ struct MirrorVertex {
 };
 MirrorVertex mirrorVS(uint id:SV_VertexID) {
     MirrorVertex o;
-    o.world=Vertex(indices.Load(id*4));
+    o.world=Vertex(id);
     o.clipHeight=o.world.y-eye.w-0.03;
     float3 image=o.world;
     image.y=2*eye.w-image.y;
@@ -1183,7 +1183,7 @@ float4 ps(O i) : SV_Target {
         }
     }
     if (!found) {
-        uint3 ix = indices.Load3(q.CommittedPrimitiveIndex() * 12);
+        uint3 ix = indices.Load3((q.CommittedPrimitiveIndex() + q.CommittedInstanceID()) * 12);
         float3 a = Vertex(ix.x), b = Vertex(ix.y), e = Vertex(ix.z);
         float3 n = cross(b - a, e - a);
         n = dot(n, n) > 0 ? normalize(n) : float3(0, 1, 0);
@@ -1762,7 +1762,9 @@ void ModernWater::Reflect(ID3D12GraphicsCommandList* cl, uint32_t frame, const V
         cl->SetGraphicsRootShaderResourceView(2,indices);
         cl->SetGraphicsRootConstantBufferView(3,cb_drawn_);
         cl->SetGraphicsRootDescriptorTable(4,{views.gpu.ptr+UINT64(10)*views.inc});
-        cl->DrawInstanced(mirrorCount,1,0,0);
+        const D3D12_INDEX_BUFFER_VIEW ib{indices, mirrorCount * 4u, DXGI_FORMAT_R32_UINT};
+        cl->IASetIndexBuffer(&ib);
+        cl->DrawIndexedInstanced(mirrorCount,1,0,0,0);
         To(cl,mirror_,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     }
     cl->SetPipelineState(pso);
@@ -1895,7 +1897,7 @@ void ModernWater::SetShore(std::vector<float> rg, float x0, float z0, float cell
     shore_dirty_ = true;
 }
 
-void ModernWater::UploadShore(ID3D12GraphicsCommandList* cl) {
+void ModernWater::UploadShore(ID3D12GraphicsCommandList* cl, uint32_t frame) {
     if (!shore_dirty_) return;
     if (!shore_.res) {
         D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
@@ -1920,24 +1922,34 @@ void ModernWater::UploadShore(ID3D12GraphicsCommandList* cl) {
     bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
     bd.SampleDesc.Count = 1;
     bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    ComPtr<ID3D12Resource> buf;
-    if (FAILED(dev_->CreateCommittedResource(&up, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
-                                             IID_PPV_ARGS(&buf))))
-        return;
-    void* m = nullptr;
-    if (FAILED(buf->Map(0, nullptr, &m))) return;
-    std::memcpy(m, shore_new_.data(), size_t(pitch) * kShoreN);
-    buf->Unmap(0, nullptr);
+    // a buffer no frame in flight still reads (3 in flight; rebuilds come seconds apart, so one is nearly always free)
+    ShoreUpload* u = nullptr;
+    for (auto& c : shore_up_)
+        if (!c.used || uint32_t(frame - c.frame) > 4) { u = &c; break; }
+    if (!u) return;  // both busy: upload on a later frame
+    if (!u->buf) {
+        u->map = nullptr;
+        if (FAILED(dev_->CreateCommittedResource(&up, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                                 nullptr, IID_PPV_ARGS(&u->buf))))
+            return;
+        D3D12_RANGE none{0, 0};
+        if (FAILED(u->buf->Map(0, &none, &u->map))) {
+            u->buf.Reset();
+            u->map = nullptr;
+            return;
+        }
+    }
+    ID3D12Resource* buf = u->buf.Get();
+    std::memcpy(u->map, shore_new_.data(), size_t(pitch) * kShoreN);
+    u->frame = frame;
+    u->used = true;
     To(cl, shore_, D3D12_RESOURCE_STATE_COPY_DEST);
     D3D12_TEXTURE_COPY_LOCATION dst{shore_.res.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
     dst.SubresourceIndex = 0;
-    D3D12_TEXTURE_COPY_LOCATION src{buf.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+    D3D12_TEXTURE_COPY_LOCATION src{buf, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
     src.PlacedFootprint.Footprint = {DXGI_FORMAT_R32G32B32A32_FLOAT, kShoreN, kShoreN, 1, pitch};
     cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
     To(cl, shore_, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-    // the last upload's buffer may still be read by a frame in flight
-    if (shore_up_ && release_) release_(std::move(shore_up_));
-    shore_up_ = std::move(buf);
     shore_x0_ = shore_next_[0];
     shore_z0_ = shore_next_[1];
     shore_cell_ = shore_next_[2];
@@ -1957,7 +1969,7 @@ bool ModernWater::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, const View
         return false;
     }
     timer_.Begin(cl, frame);
-    UploadShore(cl);
+    UploadShore(cl, frame);
     uint32_t slot = 0;
 
     // constants

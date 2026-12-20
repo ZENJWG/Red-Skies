@@ -54,6 +54,7 @@ void Startup() {
     if (game_dump::Wanted()) std::exit(game_dump::Run());  // the dump step (or RecompLauncher's setup) alone, no game
     if (launcher::Wanted() && !launcher::Run()) std::exit(0);
     achievements::Init();  // RecompLauncher's achievements, when it started the game
+    game_dump::InstallTextureReader();
     frame_rate::Init();
     speakers::Init();  // radio lines' subtitles under the unit that says them
     aircraft::Init();  // the planes for the contrails

@@ -101,6 +101,7 @@ private:
     uint32_t divisor_ = 0;
     uint32_t w_ = 0, h_ = 0;  // full resolution the textures are for
     uint32_t last_options_ = 0;
+    float last_ao_ = -1;
     bool have_colour_ = false, have_history_ = false;
     int cur_ = 0;
     uint64_t last_frame_ = 0;

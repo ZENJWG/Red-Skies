@@ -18,60 +18,20 @@ Support
 -------
 If you enjoy Red Skies, you can support Zeneric's work on it on Patreon: [patreon.com/cw/zeneric09](https://www.patreon.com/cw/zeneric09)
 
-Optional asset packs
---------------------
-In the pre-game launcher, select **Graphics → Download asset packs** and choose the mesh pack or textures + PBR. RecompLauncher also offers both as optional setup checkboxes. Nothing downloads automatically unless selected.
+## What's new in 1.25.0
 
-- [Mesh replacements](https://drive.google.com/file/d/1X1_m_gFlclwi-FTThhgcoydqnrSYLuSp/view?usp=sharing) — installed under `meshes/replacement/`.
-- [Texture and PBR replacements](https://drive.google.com/file/d/1qUoh5kB0__B4w8zE8b-AdBAzVJjFKAp0/view?usp=sharing) — installed under `textures/replacement/`.
+Choose **Display > Interface animations** in the launcher or Insert menu. **Full** (default) adds a moving sky, aircraft, brass highlights and panel transitions. **Reduced** keeps brief fades and control feedback. **Off** makes changes instant.
 
-The installer downloads and extracts the archive, replaces matching asset keys, preserves unrelated local files, and enables the corresponding graphics settings. If Drive requires a browser confirmation, open the download page and use **Install mesh/texture archive from file**. ZIP, 7z and RAR support depends on Windows' built-in `tar.exe`. Close other running Red Skies instances first and allow space for both the archive and extracted files. The packs are not included in the release. Disable them from Graphics (including the in-game Insert menu) without deleting them.
+Raster shadows skip geometry outside each cascade and share cached geometry with water reflections. Modern sky follows mission colors and fog. Press **F4** to toggle sun shadows.
 
-## What's new in 1.24.0
+Enable **Grass and moss** under **Advanced graphics** for terrain detail that reacts to wind and aircraft wakes. Under **Display**, turn off **Modern target markers** to restore original or custom HUD sprites. See the [changelog](changelog.txt) for all changes.
 
-- **Storms** — With **Modern Sky** enabled, branching lightning and sparks light up clouds, aircraft, buildings and terrain. Thunder keeps its original timing. Rain spreads outward during forward flight and follows turns and rolls.
-- **Terrain and shadows** — The renderer skips damaged Lost City texture mip levels and briefly keeps stationary scenery in the DXR shadow calculation as it comes back into view.
-- **Cutscene exits** — If the scene goes black as the bars retract, the renderer can briefly show the last lit scene. See [cinematic transitions](docs/CINEMATIC_TRANSITIONS.md) for details.
+Open **Graphics > Local refinement** in the launcher or **Insert** menu.
 
-- **Lighting** — Open **Graphics > Advanced graphics > Lighting mode** in the launcher or the **Insert** menu. **Auto** (default) selects **DXR** when the active GPU supports DXR 1.1 and Shader Model 6.5. Otherwise it selects **Raster**. You can also choose a mode manually. Raster provides cascaded sun shadows, XeGTAO ambient occlusion, indirect lighting and water reflections without hardware ray tracing. Restart after changing modes in game. **Active effects** shows which effects are running and their GPU time.
-- **Shorelines** — Waves advance up the beach and recede. Foam and wet sand follow the waterline, and underwater light patterns fade near the edge.
-- **Mission startup** — The game now ships with 19 precompiled sky and water shaders and prepares more lighting pipelines during loading to reduce first-frame stalls.
-- **Free camera** — Fixed a case where controls moved an invisible camera. During a mission, press **Insert** and choose **Minimize** to fly. Press **Insert** to hold the view and reopen the menu, then **Insert** again to return to the plane.
-
-## What's new in 1.23.0
-
-- Select a campaign mission from the Cheats tab. Restoring the free-camera menu now holds your view.
-- [Distant terrain](docs/TERRAIN_STABILITY.md) uses a shared depth calculation for matching meshes and ray-traced lighting. Fog and mist follow the same camera jitter. The change targets flickering patches on Sea Haven cliffs.
-- [Mesh replacements](docs/MESH_PACKS.md) stay active at every distance where the game draws a matching mesh. Optional [LOD aliases](docs/NATIVE_LOD_ALIASES.md) extend coverage to verified lower-detail models.
-- [Aircraft wakes](docs/AIRCRAFT_WATER_WAKES.md) disturb the ocean, and [airflow](docs/ATMOSPHERIC_WAKES.md) moves nearby smoke, clouds and mist.
-- [Cinematic transitions](docs/CINEMATIC_TRANSITIONS.md) keep the picture centered in 4:3 and reset temporal history on camera cuts.
-- Tune [effects quality](docs/RENDERER_PERFORMANCE.md), [HDR output](docs/HDR_VALIDATION.md) and [upscaling](docs/UPSCALE_FOLIAGE_VALIDATION.md). Geometry caching and [ray-tracing scene reuse](docs/PERFORMANCE_V2.md) reduce repeated work.
-
-See the [changelog](changelog.txt) for all changes and the [asset guide](docs/ASSETS.md) for optional texture and mesh packs.
-
-## Cloud rendering
-
-Set **Sky dome strength** to **100%** for the closest match to the mission artwork.
-This is the default for new settings. Existing profiles keep their saved value.
-The volumetric clouds sample the sky in the direction you look. Nearby cloud banks
-use the mission's measured cloud colors. Exposure, fog and regional grading can
-still affect the final image.
-
-With Modern sky enabled, the renderer uses the original cloud puff and Sea Haven storm
-textures as masks for local ray marching. The game still controls placement, scale and
-movement. The first matching draw for each layer logs `marching original cloud layer`
-in `logs/crimsonskies.log`. Disabling Modern sky restores the original cloud draws.
-
-## Optional scenery meshes
-
-Sea Haven has fractured sea stacks, ridges and scattered boulders. Arixo has layered sandstone
-and eroded pillars. Lost City has more detailed cave walls, stalagmites and rubble. Chicago
-and the finale have raised trim around selected window panels.
-
-[Build and check the mesh packs](docs/MESH_PACKS.md#build-the-scenery-packs) from your own extracted game.
-Enable **Graphics → Mesh pack**. The new geometry uses the original placements, materials and collision.
-Extra triangles can increase rendering time, especially with ray tracing. The GitHub source and Windows
-release omit the generated meshes.
+- **Textures**. **Delete source PNGs** defaults to **On**, including automatic conversions during play. Turn it off before loading replacements to keep editable originals. BC7 is lossy.
+- **Custom PNGs**. Select **Open generated folder**, add PNGs and select **Convert PNGs to BC7 DDS**. No models or Python required. Each mipmapped DDS goes beside its PNG. Include the original 16-digit hex key for in-game use.
+- **Meshes**. Choose Low, Medium or High for normal models and an optional lower LOD. Set the switch distance, then select **Refine game meshes**. One build covers terrain, player and AI aircraft, airships, boats and buildings. Props, vegetation and animals keep their original meshes. Switching preserves all built presets.
+- **Game assets**. Rebuilding textures or materials replaces matching filenames throughout `generated/`, including subfolders. See the [asset guide](docs/ASSETS.md) for setup and replacement priority.
 
 ## Playing
 
@@ -184,11 +144,16 @@ texture filtering, texture packs, video upscaling, vsync, frame rate, FPS counte
 
 | Key | Values |
 |---|---|
+| `delete_source_pngs` | Delete the source after verifying a sibling BC7 DDS (default true). |
 | `game_fps` | 30 (the original) to 240; 60 by default. The renderer's `fps_cap` is raised to match. |
 | `camera_sway` | the camera's turbulence sway in percent, 0 (off) to 100 (the original, default) |
 | `fov` | field of view in percent of the original, 80 to 130 (100 by default). The 3D view fills the window's own shape, whatever it is: wider than 4:3 (16:10, 16:9, 21:9, 32:9) it sees further to the sides (Hor+), narrower (5:4, square, portrait) further up and down (Vert+); nothing stretched, no bars. |
 | `fit_hud` | on any screen shape the HUD and menus keep their 4:3 shape and layout, centered (on by default). Loading screens, menu backdrops and movies are fitted: whole and in their shape, with bars at the sides (above and below on a narrow screen), never cropped. Off stretches them to the screen |
 | `hud_scale` | the HUD's size in percent (50 to 200, 100 by default), each part in its own shape: parts at the screen's edges (gauges, radar, score) grow from their corner or edge, the rest (target brackets, aim, messages) about their own centre, and what is drawn inside a part follows it; whatever crosses the middle (the title logo, centred text) keeps its centre. Everything in screen space over the 3D is sized, the title screen's logo too; full-screen pictures, the cinematic bars and videos keep their size |
+| `debris_lifetime` | Graphics > Advanced graphics > Water and effects > Debris lifetime. New fragments, ejected casings and extra sparks, embers and smoke last 4x longer by default. Choose 1x for original timing or up to 10x. Collisions and particle limits can remove debris earlier. |
+| `debris_physics` | Graphics > Advanced graphics > Water and effects > Debris physics (on by default). Fragments, casings and sparks bounce off nearby surfaces, moving aircraft, boats and vehicles, and each other. Casings carry the plane's speed and drift in wind and wakes. Debris splashes into the sea and sinks slowly. Water spray controls the splash visuals. |
+| `ground_cover` | Advanced graphics > Surfaces and weather > Grass and moss (off by default). Adds shader grass and moss on green parts of recognized terrain. Foliage sway controls wind and flyby motion. Detail fades with model quality and LOD distance. No rebuild needed. |
+| `modern_target_markers` | Display > Modern target markers draws smooth tracking brackets, pointers and gunsights at the HUD resolution. On by default. Turn it off to use the original sprites or custom texture replacements. |
 | `show_hud` | the game's HUD in missions (on by default). Off hides the radar, gauges, markers and messages; the game's menus still show |
 | `pause_in_menu` | the game pauses while the in-game menu (**Insert**) is open or minimized, and carries on when it closes (on by default). Settings changed there show at once on the paused picture |
 | `free_cam_speed`, `free_cam_look`, `free_cam_invert`, `free_cam_pad`, `free_cam_mouse_always` | the free camera: speed in m/s (40), look sensitivity in percent (100), inverted look, the controller's sticks swapped (0 or 1), and the mouse looking without a key held while the menu is minimized. Its keys are in `[free_camera]`. Use **Minimize** at the top right during a mission. Only the Red Skies badge remains in the lower left. **Insert**, Enter, Start or clicking the badge restores the menu and holds the current view. Minimize again to keep exploring, or press **Insert** again to return to your plane. |
@@ -252,65 +217,6 @@ build.bat
 The retail USA `default.xbe`: title `0x4D530021`, built 2003-09-21, SHA-256
 `f923b28f390d0c036cdc7cf3a2d9becd7d9b2e61314a6c7b3278116bc25b98ba`. Other releases and the 2003-12-09 beta have other
 addresses and won't run with this config.
-
-What this fork adds
--------------------
-
-Graphics
-- New D3D12 renderer on Shader Model 6, with native HDR10 output. In Advanced graphics > HDR, Auto follows Windows Use HDR on the game display; Output status reports the active mode and effective white/peak. Paper white, peak and highlight strength apply live in HDR. See [HDR validation](docs/HDR_VALIDATION.md).
-- Ray tracing: soft sun shadows (including trees and fences), ambient occlusion and global illumination, and
-  reflections on the water and in place of the game's old environment maps. Shadows stay put as the camera turns.
-  The Active effects row shows the current renderer, enabled effects and GPU time.
-- Modern sky with volumetric clouds, stars, fog, terrain mist and level weather. The sun has a soft edge and a glow.
-  Fog is light near you and heavy far away, so the distance and the far sea fade into the sky at the horizon.
-- The new ocean combines three FFT wave bands with terrain-driven shallows, spray, wakes and foam
-  that travels with the local current and fades as waves recede.
-- Faster sky, fog and god rays: the light that is the same for the whole screen is worked out once a frame.
-- Effect lights, soft particles, a boost effect, subtle local cloud/smoke/mist wingtip vapour and camera effects. Loading-screen texture replacements resolve on their first matched draw.
-- Worker threads compile new shaders encountered during play.
-- Longer draw distance, with trees, smoke, clouds and lights reaching as far.
-- Upscaling and anti-aliasing: DLSS/DLAA, FSR and XeSS, plus RCAS sharpening.
-- Frame generation: DLSS-G (native or optional third-party compatibility package), FSR FG or XeSS-FG.
-
-Screen and aspect
-- Native widescreen at any shape: ultrawide, narrow, portrait. Field of view is correct, with no stretching.
-- Full-screen pictures and videos keep their own shape, with bars at the sides.
-
-Achievements
-- 24 achievements on RecompLauncher (680 points): each region and the campaign, the harder difficulties, every
-  hidden upgrade, every plane found and upgraded, side jobs, aces, the race records and more. An in-game popup in
-  the menu's look shows each one as it unlocks; progress already in your save counts too.
-
-Subtitles
-- Subtitles for in-game dialogue, styled after Crimson Skies (a crimson panel with brass trim). A pointer shows where the
-  speaker is.
-
-Textures and videos
-- Replacement textures in textures\replacement load on demand. The original image may appear
-  briefly while the replacement decodes.
-- Replacement cutscenes: an MP4 in movies\replacement plays in place of the original, with its own sound. 60 fps
-  (frame interpolated) versions play smoothly too.
-- Dump textures and videos (in the launcher): writes every texture as a PNG, and every cutscene either raw (.bik) or
-  as lossless MP4. The launcher shows the dump's estimated size and the free disk space first.
-
-Launcher and in-game menu
-- Free camera: minimise the in-game menu to fly the camera (the Minimize button in the menu's top right corner, on
-  every tab); the mouse wheel changes its speed. Press Insert to hold the view in the menu and again to return to your plane.
-- HUD size (50-200%): each part keeps its shape; corner gauges grow from their corner.
-- RedSkies.exe has the Red Skies badge as its icon.
-- FPS counter (F2: full, compact, off), sized for the screen's DPI and in the menu's font. It shows average, worst
-  and 1% low fps with a graph, frame pacing, VSync, HDR, frame generation, resolution and upscaler, draw calls,
-  texture memory, GPU and VRAM, and CPU and RAM use.
-
-Removed
-- The old on-PC AI upscaling of textures and cutscenes. Texture packs and replacement videos take its place.
-
-Notes
------
-- Settings are in the launcher. See [Settings](#settings) and [Building from source](#building-from-source).
-- Lossless MP4 dumps are for editing and upscaling. Save edited videos as normal H.264 or HEVC MP4 to use them as
-  replacements.
-- Only techniques were borrowed from other games, never their assets.
 
 Credits
 -------

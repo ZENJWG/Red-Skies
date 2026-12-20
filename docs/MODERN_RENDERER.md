@@ -480,6 +480,16 @@ each pixel's position and normal from depth and adds a windowed inverse-square d
 sea and metal glint. The pass runs before the water's ray-traced reflections, so the reflections show the lit world.
 It costs about 0.02 ms. Settings: `effect_lights` (on), `effect_light_strength` (100%).
 
+**Natural light on rocks, sand and the hangar (1.25.0).** Three fixes to `kFxLightHlsl`:
+- **Normals:** each axis takes the neighbour whose depth continues the surface (`SideStep`), not `ddx`/`ddy`. The
+  2x2 quad derivatives mixed foreground and background at silhouettes, so rock, hangar and hull edges lit up as
+  bright rims, and curved ground looked faceted.
+- **Reflectance:** the frame holds sun and sky light, not the surface's colour. The pass keeps its hue and compresses
+  its brightness to 5% to 50% reflectance (`0.62 L / (L + 0.15)`). Before, a flash blew out sunlit sand and a lamp
+  hardly lit a shaded wall.
+- **Falloff:** `1 / (1 + 69 x²)` (a source of 12% of the reach), windowed at the reach. The old `1 / (1 + 42 x²)`
+  spread a near-flat disc of light.
+
 Alpha blended effects (destination INVSRCALPHA, no depth write) are gathered too when they look like fire: the
 texture's mean colour times the vertices' bright and warm (red over 0.4, red over 1.6 x blue, green over 1.1 x blue).
 That takes in fire drawn with ordinary blending, such as the boost's afterburner flame and burning wrecks, and leaves
@@ -545,10 +555,18 @@ behind it instead of cutting a hard line into the ground, the sea or a hull (`so
   d = zparams.x (zparams.y / w - 1), so w = x y / (d + x). The fade runs over 2% of the distance (2 to 40 units). The
   sky (d 0) does not fade anything.
 
-## Explosion debris (`gpu/debris.{h,cpp}`, `explosion_debris`, `debris_amount`)
+## Explosion debris and casings
 
-Sparks, embers and smoke of the renderer's own around the game's explosions and fires; the game's particles are left
-as they are. It needs the effect lights, which find the sources.
+**Graphics > Advanced graphics > Water and effects > Debris lifetime** sets
+`debris_lifetime` from 1x to 10x (default 4x). New debris uses the current setting.
+The game hooks in `src/common/debris_lifetime.cpp` extend the countdown of each
+physical fragment and both lifetime fields of ejected `shell_70mm.tga` particles.
+The emitter and projectile clocks keep their original timing. Collision cleanup
+and particle limits still apply.
+
+The renderer adds sparks, embers and smoke through `gpu/debris.cpp` when
+`explosion_debris` and effect lights are on. The times below are for 1x.
+Smoke expands more slowly at longer lifetimes to limit screen coverage.
 
 - **Sources:** `FxSmooth` already tracks the effect lights from frame to frame. A large additive flash (`brief`) that
   has just appeared is an explosion: one burst, its size the light's reach / 5, its id kept. If that flash is still
@@ -566,6 +584,26 @@ as they are. It needs the effect lights, which find the sources.
 - **Look:** smoke is lit in linear light by the sun (a sphere's normal across the puff), the sky's light, and the sun
   through its thin edge, and glows from the fire inside while it is young. Every particle fades softly against the
   depth (a wider fade for smoke), near the camera, and toward the fog's distance.
+
+### Debris physics (`gpu/debris_world.{h,cpp}`, `debris_physics`, on)
+
+Fragments, ejected casings and the renderer's sparks collide with the world, each other, the sea and the air.
+- **World snapshot:** at the end of each frame the render thread publishes a `shards::Scene`. It holds the RT scene's
+  cached meshes (or the coast geometry without RT) within `effects_distance`, the aircraft with their velocities, the
+  wake air volume, the wind and whether the level has sea. Only immutable mesh streams are shared. The solver never
+  reads live game memory or GPU buffers. Meshes are only gathered while debris moved in the last 240 frames
+  (`Busy`), so a quiet frame pins nothing. A new burst sees the world from its second step.
+- **Hooks:** `src/common/debris_lifetime.cpp` sweeps each fragment's final translation (0x17B77A) and each casing's
+  move (0x183976). After a bounce the fragment's native damping restarts in the new direction.
+- **Collision:** a swept ray against each mesh's triangles, with 96-triangle block bounds built on first contact.
+  Moving meshes (aircraft, boats, vehicles) are swept in their own frame and lend their velocity on contact. The
+  piece is placed at the contact on the mesh's current pose.
+  Restitution 0.49 for casings and 0.31 for fragments, none for slow contacts, with tangential friction. A spatial
+  hash pushes apart pieces that touch.
+- **Air:** casings take the aircraft's forward speed when ejected (`Eject`), then drag toward the local air, which
+  is wind plus the aircraft wakes. They trail behind a moving plane.
+- **Sea:** crossing height 0 queues a splash (`TakeImpacts`, drawn as droplets with `water_spray`), keeps 13% of the
+  speed and sinks slowly (casings 0.8, fragments 1.65 units a second). Sparks go out.
 
 ## Pipelines kept between runs (`gpu/pso_cache.h`)
 
@@ -631,18 +669,15 @@ It runs as three full-screen passes, right after the shadow pass and before the 
      - if the hit is on screen, the frame's own colour there;
      - otherwise a grey albedo under the sun (with its own shadow ray) and the ambient.
    - The ray reaches 80 m, scaled with distance, and fades out over its last 40%.
-   - The sky, the game's flat sea and anything past 6 km are skipped.
+   - The sky and the game's flat sea are skipped.
 2. **Temporal, at half resolution.** A depth-aware 3×3 prefilter of the new sample, then up to 16 frames of history.
    - The history is reprojected through last frame's View × Projection.
    - It is rejected where the distance from last frame's eye does not match (disocclusion).
    - The history is kept only across consecutive presents.
 3. **Composite, at full resolution.** A depth-aware 4×4 upsample, then the pixel is relit:
-   - The albedo is estimated as colour ÷ (ambient c6 + sun c5 × N·L), times the RT shadow factor where a sun ray is blocked.
-   - The occluded share of the ambient is taken away, and albedo × bounce is added, at most half the pixel's own
-     light again (times the strength). Unbounded, the hangar (lit by the game's light cubes, not by c5 and c6, so the
-     albedo read 1 everywhere) got its whole room's light added once more, and every bright texture clipped to one
-     flat tan (2026-12-13).
-   - Both fade out between 2.5 and 6 km.
+   - The trace, temporal history and upsample share the same sample centres at each resolution.
+   - Both DXR and Raster apply filtered visibility to diffuse colour and bounced light. Direct lighting retains a minimum contribution, and a zero ambient constant no longer cancels AO on lightmapped surfaces.
+   - The bounce estimate uses the game's ambient and sun colours and is limited to half the scene colour at 100% strength.
    - The colour target is gamma-encoded, so the composite works in linear space (2.2).
 
 Settings:
@@ -743,7 +778,9 @@ Set on the Advanced graphics page's **Surfaces and weather** and **Look** sectio
     screen (`DrawConstants::sunfx.xy`), within 0.65 to 1.35, faded out with the fog.
   - **The sun on screen** is worked out once per frame in `PostFxApply` from the view matrix and used on the next frame.
     The strength drops when the sun is straight ahead or behind.
-- **Material maps (PBR)** (`material_maps`, `material_bumps`, `material_shine`): a texture pack's `<name>_rs` image is
+- **Parallax occlusion mapping** (`pom`, `pom_depth`, `pom_steps`, `pom_invert`) traces the active stage 0 texture on eligible nearby opaque surfaces. The shader estimates height from luminance and offsets the UVs used for color and material lighting together. No separate height map is required.
+- **Local materials** (`local_materials`, `material_replacements`) use the [local asset builder](ASSETS.md#materials-normals-and-parallax). `roughness_scale` and `metal_scale` adjust both generated and manual maps. `normal_only` bypasses material lighting.
+- **Material maps (PBR)** (`material_maps`, `material_bumps`, `material_shine`): a local or manual `<name>_rs` image is
   a packed material map for the texture with the same key: R and G the normal's x and y (tangent space, green up as
   in OpenGL), B roughness, A metallic. A PNG without alpha (or a BC1 DDS) has no metal: its alpha reads 0.
   - **Loading** (`gpu/texturedumper.cpp`): `ListImages` files a `_rs` image under its key XOR `kMaterialSalt`, so it
@@ -810,8 +847,9 @@ Some things keep their own distance besides the far value, and those scale by th
 - Particle systems (smoke, fire, trails): their `MinDistance`/`MaxDistance` fade, at 0x184200.
 - Light glows and strobes: the hard-coded 1000–1500 fade, at 0x18BA42 and 0x18BBB6.
 
-No other per-object distance cull or LOD switch was found in the code. Models are culled by the camera's frustum,
-whose far plane is the scaled far value.
+The D3D12 sampler uses the same setting on mipmapped world cutouts and source-alpha blends. At 200% it retains one extra level of detail, and at 500% about 2.32 levels. This applies to the original textures and their replacements. The camera, menu and Insert settings share the same value. Screens, movies, shadow maps and known solid terrain layers keep their own filtering.
+
+Averaging the alpha of thin girders or railings can leave a whole mip below the alpha-test threshold. When those texels become smaller than a pixel, alpha-tested surfaces use fractional coverage and blended cutouts keep their opacity. At 100% the original sampler and alpha test apply. This changes rendering of submitted geometry. It cannot restore a mesh omitted from a level or an authored lower-detail model.
 
 ## Launcher pages
 

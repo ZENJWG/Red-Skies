@@ -166,7 +166,7 @@ float4 ps(O i) : SV_Target {
             }
         }
         if (!found) {
-            uint3 ix = indices.Load3(q.CommittedPrimitiveIndex() * 12);
+            uint3 ix = indices.Load3((q.CommittedPrimitiveIndex() + q.CommittedInstanceID()) * 12);
             float3 a = Vertex(ix.x), b = Vertex(ix.y), f = Vertex(ix.z);
             float3 n = cross(b - a, f - a);
             n = dot(n, n) > 0 ? normalize(n) : float3(0, 1, 0);

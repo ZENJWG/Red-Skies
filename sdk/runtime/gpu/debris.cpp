@@ -1,5 +1,7 @@
 // Sparks, embers and smoke of the game's explosions and fires (debris.h)
 #include "debris.h"
+#include "gpu/debris_world.h"
+#include "app/app.h"
 
 #include <algorithm>
 #include <cmath>
@@ -15,7 +17,12 @@ float Debris::Rand() {
 }
 
 // a new particle; when full, it takes the place of the one nearest its end
-void Debris::Add(const Part& p) {
+void Debris::Add(const Part& source) {
+    Part p = source;
+    const float scale = p.kind==kDrop ? 1.f : float(app::Get().debris_lifetime);
+    p.life *= scale;
+    // A longer fade should not turn smoke into a screen-sized billboard.
+    if (p.kind == kSmoke) p.grow /= scale;
     if (parts_.size() < kMax) {
         parts_.push_back(p);
         return;
@@ -165,6 +172,27 @@ void Debris::Fire(const float pos[3], float size, const float col[3], float dt, 
     }
 }
 
+void Debris::ClearFire() {
+    std::erase_if(parts_,[](const Part& p){return p.kind!=kDrop;});
+}
+
+void Debris::Splash(float x,float z,float strength) {
+    const int count=4+int(9*strength);
+    for (int i=0;i<count && parts_.size()<kMax;++i) {
+        Part p{};
+        p.kind=kDrop;
+        float a=Rand()*6.2831853f,speed=(.6f+strength*3)*(.45f+Rand());
+        p.pos[0]=x; p.pos[1]=.055f; p.pos[2]=z;
+        p.vel[0]=speed*std::cos(a); p.vel[2]=speed*std::sin(a);
+        p.vel[1]=(1.4f+strength*4)*(.6f+.7f*Rand());
+        p.size=(.024f+.085f*strength)*(.7f+Rand());
+        p.life=p.vel[1]*.20f;
+        p.rise=-9.81f;
+        p.seed=Rand();
+        Add(p);
+    }
+}
+
 void Debris::Linger(uint32_t id) {
     if (!id) return;
     std::erase_if(parts_, [id](const Part& p) { return p.src == id; });
@@ -175,7 +203,7 @@ void Debris::Update(float dt, const float wind[3]) {
     for (Part& p : parts_) {
         p.age += dt;
         float keep = std::exp(-p.drag * dt);
-        if (p.kind == kSpark) {
+        if (p.kind == kSpark || p.kind == kDrop) {
             p.vel[1] += p.rise * dt;
             for (float& v : p.vel) v *= keep;
             p.heat = std::max(0.0f, 1.0f - p.age / p.life);
@@ -194,7 +222,14 @@ void Debris::Update(float dt, const float wind[3]) {
                 p.heat = std::max(0.0f, p.heat - dt * 0.9f);
             }
         }
-        for (int k = 0; k < 3; k++) p.pos[k] += p.vel[k] * dt;
+        auto from=shards::Read(p.pos), v=shards::Read(p.vel), to=from+v*dt;
+        if (p.kind==kSpark && app::Get().debris_physics) {
+            shards::Step(from,to,v,dt,shards::Kind::Spark);
+            std::memcpy(p.vel,&v,12);
+            // A hot spark is put out by the sea: its splash is queued, its glow ends.
+            if (to.y<0 && shards::Sea()) p.age=p.life;
+        }
+        std::memcpy(p.pos,&to,12);
     }
     std::erase_if(parts_, [](const Part& p) { return p.age >= p.life || !std::isfinite(p.pos[0]); });
 }
@@ -221,7 +256,7 @@ uint32_t Debris::Pack(float* out, const float eye[3]) const {
         float t = p.age / p.life;
         o[0] = p.pos[0], o[1] = p.pos[1], o[2] = p.pos[2], o[3] = p.size;
         // sparks: a streak along their motion, the trail behind them
-        float st = p.kind == kSpark ? 0.045f : p.kind == kEmber ? 0.02f : 0.0f;
+        float st = p.kind == kSpark ? 0.045f : p.kind == kEmber || p.kind == kDrop ? 0.02f : 0.0f;
         o[4] = p.vel[0] * st, o[5] = p.vel[1] * st, o[6] = p.vel[2] * st;
         o[7] = float(p.kind) + std::min(p.seed, 0.999f);
         float a;
@@ -328,6 +363,11 @@ float4 psmain(V i) : SV_Target {
     if (soft * far <= 0.001) discard;
     float2 uv = i.uv;
     float t = sund.w;
+    if (kind == 3) {
+        float alpha = saturate(1-dot(uv,uv))*soft*far*C.w*.8;
+        float3 water = sqrt(saturate(amb.rgb+sunc.rgb*sunc.w*.72))*float3(.78,.91,1);
+        return float4(water*alpha,alpha);
+    }
     if (kind == 0) {
         // a spark: a hot thin line, white at its head, its tail cooler
         float across = exp(-uv.x * uv.x * 3.0);

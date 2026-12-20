@@ -15,8 +15,9 @@
 
 namespace game_dump {
 
-bool Wanted();  // --dump-game, --prepare or an optional --install-*-pack setup flag
-int Run();      // selected pack installs and/or dump, with setup progress; the process exit code
+void InstallTextureReader();
+bool Wanted();  // --dump-game, --prepare or --dump-local-textures
+int Run();      // dump with setup progress, returning the process exit code
 
 bool Done();  // a run wrote everything (textures\dumps\game-dump.txt)
 

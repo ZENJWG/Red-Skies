@@ -74,6 +74,141 @@ const ImU32 kShadow = IM_COL32(0, 0, 0, 170);
 
 ImFont* g_title_font = nullptr;  // Georgia Bold when Windows has it, else the default font
 
+// Both ImGui contexts advance on elapsed time. Only the visible page owns
+// control history, so scrolling or reopening cannot animate unrelated rows.
+bool FullMotion() { return app::Get().interface_animations == 2; }
+bool Animated() { return app::Get().interface_animations != 0; }
+
+float Ease(double t) {
+    float x = float(std::clamp(t, 0.0, 1.0));
+    return x * x * (3 - 2 * x);
+}
+
+struct Tween {
+    float value = 0;
+    int frame = -2;
+    float To(float target) {
+        int now = ImGui::GetFrameCount();
+        if (!Animated() || now != frame + 1) value = target;
+        else value += (target - value) * (1.f - std::exp(-ImGui::GetIO().DeltaTime * (FullMotion() ? 22.f : 38.f)));
+        frame = now;
+        return value;
+    }
+};
+struct RowMotion { Tween focus, knob, level; };
+struct MenuMotion {
+    int page = -1, tab = -1;
+    double opened = 0, changed = 0, closing = -1;
+    float alpha = 1, direction = 1;
+    std::vector<RowMotion> rows;
+    Tween button, press, bar, left, right;
+
+    void Open() {
+        *this = {};
+        opened = ImGui::GetTime();
+    }
+    bool Finished() const {
+        return !Animated() || ImGui::GetTime() - closing >= (FullMotion() ? .12 : .07);
+    }
+    void Layout(int next, int section, ImVec2& a, ImVec2& b) {
+        const double now = ImGui::GetTime();
+        bool first = page < 0;
+        if (next != page || section != tab) {
+            if (next != page) left = right = {};
+            direction = (next == page ? section < tab : next < page) ? -1.f : 1.f;
+            page = next;
+            tab = section;
+            changed = now;
+            rows.clear();
+            button = press = {};
+        }
+        const float entry = Ease((now - opened) / (FullMotion() ? .25 : .09));
+        const float reveal = Ease((now - changed) / (FullMotion() ? .17 : .08));
+        const float exit = closing < 0 ? 0.f : Ease((now - closing) / (FullMotion() ? .12 : .07));
+        alpha = Animated() ? (.12f + .88f * entry) * (.65f + .35f * reveal) * (1 - exit) : 1.f;
+        if (FullMotion()) {
+            const float fs = ImGui::GetFontSize();
+            float dx = changed == opened || first ? 0 : std::round(direction * fs * .62f * (1 - reveal));
+            float dy = std::round(fs * .72f * (1 - entry + exit));
+            a.x += dx; b.x += dx; a.y += dy; b.y += dy;
+        }
+    }
+    RowMotion& Row(int index) {
+        if (rows.size() <= size_t(index)) rows.resize(size_t(index) + 1);
+        return rows[size_t(index)];
+    }
+} motion;
+
+// Custom draw-list colors bypass ImGui style alpha. Limit the fade to
+// vertices emitted by this menu, leaving HUD and other overlays alone.
+struct MenuFade {
+    ImDrawList* bg = ImGui::GetBackgroundDrawList();
+    ImDrawList* fg = ImGui::GetForegroundDrawList();
+    int first = bg->VtxBuffer.Size, front = fg->VtxBuffer.Size;
+    static void Fade(ImDrawList* dl, int begin) {
+        for (int i = begin; i < dl->VtxBuffer.Size; ++i) {
+            auto& c = dl->VtxBuffer[i].col;
+            c = (c & ~IM_COL32_A_MASK) | (ImU32((c >> IM_COL32_A_SHIFT) * motion.alpha) << IM_COL32_A_SHIFT);
+        }
+    }
+    ~MenuFade() {
+        if (motion.alpha < 1.f && Animated()) { Fade(bg, first); Fade(fg, front); }
+    }
+};
+
+void Glint(ImDrawList* dl, ImVec2 a, ImVec2 b, float phase, float width, int opacity) {
+    if (!FullMotion() || b.x <= a.x || phase > 1) return;
+    float x = a.x - width + (b.x - a.x + width * 2) * phase;
+    ImU32 light = IM_COL32(255, 237, 179, opacity), clear = IM_COL32(255, 237, 179, 0);
+    dl->PushClipRect(a, b, true);
+    dl->AddRectFilledMultiColor({x-width,a.y}, {x,b.y}, clear, light, light, clear);
+    dl->AddRectFilledMultiColor({x,a.y}, {x+width,b.y}, light, clear, clear, light);
+    dl->PopClipRect();
+}
+
+// A narrow dusk panorama behind the ribbon. Draw with the font atlas white
+// pixel, without extra textures or a second rendering pass.
+void DrawFlight(ImDrawList* dl, ImVec2 a, ImVec2 b, float fs) {
+    if (!FullMotion()) return;
+    const double clock = ImGui::GetTime() - motion.opened;
+    const float w = b.x - a.x, h = b.y - a.y;
+    auto cycle = [clock](double rate, double offset) { return float(std::fmod(clock * rate + offset, 1.0)); };
+    dl->PushClipRect(a, b, true);
+    ImU32 dusk = IM_COL32(190, 60, 30, 48), clear = IM_COL32(190, 60, 30, 0);
+    dl->AddRectFilledMultiColor(a, {b.x,a.y+h*.64f}, clear,clear,dusk,dusk);
+    dl->AddRectFilledMultiColor({a.x,a.y+h*.64f}, b, dusk,dusk,clear,clear);
+    for (int i = 0; i < 9; ++i) {
+        float x = a.x + cycle(.004 + .001 * (i%3), i*.382) * (w+16*fs) - 8*fs;
+        float y = a.y + h * (.37f + .09f * (i*7%6));
+        for (int j = 0; j < 4; ++j) {
+            float radius = fs * (4.8f - j*.86f);
+            dl->AddEllipseFilled({x + fs * (j-2)*.63f, y-j*fs*.095f},
+                                 {radius, fs*(.105f + .053f*j)}, IM_COL32(249,157,92,10), 0, 20);
+        }
+    }
+    for (int i = 0; i < 30; ++i) {
+        float x = a.x + w * cycle(.008, i*.618);
+        float p = cycle(.07 + i%4*.011, i*.437);
+        dl->AddCircleFilled({x,b.y-p*h}, fs*(.035f+.012f*(i%3)),
+                            IM_COL32(255,207,115,int(115*std::sin(3.14159f*p))), 6);
+    }
+    float lead = a.x - 5*fs + cycle(.037, .20)*(w + 15*fs);
+    for (int i = 2; i >= 0; --i) {
+        float x = lead - fs * (i == 1 ? 2.7f : i == 2 ? 4.f : 0.f);
+        float y = a.y + h*(.34f + .045f*std::sin(float(clock*.65))) + fs*(i == 1 ? -.67f : i == 2 ? .84f : 0.f);
+        float u = fs * (i ? .062f : .091f);
+        auto pt = [=](float px, float py) { return ImVec2(x+px*u, y+(py-.075f*px)*u); };
+        ImU32 ink = IM_COL32(15, 7, 5, i ? 135 : 215);
+        dl->AddQuadFilled(pt(-12,-1), pt(9,-2), pt(12,0), pt(-9,1), ink);
+        dl->AddTriangleFilled(pt(-11,0), pt(-12,-5), pt(-6,0), ink);
+        dl->AddQuadFilled(pt(-7,-8), pt(-4,-8), pt(5,0), pt(0,0), ink);
+        dl->AddQuadFilled(pt(-1,0), pt(5,0), pt(-5,8), pt(-9,8), ink);
+        dl->AddLine(pt(11,-4),pt(11,4), IM_COL32(255,210,128,75),u*.6f);
+        dl->AddLine(pt(-4,-8),pt(5,-1), IM_COL32(255,188,96,110),u*.5f);
+    }
+    dl->PopClipRect();
+}
+
 // the backdrop: a dusk sky fading from crimson to near black, with art-deco sunburst rays rising from below
 void DrawBackdrop(ImDrawList* dl, ImVec2 size) {
     ImU32 top = IM_COL32(58, 16, 12, 255), mid = IM_COL32(28, 12, 10, 255), bottom = IM_COL32(10, 7, 6, 255);
@@ -126,11 +261,13 @@ void DrawRule(ImDrawList* dl, float x0, float x1, float y, float fs, float scale
 }
 
 // the selected row: a crimson bar fading to the right, a brass edge on the left
-void DrawHighlight(ImDrawList* dl, ImVec2 a, ImVec2 b, float fs, float scale) {
-    ImU32 l = IM_COL32(150, 30, 22, 235), r = IM_COL32(70, 16, 12, 200);
+void DrawHighlight(ImDrawList* dl, ImVec2 a, ImVec2 b, float fs, float scale, float strength) {
+    ImU32 l = IM_COL32(150, 30, 22, int(235*strength)), r = IM_COL32(70, 16, 12, int(200*strength));
     dl->AddRectFilledMultiColor(a, b, l, r, r, l);
-    dl->AddRectFilled(a, ImVec2(a.x + std::max(2.0f, fs * 0.18f), b.y), kGold);
-    dl->AddLine(ImVec2(a.x, b.y - 1), ImVec2(b.x, b.y - 1), IM_COL32(222, 178, 96, 90), std::max(1.0f, scale));
+    float edge = FullMotion() ? .65f + .35f * strength : 1.f;
+    dl->AddRectFilled(a, ImVec2(a.x + std::max(2.0f, fs * .18f)*edge, b.y), IM_COL32(222,178,96,int(255*strength)));
+    dl->AddLine(ImVec2(a.x, b.y - 1), ImVec2(b.x, b.y - 1), IM_COL32(222, 178, 96, int(90*strength)), std::max(1.0f, scale));
+    Glint(dl, a, {b.x,a.y+std::max(1.f,scale)}, float(std::fmod(ImGui::GetTime(), 3.6)/2.5), fs*7, int(190*strength));
 }
 
 // letter-spaced capitals, centred on x
@@ -153,6 +290,7 @@ void DrawTitle(ImDrawList* dl, ImVec2 p0, ImVec2 p1, float fs, float scale, cons
     float rh = ts * 1.2f, rw = tw / 2 + fs * 1.4f;
     ImVec2 r0(cx - rw, y - ts * 0.1f), r1(cx + rw, y - ts * 0.1f + rh);
     float notch = rh * 0.5f;
+    DrawFlight(dl, {p0.x + fs*.6f,p0.y + fs*.6f}, {p1.x - fs*.6f,p0.y + fs*5.35f}, fs);
     // the ribbon's tails with a notch, then its band
     ImU32 deep = IM_COL32(96, 16, 12, 255), band = IM_COL32(150, 26, 20, 255);
     for (int side = -1; side <= 1; side += 2) {
@@ -173,6 +311,7 @@ void DrawTitle(ImDrawList* dl, ImVec2 p0, ImVec2 p1, float fs, float scale, cons
     dl->AddRect(r0, r1, kGold, 0, 0, std::max(1.0f, scale));
     DrawSpaced(dl, tf, ts, cx + fs * 0.06f, y + fs * 0.08f, kShadow, title, fs * 0.25f);
     DrawSpaced(dl, tf, ts, cx, y, kGold, title, fs * 0.25f);
+    Glint(dl, r0, r1, float(std::fmod(ImGui::GetTime() - motion.opened, 7.0) / 1.35), fs*1.65f, 56);
     DrawSpaced(dl, ImGui::GetFont(), fs * 0.85f, cx, r1.y + fs * 0.45f, kWhite, sub, fs * 0.22f);
 }
 
@@ -190,6 +329,7 @@ const Choice kRender[] = {{50, "50%"},  {75, "75%"},   {100, "100% (native)"}, {
                           {200, "200% (2x supersampling)"}, {300, "300% (3x supersampling)"}};
 const Choice kSharpens[] = {{0, "Off"}, {25, "25%"}, {50, "50%"}, {75, "75%"}, {100, "100%"}};
 const Choice kAniso[] = {{0, "Game default"}, {2, "2x"}, {4, "4x"}, {8, "8x"}, {16, "16x"}};
+const Choice kAnimations[] = {{0, "Off"}, {1, "Reduced"}, {2, "Full"}};
 const Choice kFps[] = {{30, "30 (original)"}, {60, "60"}, {120, "120"}, {144, "144"}, {165, "165"}, {240, "240"}};
 const Choice kFovs[] = {{80, "80%"}, {90, "90%"}, {100, "100% (original)"}, {110, "110%"}, {120, "120%"}, {130, "130%"}};
 const Choice kSways[] = {{0, "Off"}, {25, "25%"}, {50, "50%"}, {75, "75%"}, {100, "100% (original)"}};
@@ -229,8 +369,8 @@ enum Row {
     // CONTROLS
     kCrash, kDevice, kBindings, kFreeCamPage, kKeyPlayer, kMouseMode, kMousePitch, kMouse, kTriggers,
     // DISPLAY
-    kAspect, kDisplayMode, kFpsCounter, kFpsScale, kFrameRate, kHud, kHudScale, kShowHud, kRenderRes, kResolution,
-    kVsync,
+    kAspect, kDisplayMode, kFpsCounter, kFpsScale, kFrameRate, kHud, kHudScale, kTargetMarkers, kShowHud, kRenderRes, kResolution,
+    kVsync, kAnimationsRow,
     // GRAPHICS
     kDumpGame, kDumpCodec, kAntiAlias, kSway, kAliveCam, kAliveMotion, kAliveShake, kDrawDistance, kFov, kModernPage, kSharpen, kFiltering, kTextures,
     kMeshes, kDumpMeshes, kVideoUpscale, kDumpSort, kPacksPage,
@@ -342,7 +482,7 @@ const char* Label(int row) {
         case kSharpen: return "Sharpening";
         case kFiltering: return "Texture filtering";
         case kMeshes: return "Mesh pack";
-        case kPacksPage: return "Download asset packs";
+        case kPacksPage: return "Local refinement";
         case kDumpMeshes: return "Dump meshes";
         case kTextures: return "Texture pack";
         case kDumpSort: return "Sort dumped textures";
@@ -352,10 +492,12 @@ const char* Label(int row) {
         case kDrawDistance: return "Draw distance";
         case kModernPage: return "Advanced graphics";
         case kSubsPage: return "Subtitles";
+        case kAnimationsRow: return "Interface animations";
         case kVsync: return "VSync";
         case kFrameRate: return "Frame rate";
         case kFov: return "Field of view";
         case kHud: return "HUD shape";
+        case kTargetMarkers: return "Modern target markers";
         case kHudScale: return "HUD size";
         case kFpsScale: return "FPS counter size";
         case kShowHud: return "HUD";
@@ -454,7 +596,9 @@ void DrawDumpStrip(ImDrawList* dl, float x0, float x1, float y, float fs, float 
     float by = y + fs * 1.45f, bh = std::max(3.0f, fs * 0.45f), t = std::max(1.0f, scale);
     dl->AddRectFilled(ImVec2(x0, by), ImVec2(x1, by + bh), IM_COL32(30, 18, 12, 220));
     float fill = s.running ? float(s.p) : s.failed ? float(s.p) : 1.0f;
+    fill = motion.bar.To(std::clamp(fill, 0.f, 1.f));
     if (fill > 0) dl->AddRectFilled(ImVec2(x0, by), ImVec2(x0 + (x1 - x0) * fill, by + bh), s.failed ? kAccent : kGold);
+    if (s.running) Glint(dl, {x0,by}, {x0+(x1-x0)*fill,by+bh}, float(std::fmod(now,1.6)/1.6), fs*4, 165);
     dl->AddRect(ImVec2(x0, by), ImVec2(x1, by + bh), kGoldDim, 0, 0, t);
     dl->AddText(ImVec2(x0, by + bh + fs * 0.3f), kGrey, game_dump::Message().c_str());
     dl->PopClipRect();
@@ -526,7 +670,7 @@ const char* Note(int row) {
                    "one that can't run on your card falls back to another. Upscaling instead is on the Advanced graphics page.";
         case kSharpen: return "AMD RCAS sharpening of the final picture, on top of any upscaler.";
         case kFiltering: return "Anisotropic filtering: sharper textures at an angle, like the ground below you.";
-        case kPacksPage: return "Optional mesh replacements and textures with PBR. Download or import archives before starting the game.";
+        case kPacksPage: return "Refine terrain, buildings, aircraft, airships and boats from game textures.";
         case kMeshes: return "Load matching OBJ and RSM files from meshes\\replacement beside RedSkies.exe.";
         case kDumpMeshes: return "Automatically save original 3D meshes as OBJ files in meshes\\dumps during play. Works with Mesh pack off.";
         case kTextures: return "Images in textures\\replacement replace the game's. Save writes the game's to textures\\dumps.";
@@ -558,9 +702,10 @@ const char* Note(int row) {
                 note = "Writes every texture in the game's level files as a PNG into textures\\dumps, and every cutscene into movies\\dumps: as it is (its Bink .bik file) or as lossless MP4 (Dump videos as). Edited copies go into textures\\replacement (same names) and movies\\replacement (as <name>.mp4). " + DumpSizes();
             return note.c_str();
         }
-        case kDrawDistance: return "How far the world is drawn, and its fog pushed back with it. 100% is the original; far settings cost frame rate.";
+        case kDrawDistance: return "Extends world visibility, fog and detail on transparent surfaces such as railings and foliage. 100% uses the original range. Higher settings can reduce performance.";
         case kModernPage: return "Lighting, XeGTAO, reflections, shadows, upscaling, sky, water and HDR.";
         case kSubsPage: return "Subtitles under the speaker's plane or on the screen's edge toward them, captions for sounds and music.";
+        case kAnimationsRow: return "Full adds moving skies, aircraft and sliding panels. Reduced keeps short fades and control feedback. Off makes changes instant.";
         case kVsync: return "Wait for the monitor's refresh. Off can tear.";
         case kFrameRate: return "The game was made for 30. Higher is smoother; set it to your monitor's refresh.";
         case kSway: return "The camera's turbulence sway. Lower it if the motion makes you feel sick.";
@@ -569,6 +714,7 @@ const char* Note(int row) {
         case kAliveShake: return "How hard your guns, rockets, hits, crashes and the afterburner shake the camera.";
         case kFov: return "How much of the world you see. Wider can help with motion sickness.";
         case kHud: return "On wide screens: Fit keeps the HUD and menus in shape, centered. Stretch fills the width.";
+        case kTargetMarkers: return "Draw smooth target brackets, pointers and gunsights at screen resolution. Off uses the original sprites or your texture pack.";
         case kShowHud: return "The game's HUD in missions: the radar, gauges, markers and messages. Off hides them for a clean view; the game's menus still show.";
         case kFpsCounter: return "Frame rate in the corner. F2 shows or hides it in game.";
         case kHudScale:
@@ -652,6 +798,7 @@ std::string Value(int row) {
         case kModernPage:
         case kPacksPage:
         case kSubsPage: return ">";
+        case kAnimationsRow: return kAnimations[IndexOf(kAnimations, s.interface_animations)].label;
         case kVsync: return s.vsync ? "On" : "Off";
         case kFrameRate: return kFps[IndexOf(kFps, frame_rate::Fps())].label;
         case kSway: return kSways[IndexOf(kSways, std::min(frame_rate::g_sway, 100u))].label;
@@ -659,6 +806,7 @@ std::string Value(int row) {
         case kAliveMotion: return kAlives[IndexOf(kAlives, alive_cam::g_motion)].label;
         case kAliveShake: return kAlives[IndexOf(kAlives, alive_cam::g_shake)].label;
         case kFov: return kFovs[IndexOf(kFovs, widescreen::Fov())].label;
+        case kTargetMarkers: return s.modern_target_markers ? "On" : "Off";
         case kHud: return s.fit_hud ? "Fit" : "Stretch";
         case kHudScale:
             std::snprintf(b, sizeof b, s.hud_scale == 100 ? "%u%% (original)" : "%u%%", s.hud_scale);
@@ -734,6 +882,7 @@ void Change(int row, int d) {
         case kVideoUpscale: s.upscale_videos = !s.upscale_videos; break;
         case kDumpCodec: s.dump_video_format = s.dump_video_format ? 0 : 1; break;
         case kDrawDistance: s.draw_distance = Step(kDraws, s.draw_distance, d); break;
+        case kAnimationsRow: s.interface_animations = Step(kAnimations, s.interface_animations, d); break;
         case kVsync: s.vsync = !s.vsync; break;
         case kFrameRate: frame_rate::g_fps = Step(kFps, frame_rate::Fps(), d); break;
         case kSway: frame_rate::g_sway = Step(kSways, std::min(frame_rate::g_sway, 100u), d); break;
@@ -741,6 +890,7 @@ void Change(int row, int d) {
         case kAliveMotion: alive_cam::g_motion = Step(kAlives, alive_cam::g_motion, d); break;
         case kAliveShake: alive_cam::g_shake = Step(kAlives, alive_cam::g_shake, d); break;
         case kFov: widescreen::g_fov = Step(kFovs, widescreen::Fov(), d); break;
+        case kTargetMarkers: s.modern_target_markers = !s.modern_target_markers; break;
         case kHud: s.fit_hud = !s.fit_hud; break;
         case kHudScale: s.hud_scale = std::clamp(s.hud_scale + uint32_t(d * 10), 50u, 200u); break;
         case kFpsScale: s.overlay_scale = std::clamp(s.overlay_scale + uint32_t(d * 25), 50u, 300u); break;
@@ -852,7 +1002,7 @@ void DrawArrow(ImDrawList* dl, ImVec2 c, float s, int dir, ImU32 col) {
 // the value right-aligned at `right`, vertically centred on cy. Returns where it starts; *back_x: a click left of it
 // steps back (the picker's left arrow), else -FLT_MAX
 float DrawValue(ImDrawList* dl, float right, float cy, const std::string& v, Kind kind, bool sel, ImU32 text_col,
-                float fs, float scale, float* back_x = nullptr) {
+                float fs, float scale, int row, float* back_x, float level = -1.f) {
     float t = std::max(1.0f, scale);
     if (back_x) *back_x = -FLT_MAX;
     ImVec2 ts = ImGui::CalcTextSize(v.c_str());
@@ -862,7 +1012,7 @@ float DrawValue(ImDrawList* dl, float right, float cy, const std::string& v, Kin
             float w = fs * 2.3f, h = fs * 1.15f, x1 = right, x0 = x1 - w, y0 = cy - h / 2, r = h / 2;
             dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y0 + h), on ? IM_COL32(150, 30, 22, 255) : IM_COL32(24, 15, 11, 255), r);
             dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y0 + h), on ? kGold : sel ? kGoldDim : IM_COL32(90, 68, 44, 255), r, 0, t);
-            float kx = on ? x1 - r : x0 + r;
+            float kx = x0 + r + (w-h)*motion.Row(row).knob.To(on ? 1.f : 0.f);
             dl->AddCircleFilled(ImVec2(kx, cy), r - std::max(2.0f, fs * 0.16f), on ? kWhite : IM_COL32(120, 100, 76, 255));
             const char* word = on ? "On" : "Off";
             float ww = ImGui::CalcTextSize(word).x;
@@ -878,6 +1028,11 @@ float DrawValue(ImDrawList* dl, float right, float cy, const std::string& v, Kin
             DrawArrow(dl, ImVec2(x0 + aw / 2 + fs * 0.1f, cy), fs * 0.55f, -1, ac);
             DrawArrow(dl, ImVec2(x1 - aw / 2 - fs * 0.1f, cy), fs * 0.55f, 1, ac);
             dl->AddText(ImVec2((x0 + x1 - ts.x) / 2, cy - fs / 2), text_col, v.c_str());
+            if (level >= 0.f) {
+                float progress = motion.Row(row).level.To(level);
+                float lo = x0 + aw, hi = x1 - aw, y = y0 + h - t;
+                dl->AddLine({lo,y}, {lo + (hi-lo)*progress,y}, sel ? kGold : kGoldDim, 2*t);
+            }
             if (back_x) *back_x = x0 + aw + fs * 0.3f;
             return x0;
         }
@@ -899,7 +1054,8 @@ float DrawValue(ImDrawList* dl, float right, float cy, const std::string& v, Kin
 
 // a row's background: the selected one highlighted, the others on faint alternate stripes for the eye to follow
 void DrawRowBack(ImDrawList* dl, ImVec2 a, ImVec2 b, bool sel, bool hover, int stripe, float fs, float scale) {
-    if (sel) DrawHighlight(dl, a, b, fs, scale);
+    float focus = motion.Row(stripe).focus.To(sel ? 1.f : 0.f);
+    if (focus > .01f || sel) DrawHighlight(dl, a, b, fs, scale, sel ? .4f + .6f*focus : .6f*focus);
     else if (hover) dl->AddRectFilled(a, b, IM_COL32(255, 220, 160, 14));
     else if (stripe & 1) dl->AddRectFilled(a, b, IM_COL32(255, 220, 160, 6));
 }
@@ -934,6 +1090,7 @@ struct PageOpt {
     bool restart = false;  // in game: takes effect at the next start
     bool action = false;   // a button: its value drawn as text, Enter or a click acts
     int row = -1;          // a launcher row: its note is read each frame (some say what is going on)
+    std::function<float()> level = {};
 };
 
 PageOpt Toggle(const char* section, const char* label, const char* note, bool& v) {
@@ -958,7 +1115,13 @@ PageOpt Steps(const char* section, const char* label, const char* note, uint32_t
         }
         v = values[(i + values.size() + size_t(d + int(values.size()))) % values.size()];
     };
-    return {section, label, note, shown, step};
+    PageOpt opt{section, label, note, shown, step};
+    if (named.empty() && values.size() > 2 && values.front() < values.back()) {
+        opt.level = [&v, lo = float(values.front()), hi = float(values.back())] {
+            return std::clamp((float(v) - lo) / (hi - lo), 0.f, 1.f);
+        };
+    }
+    return opt;
 }
 std::vector<uint32_t> Range(uint32_t lo, uint32_t hi, uint32_t step) {
     std::vector<uint32_t> r;
@@ -1070,7 +1233,7 @@ std::vector<PageOpt> ModernOptions() {
     }
     o.push_back(Steps(automatic ? "LIGHTING" : nullptr, "AO / GI resolution", "Smaller fractions reduce GPU work.", s.rt_light_divisor, {2,3,4}, "1/%u"));
     o.push_back(Toggle(nullptr, automatic ? "Sun shadows" : raster ? "Cascaded sun shadows" : "DXR sun shadows",
-        automatic ? "F4 toggles sun shadows." : raster ? "Three stabilized shadow maps for opaque geometry. F4 toggles sun shadows." : "Ray traced sun shadows. F4 toggles sun shadows.", s.rt_shadows));
+        automatic ? "Shared by DXR and Raster. F4 toggles sun shadows for both modes." : raster ? "Four stabilized shadow maps cover nearby objects and distant terrain. F4 toggles shadows in both modes." : "Ray traced sun shadows. F4 toggles sun shadows.", s.rt_shadows));
     o.push_back(Steps(nullptr, "Sun shadow strength", "Controls shadow darkness.", s.rt_shadow_strength, Range(0,100,5), "%u%%"));
     o.push_back(Toggle(nullptr, automatic ? "Soft sun shadows" : raster ? "PCSS soft shadows" : "Soft sun shadows", "Widen the penumbra as the blocker moves away from the receiving surface.", s.rt_soft_shadows));
     o.push_back(Steps(nullptr, "Sun size for shadows", "A larger sun creates softer shadow edges.", s.rt_shadow_sun_size, Range(25,400,25), "%u%%"));
@@ -1122,6 +1285,8 @@ std::vector<PageOpt> ModernOptions() {
     o.push_back(Steps(nullptr, "Light halos", "With effect lights: lamps, searchlights and fires glow through fog and haze, most at night.", s.light_halos, Range(0, 200, 25), "%u%%", {{0, "Off"}}));
     o.push_back(Toggle(nullptr, "Explosion shockwaves", "With effect lights: an explosion sends out a ring of bent air.", s.shockwaves));
     o.push_back(Toggle(nullptr, "Explosion debris", "With effect lights: explosions throw sparks and embers and leave smoke that lingers in the wind; burning wrecks smoke.", s.explosion_debris));
+    o.push_back(Toggle(nullptr, "Debris physics", "Fragments and casings bounce off nearby surfaces and each other, drift in wind and aircraft wakes, and splash and sink in the sea. Water spray controls splash visuals.", s.debris_physics));
+    o.push_back(Steps(nullptr, "Debris lifetime", "How long new fragments, ejected casings and extra explosion particles last. 1x restores original timing. Higher values can fill the particle pool sooner.", s.debris_lifetime, Range(1, 10, 1), "%ux", {}));
     o.push_back(Steps(nullptr, "Debris amount", "How many sparks, embers and smoke puffs each explosion and fire gives.", s.debris_amount, Range(25, 200, 25), "%u%%", {}));
     o.push_back(Toggle("CAMERA AND LIGHT", "Motion blur", "The world blurs with the camera's speed and turns. The plane you follow stays sharp.", s.motion_blur));
     o.push_back(Steps(nullptr, "Motion blur strength", "", s.motion_blur_strength, Range(0, 200, 25), "%u%%"));
@@ -1142,7 +1307,7 @@ std::vector<PageOpt> ModernOptions() {
     o.push_back(Steps(nullptr, "Region grade strength", "", s.region_grade_strength, Range(0, 100, 10), "%u%%"));
     o.push_back(Toggle("SURFACES AND WEATHER", "Surface detail", "Relief from the textures themselves: rock, ground, buildings and panels catch the sun on one side and shade on the other.", s.surface_detail));
     o.push_back(Steps(nullptr, "Surface detail strength", "", s.surface_detail_strength, Range(0, 200, 25), "%u%%"));
-    o.push_back(Toggle(nullptr, "Material maps (PBR)", "With a texture pack that has material maps (<name>_rs images, made with pbrtools): its textures get real bumps lit by the sun and sky, a sun highlight sized by their roughness, and metal that reflects. Textures without one keep Surface detail. Needs Texture pack on.", s.material_maps));
+    o.push_back(Toggle(nullptr, "Material maps (PBR)", "Enable local or manual material maps. See Graphics > Local refinement > Materials to build maps and tune roughness and metallic response.", s.material_maps));
     o.push_back(Steps(nullptr, "Material bumps", "", s.material_bumps, Range(0, 200, 25), "%u%%"));
     o.push_back(Steps(nullptr, "Material shine", "", s.material_shine, Range(0, 200, 25), "%u%%"));
     o.push_back(Toggle(nullptr, "Smoke lighting", "Smoke and dust lit by the sun: bright edges on its side, darker cores, glowing when you look toward the sun.", s.smoke_lighting));
@@ -1151,7 +1316,8 @@ std::vector<PageOpt> ModernOptions() {
     o.push_back(Toggle(nullptr, "Exhaust heat haze", "The air shimmers behind the planes' engines.", s.exhaust_haze));
     o.push_back(Toggle(nullptr, "Contrails", "Vapour trails from the wingtips of planes flying through clouds (needs the modern sky's clouds).", s.contrails));
     o.push_back(Toggle(nullptr, "Wingtip vapour", "With contrails: subtle wingtip condensation inside smoke and visible terrain mist as well as clouds. No vapour in clear air or merely because a plane is low over water.", s.vapour_trails));
-    o.push_back(Steps(nullptr, "Foliage sway", "Animates identified cutout vegetation in the wind. 0% is off; 200% doubles the amplitude, subject to a near-camera safety limit.", s.foliage_sway, Range(0, 200, 25), "%u%%", {{0, "Off"}}));
+    o.push_back(Toggle(nullptr, "Grass and moss", "Grow grass on green terrain and moss on rock. Follows normal and LOD model quality, weather, foliage sway and aircraft wakes. No mesh rebuild needed.", s.ground_cover));
+    o.push_back(Steps(nullptr, "Foliage sway", "Animates grass and cutout vegetation in the wind. 0% is off; 200% doubles the amplitude, subject to a near-camera safety limit.", s.foliage_sway, Range(0, 200, 25), "%u%%", {{0, "Off"}}));
     o.push_back({nullptr, "Foliage status", "Count of animated vegetation draws in the last frame. Zero is normal when no identified foliage is visible or sway is off.",
                  [] {
                      if (!g_in_game) return std::string("Shown in game");
@@ -1209,7 +1375,7 @@ std::vector<PageOpt> ModernOptions() {
     o.push_back(Steps(nullptr, "GPU effects budget", "Target combined measured RT, sky, water and dynamic-light GPU cost, not total frame time.", s.effects_gpu_budget, {4, 6, 8, 10, 12, 16, 20, 24}, "%u ms"));
     o.push_back(Steps("PERFORMANCE", "Aircraft effects distance", "Track nearby craft for modern contrails and air wakes. Lower reduces CPU work; distant trails may disappear.", s.effects_distance, {500, 1000, 1500, 2000, 3000}, "%u"));
     o.push_back(Toggle(nullptr, "Moving scenery airflow", "Allow nearby moving rigid assets outside the unit list to stir the air. Off keeps known aircraft and airship units only.", s.air_asset_wakes));
-    o.push_back(Steps(nullptr, "Atmospheric wake budget", "Maximum local wake capsules shared by clouds, fog banks and particles. Lower reduces shader work.", s.air_wake_budget, {4, 8, 12}, "%u"));
+    o.push_back(Steps(nullptr, "Atmospheric wake budget", "Maximum local wake capsules shared by grass, clouds, fog banks and particles. Lower reduces shader work.", s.air_wake_budget, {4, 8, 12}, "%u"));
     o.push_back(Steps(nullptr, "Vapour and spray budget", "Maximum visible contrail and water spray segments. Lower reduces full-screen shader work.", s.effects_segments, {8, 16, 24, 48, 96}, "%u"));
     o.push_back(Steps(nullptr, "Shore collection interval", "Collect coastal geometry every N rendered frames, not every draw every frame. Higher reduces CPU work but takes longer to discover newly visible coast.", s.coast_collect_interval, {1, 2, 4, 8}, "%u frames"));
     o.push_back(Toggle(nullptr, "Coastal simulation", "GPU shallow-water currents and persistent foam. Off retains FFT ocean and analytical shoreline breakers.", s.coastal_simulation));
@@ -1294,8 +1460,8 @@ struct Tab {
 const std::vector<Tab>& Tabs() {
     static const std::vector<Tab> t = {
         {"Game", {kGame, kAddToSteam, kLauncherAtStart, kReset, kQuit}},
-        {"Display", {kDisplayMode, kResolution, kAspect, kShowHud, kHud, kHudScale, kRenderRes, kFrameRate, kVsync,
-                     kFpsCounter, kFpsScale}},
+        {"Display", {kDisplayMode, kResolution, kAspect, kShowHud, kHud, kHudScale, kTargetMarkers, kRenderRes, kFrameRate, kVsync,
+                     kFpsCounter, kFpsScale, kAnimationsRow}},
         {"Graphics", {kModernPage, kAntiAlias, kSharpen, kFiltering, kDrawDistance, kFov, kSway, kAliveCam, kAliveMotion, kAliveShake, kTextures,
                       kMeshes, kPacksPage, kDumpMeshes, kVideoUpscale, kDumpGame, kDumpCodec, kDumpSort}},
         {"Controls", {kDevice, kBindings, kKeyPlayer, kMouseMode, kMouse, kMousePitch, kTriggers, kCrash, kFreeCamPage}},
@@ -1324,77 +1490,111 @@ std::vector<PageOpt> CampaignOptions() {
     return options;
 }
 
-// Optional packs are installed only before boot: the renderer must not read a directory during its swap.
-std::string PackProgress() {
-    using namespace asset_packs;
-    auto st = Status();
-    switch (st.phase) {
-        case Phase::Idle: return "Ready";
-        case Phase::Downloading:
-            if (st.total) return std::to_string(int(std::min(100.0, 100.0 * double(st.received) / double(st.total)))) + "% - " + SizeText(st.received) + " / " + SizeText(st.total);
-            return SizeText(st.received) + " downloaded";
-        case Phase::Checking: return "Checking...";
-        case Phase::Extracting: return "Extracting...";
-        case Phase::Installing: return "Installing...";
-        case Phase::Done: return "Installed";
-        case Phase::Failed: return "Failed - see below";
-    }
-    return {};
+
+void BrowseModel(std::string& name) {
+    auto models = app::ExeDir() / "models";
+    std::error_code ec;
+    std::filesystem::create_directories(models, ec);
+    wchar_t file[32768]{};
+    OPENFILENAMEW of{sizeof(of)};
+    of.hwndOwner = g_hwnd;
+    of.lpstrInitialDir = models.c_str();
+    of.lpstrTitle = L"Choose a trusted image model from the Red Skies models folder";
+    of.lpstrFilter = L"Image models\0*.onnx;*.pth;*.pt;*.safetensors\0";
+    of.lpstrFile = file;
+    of.nMaxFile = 32768;
+    of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&of)) return;
+    std::filesystem::path chosen(file);
+    if (std::filesystem::equivalent(chosen.parent_path(), models, ec))
+        name = Utf8(chosen.filename());
+    else
+        MessageBoxW(g_hwnd, L"Place your model in the models folder beside RedSkies.exe first.", L"Red Skies", MB_OK);
+    g_input_cooldown = 15;
 }
-void StartPack(asset_packs::Pack pack, bool local) {
-    if (g_in_game || asset_packs::Busy()) return;
-    if (game_dump::Running()) {
-        MessageBoxW(g_hwnd, L"Stop the texture/video dump before installing an asset pack.", L"Red Skies", MB_OK | MB_ICONINFORMATION);
-        g_wait_release = true;
-        return;
-    }
-    std::filesystem::path archive;
-    if (local) {
-        wchar_t file[32768]{};
-        OPENFILENAMEW of{sizeof(of)};
-        of.hwndOwner = g_hwnd;
-        of.lpstrFilter = L"Asset archives (*.zip;*.7z;*.rar)\0*.zip;*.7z;*.rar\0All files\0*.*\0";
-        of.lpstrFile = file;
-        of.nMaxFile = DWORD(std::size(file));
-        of.lpstrTitle = L"Choose the downloaded Red Skies asset pack";
-        of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-        bool picked = GetOpenFileNameW(&of) != 0;
-        g_wait_release = true;
-        ImGui::GetIO().ClearEventsQueue();
-        ImGui::GetIO().ClearInputKeys();
-        ImGui::GetIO().ClearInputMouse();
-        if (!picked) return;
-        archive = file;
-    }
-    if (MessageBoxW(g_hwnd,
-        L"Install this optional pack? Existing files with matching asset keys will be replaced; unrelated files are kept.\n\n"
-        L"Keep enough disk space for the archive and its extracted files. Only install archives you trust.",
-        L"Red Skies - optional asset packs", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES)
-        asset_packs::Start(pack, archive);
-    g_wait_release = true;
-}
+
 std::vector<PageOpt> PackOptions() {
-    using asset_packs::Pack;
     auto& s = app::Get();
     std::vector<PageOpt> o;
-    o.push_back(Toggle("Packs", "Mesh replacements", "Enable installed OBJ/RSM replacements and mesh metadata.", s.custom_meshes));
-    o.push_back(Toggle(nullptr, "Texture replacements", "Enable installed PNG/DDS texture replacements.", s.custom_textures));
-    o.push_back(Toggle(nullptr, "Material maps (PBR)", "Enable matching _rs material maps. Requires texture replacements.", s.material_maps));
-    if (g_in_game) {
-        o.push_back({nullptr, "Install optional packs", "Exit the game and open the pre-game launcher (RedSkies.exe --launcher). Installing before boot avoids changing assets while they are being rendered.",
-                     [] { return std::string("Pre-game launcher"); }, [](int) {}, false, true});
-        return o;
-    }
-    auto ready = [] { return std::string(asset_packs::Busy() ? "Busy" : "Download"); };
-    auto local = [] { return std::string(asset_packs::Busy() ? "Busy" : "Browse..."); };
-    o.push_back({nullptr, "Download mesh pack", "Download Zeneric's mesh replacements from Google Drive and install to meshes/replacement beside RedSkies.exe.", ready, [](int) { StartPack(Pack::Meshes, false); }, false, true});
-    o.push_back({nullptr, "Download textures + PBR", "Download Zeneric's replacement textures and material maps from Google Drive; install to textures/replacement beside RedSkies.exe.", ready, [](int) { StartPack(Pack::Textures, false); }, false, true});
-    o.push_back({nullptr, "Install mesh archive from file", "Choose a trusted mesh ZIP, 7z or RAR already downloaded to your PC.", local, [](int) { StartPack(Pack::Meshes, true); }, false, true});
-    o.push_back({nullptr, "Install texture archive from file", "Choose a trusted texture/PBR ZIP, 7z or RAR already downloaded to your PC.", local, [](int) { StartPack(Pack::Textures, true); }, false, true});
-    o.push_back({nullptr, "Open mesh download page", "If Google Drive requires browser confirmation, download manually and use Install mesh archive from file.", [] { return std::string("Open"); }, [](int) { ShellExecuteW(g_hwnd, L"open", L"https://drive.google.com/file/d/1X1_m_gFlclwi-FTThhgcoydqnrSYLuSp/view?usp=sharing", nullptr, nullptr, SW_SHOWNORMAL); }, false, true});
-    o.push_back({nullptr, "Open texture download page", "If Google Drive requires browser confirmation, download manually and use Install texture archive from file.", [] { return std::string("Open"); }, [](int) { ShellExecuteW(g_hwnd, L"open", L"https://drive.google.com/file/d/1qUoh5kB0__B4w8zE8b-AdBAzVJjFKAp0/view?usp=sharing", nullptr, nullptr, SW_SHOWNORMAL); }, false, true});
-    o.push_back({nullptr, "Installation status", "Download and extraction status. Installation enables the corresponding settings automatically.", [] { return PackProgress(); }, [](int) {}, false, true});
-    o.push_back({nullptr, "Cancel download", "Stop a download. Extraction and installation must finish before leaving this page.", [] { return std::string(asset_packs::Status().phase == asset_packs::Phase::Downloading ? "Cancel" : "Unavailable"); }, [](int) { asset_packs::Cancel(); }, false, true});
+    o.push_back(Toggle("Meshes", "Use refined meshes", "Apply presets to player and AI aircraft, airships, boats, buildings and terrain. Props and animals retain their original meshes. Enable Mesh pack under Graphics. Loose OBJ edits win.", s.local_meshes));
+    const std::vector<std::pair<uint32_t, const char*>> names = {{0,"Low"}, {1,"Medium"}, {2,"High"}, {3,"Off"}};
+    auto normal = Steps(nullptr, "Normal models", "Detail used nearby, or everywhere with LOD models off. Built presets switch without rebuilding.",
+                        s.mesh_quality, {0, 1, 2}, "%u", names);
+    normal.change = [&s, change = normal.change](int d) {
+        change(d);
+        if (s.mesh_lod_quality >= s.mesh_quality) s.mesh_lod_quality = 3;
+        g_page_dirty = true;
+    };
+    o.push_back(std::move(normal));
+    std::vector<uint32_t> lod{3};
+    for (uint32_t q = 0; q < s.mesh_quality; ++q) lod.push_back(q);
+    o.push_back(Steps(nullptr, "LOD models", "Choose a lower preset for distant models. Low normal models have no lower preset. Missing LOD sections keep normal detail.",
+                      s.mesh_lod_quality, lod, "%u", names));
+    auto distances = Range(50, 2000, 50);
+    for (uint32_t d = 2250; d <= 20000; d += 250) distances.push_back(d);
+    o.push_back(Steps(nullptr, "LOD switch distance", "Distance to the model in game units. Normal models end where LOD models begin. Graphics draw distance controls overall visibility.",
+                      s.mesh_lod_distance, distances, "%u"));
+    o.push_back({nullptr, "Refine game meshes", "Scan original textures and refine all supported models. Builds missing or older presets first. Otherwise rebuilds normal detail. Keep this menu open.",
+                 [&s] {
+                     auto ready = [](uint32_t q) {
+                         static constexpr const char* dirs[] = {"low", "medium", "high"};
+                         std::error_code ec;
+                         const auto path = app::ExeDir() / "meshes/replacement/_local" / dirs[q];
+                         return std::filesystem::is_regular_file(path / "local.rsp", ec) &&
+                                std::filesystem::is_regular_file(path / "ModelDetails.csv", ec) &&
+                                std::filesystem::is_regular_file(path / "OriginalModels.csv", ec);
+                     };
+                     const bool have = ready(s.mesh_quality) && (s.mesh_lod_quality >= s.mesh_quality || ready(s.mesh_lod_quality));
+                     return std::string(have ? "Rebuild normal" : "Build / update");
+                 }, [](int) { asset_packs::Start(true); }, false, true});
+    o.push_back(Toggle("Textures", "Texture replacements", "Use manual and generated PNG or DDS files.", s.custom_textures));
+    o.push_back(Toggle(nullptr, "Use processed textures", "Prefer generated images for matching keys. Off uses manual replacements only.", s.local_textures));
+    o.push_back(Toggle(nullptr, "Delete source PNGs", "After conversion, permanently delete each PNG once its DDS is verified. Includes replacement PNGs loaded during play. Turn off to keep originals.", s.delete_source_pngs));
+    o.push_back({nullptr, "Open generated folder", "Place custom PNGs here, including subfolders. Use a texture key in the name for in-game replacements.",
+                 [] { return std::string("Open"); }, [](int) {
+                     auto dir = app::ExeDir() / "textures/replacement/generated";
+                     std::error_code ec;
+                     std::filesystem::create_directories(dir, ec);
+                     if (!ec) ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                 }, false, true});
+    o.push_back({nullptr, "Convert PNGs to BC7 DDS", "Convert the generated folder without AI or material tools. Rounds dimensions up to multiples of four. Existing DDS files are protected.",
+                 [] { return std::string("Convert"); }, [](int) { asset_packs::ConvertPngs(); }, false, true});
+    o.push_back({nullptr, "Open models folder", "Place trusted ONNX or Spandrel image models here. Use Left and Right on either stage to scan and select.",
+                 [] { return std::string("Open"); }, [](int) {
+                     auto path = app::ExeDir() / "models";
+                     std::error_code ec;
+                     std::filesystem::create_directories(path, ec);
+                     ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                 }, false, true});
+    auto stage = [&](const char* label, const char* browse, std::string& name) {
+        o.push_back({nullptr, label, "Left and Right browse models. Off skips this step. Select only trusted image models.",
+                     [&name] { return name.empty() ? std::string("Off") : name; },
+                     [&name](int d) { asset_packs::Cycle(name, d); }});
+        o.push_back({nullptr, browse, "Choose a model from the models folder beside RedSkies.exe.",
+                     [] { return std::string("Browse..."); }, [&name](int) { BrowseModel(name); }, false, true});
+    };
+    stage("1. Clean", "Browse cleaning models", s.clean_model);
+    stage("2. Upscale", "Browse upscaling models", s.upscale_model);
+    o.push_back({nullptr, "Process game textures", "Replaces matching filenames in generated, including subfolders. Keep the menu open. Repeat with the same models to resume.",
+                 [] { return std::string("Build"); }, [](int) { asset_packs::Start(false); }, false, true});
+    o.push_back({ "Materials", "Build local materials", "Build normal, roughness and metal maps. Replaces matching filenames under generated. Enables local materials and turns off Normals only.",
+                  [] { return std::string("Build"); }, [](int) { asset_packs::Start(false, true); }, false, true});
+    o.push_back(Toggle(nullptr, "Build from replacements", "When building, use matching replacement PNG or DDS files. Missing images use the original game. Rebuild after changing.", s.material_replacements));
+    o.push_back(Toggle(nullptr, "Use local materials", "Prefer generated maps over manual maps. Works with original and replaced colors. Requires Material lighting and Normals only off.", s.local_materials));
+    o.push_back(Toggle(nullptr, "Material lighting", "Light eligible opaque surfaces using their local or manual material maps.", s.material_maps));
+    o.push_back(Steps(nullptr, "Metallic scale", "Adjust how strongly exposed metal reflects. Zero treats surfaces as dielectric.", s.metal_scale, Range(0, 200, 10), "%u%%"));
+    o.push_back(Steps(nullptr, "Roughness scale", "Lower for sharper highlights, higher for a matte surface.", s.roughness_scale, Range(0, 200, 10), "%u%%"));
+    o.push_back(Steps(nullptr, "Bump strength", "", s.material_bumps, Range(0, 200, 25), "%u%%"));
+    o.push_back(Steps(nullptr, "Shine", "", s.material_shine, Range(0, 200, 25), "%u%%"));
+    o.push_back(Toggle("Parallax", "Parallax occlusion mapping", "Trace relief from the active texture on nearby opaque surfaces. Works without material maps. Can distort painted markings.", s.pom));
+    o.push_back(Steps(nullptr, "Depth", "Height as a fraction of a texture repeat. Start low to limit stretching.", s.pom_depth, Range(0, 8, 1), "%u%%"));
+    o.push_back(Steps(nullptr, "Maximum steps", "More samples improve grazing angles and cost GPU time.", s.pom_steps, {8, 16, 24, 32, 48}, "%u"));
+    o.push_back(Toggle(nullptr, "Invert parallax height", "Treat darker pixels as raised instead of bright pixels.", s.pom_invert));
+    o.push_back(Toggle("Normals", "Normals only", "Derive normals from original or replacement surface textures in real time. Bypasses PBR maps. Enable Surface detail below.", s.normal_only));
+    o.push_back(Toggle(nullptr, "Surface detail", "Enable texture-derived lighting on opaque world surfaces.", s.surface_detail));
+    o.push_back(Steps(nullptr, "Strength", "Controls the slope of the derived normals.", s.surface_detail_strength, Range(0, 200, 25), "%u%%"));
+    o.push_back(Steps(nullptr, "Sample radius", "Normals only. Larger radii emphasize broader features.", s.normal_radius, {1,2,3,4}, "%u px"));
+    o.push_back(Toggle(nullptr, "Invert height", "Normals only. Treat dark areas as raised.", s.normal_invert));
     return o;
 }
 
@@ -1455,6 +1655,7 @@ int TabOf(int row) {
 // how a main panel row's value is drawn
 Kind KindOf(int row) {
     switch (row) {
+        case kAnimationsRow: return Kind::Choice;
         case kModernPage:
         case kPacksPage:
         case kSubsPage:
@@ -1507,7 +1708,7 @@ int DrawTabStrip(ImDrawList* dl, float x0, float x1, float y, float h, const std
         if (on) {
             dl->AddRectFilledMultiColor(a, b, IM_COL32(150, 30, 22, 235), IM_COL32(150, 30, 22, 235),
                                         IM_COL32(90, 18, 14, 235), IM_COL32(90, 18, 14, 235));
-            dl->AddRectFilled(ImVec2(a.x, b.y - std::max(2.0f, fs * 0.16f)), b, kGold);
+
         } else if (hover) {
             dl->AddRectFilled(a, b, IM_COL32(255, 220, 160, 18));
         }
@@ -1520,6 +1721,11 @@ int DrawTabStrip(ImDrawList* dl, float x0, float x1, float y, float h, const std
         dl->PopClipRect();
         if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !on) clicked = i;
     }
+    float left = x0;
+    for (int i = 0; i < cur && i < n; ++i) left += w[size_t(i)];
+    if (cur >= 0 && cur < n)
+        dl->AddRectFilled({motion.left.To(left), y+h-std::max(2.f, fs*.16f)},
+                          {motion.right.To(left+w[size_t(cur)]), y+h}, kGold);
     return clicked;
 }
 
@@ -1537,10 +1743,17 @@ void DrawBigButton(ImDrawList* dl, float x1, float y, float h, const char* label
     bool on = sel || hover;
     ImU32 top = ready ? (on ? IM_COL32(190, 44, 30, 255) : IM_COL32(150, 30, 22, 255)) : IM_COL32(70, 40, 30, 255);
     ImU32 bot = ready ? (on ? IM_COL32(120, 22, 16, 255) : IM_COL32(90, 18, 14, 255)) : IM_COL32(40, 24, 18, 255);
-    if (on && ready) {  // a soft glow
-        float pulse = 0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 3.0f);
+    float glow = motion.button.To(on && ready ? 1.f : 0.f);
+    bool held = hover && ImGui::IsMouseDown(ImGuiMouseButton_Left);
+    float inset = motion.press.To(ready && (held || motion.closing >= 0) ? 1.f : 0.f);
+    if (FullMotion()) {
+        a.x += fs*.12f*inset; b.x -= fs*.12f*inset;
+        a.y += fs*.15f*inset; b.y -= fs*.05f*inset;
+    }
+    if (glow > .01f) {
+        float pulse = FullMotion() ? .5f + .5f * std::sin(float(ImGui::GetTime()) * 3.f) : .5f;
         dl->AddRect(ImVec2(a.x - fs * 0.25f, a.y - fs * 0.25f), ImVec2(b.x + fs * 0.25f, b.y + fs * 0.25f),
-                    IM_COL32(222, 178, 96, int(60 + 80 * pulse)), fs * 0.3f, 0, t1 * 2);
+                    IM_COL32(222, 178, 96, int((60 + 80 * pulse)*glow)), fs * 0.3f, 0, t1 * 2);
     }
     dl->AddRectFilledMultiColor(a, b, top, top, bot, bot);
     dl->AddRect(a, b, on ? kGold : kGoldDim, 0, 0, t1 * 2);
@@ -1616,7 +1829,7 @@ void DrawTabbedPage(float scale) {
     const int ntabs = int(pg.tabs.size());
     const bool main_menu = g_page == Page::Game;
 
-    bool input = !g_wait_release;
+    bool input = !g_wait_release && motion.closing < 0;
     if (g_wait_release && !AnyKeyDown()) g_wait_release = false;
     auto pressed = [input](ImGuiKey a, ImGuiKey b, ImGuiKey c) {
         return input && (ImGui::IsKeyPressed(a, true) || ImGui::IsKeyPressed(b, true) || ImGui::IsKeyPressed(c, true));
@@ -1666,24 +1879,23 @@ void DrawTabbedPage(float scale) {
     const float fs = ImGui::GetFontSize(), pad = fs * 1.6f;
     ImVec2 p0, p1;
     PanelRect(p0, p1);
+    motion.Layout(int(g_page), g_ptab, p0, p1);
     g_panel0 = p0, g_panel1 = p1;
     DrawPanel(dl, p0, p1, fs, scale);
     const char* sub = g_page == Page::Modern    ? "ADVANCED GRAPHICS"
                       : g_page == Page::Game    ? (free_cam::Paused() ? "SETTINGS  -  PAUSED" : "SETTINGS")
                       : g_page == Page::FreeCam ? "FREE CAMERA"
                       : g_page == Page::Campaign ? "CAMPAIGN MISSIONS"
-                      : g_page == Page::Packs ? "OPTIONAL ASSET PACKS"
+                      : g_page == Page::Packs ? "LOCAL REFINEMENT"
                                                 : "SUBTITLES";
     DrawTitle(dl, p0, p1, fs, scale, "RED SKIES", sub);
     const float x0 = p0.x + pad, x1 = p1.x - pad;
     const float tab_y = p0.y + fs * 5.6f, tab_h = fs * 2.1f;
-    if (int t = DrawTabStrip(dl, x0, x1, tab_y, tab_h, pg.names, g_ptab, input, fs, scale); t >= 0) {
-        go_tab(t);
-        return;  // the new tab's rows from the next frame
-    }
+    // Finish painting this tab before switching, so a click never shows an empty panel.
+    const int clickedTab = DrawTabStrip(dl, x0, x1, tab_y, tab_h, pg.names, g_ptab, input, fs, scale);
     const float foot_h = fs * 3.0f, foot_y = p1.y - pad * 0.6f - foot_h;
     UpdateDumpStrip();
-    const bool pack_page = g_page == Page::Packs && !g_in_game;
+    const bool pack_page = g_page == Page::Packs;
     const float strip_h = pack_page ? fs * 3.4f : DumpStripHeight(fs), note_h = fs * 5.4f;
     const float note_y = foot_y - fs * 0.6f - note_h, strip_y = note_y - strip_h;
     const float list_y0 = tab_y + tab_h + fs * 0.6f, list_y1 = strip_y - fs * 0.4f;
@@ -1710,9 +1922,9 @@ void DrawTabbedPage(float scale) {
         ImU32 col = on ? kWhite : kGrey;
         dl->AddText(ImVec2(x0, cy - fs / 2), col, o.label);
         std::string v = o.value();
-        Kind kind = o.action ? Kind::Text : KindOfValue(v);
+        Kind kind = o.action ? Kind::Text : o.row == kAnimationsRow ? Kind::Choice : KindOfValue(v);
         float back_x = -FLT_MAX;
-        float vx = DrawValue(dl, b.x - fs * 0.6f, cy, v, kind, on, kind == Kind::Text ? kGold : col, fs, scale, &back_x);
+        float vx = DrawValue(dl, b.x - fs * 0.6f, cy, v, kind, on, kind == Kind::Text ? kGold : col, fs, scale, i, &back_x, o.level ? o.level() : -1.f);
         if (g_in_game && o.restart) {
             const char* tag = "next start";
             dl->AddText(ImVec2(vx - ImGui::CalcTextSize(tag).x - fs, cy - fs / 2), kGoldDim, tag);
@@ -1741,18 +1953,13 @@ void DrawTabbedPage(float scale) {
                                         : "Back to the launcher.";
     }
     if (pack_page) {
-        auto st = asset_packs::Status();
-        auto color = st.phase == asset_packs::Phase::Failed ? kAccent : kGold;
-        std::string head = std::string(st.phase == asset_packs::Phase::Idle ? "Asset packs" : st.pack == asset_packs::Pack::Meshes ? "Mesh pack" : "Textures + PBR") + " - " + PackProgress();
-        dl->AddText(ImVec2(x0, strip_y + fs * 0.15f), color, head.c_str());
-        if (st.phase == asset_packs::Phase::Downloading && st.total) {
-            float f = float(std::clamp(double(st.received) / double(st.total), 0.0, 1.0));
-            float y = strip_y + fs * 1.35f, h = fs * 0.36f;
-            dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + h), kShadow);
-            dl->AddRectFilled(ImVec2(x0, y), ImVec2(x0 + (x1 - x0) * f, y + h), kGold);
+        auto head = asset_packs::Status();
+        if (asset_packs::Busy()) {
+            float y = strip_y + fs*1.8f;
+            dl->AddRectFilled({x0, y}, {x1, y+fs*.16f}, kGoldDim);
+            Glint(dl, {x0,y}, {x1,y+fs*.16f}, float(std::fmod(ImGui::GetTime(),1.65)/1.65), fs*8, 248);
         }
-        if (!st.message.empty()) DrawNote(dl, x0, x1, strip_y + fs * 1.8f, note_y, st.message.c_str());
-        if (st.phase == asset_packs::Phase::Failed && title == "Installation status") note = st.message;
+        dl->AddText(ImVec2(x0, strip_y + fs * 0.15f), kGold, head.c_str());
     } else DrawDumpStrip(dl, x0, x1, strip_y, fs, scale);
     DrawNoteBox(dl, ImVec2(x0, note_y), ImVec2(x1, note_y + note_h), title.c_str(), note.c_str(), fs, scale);
 
@@ -1766,10 +1973,11 @@ void DrawTabbedPage(float scale) {
     DrawHints(dl, x0, foot_y, foot_h, "Up/Down select   -   Left/Right or click change   -   Enter/A choose",
               line2.c_str());
 
+    if (clickedTab >= 0) { go_tab(clickedTab); return; }
     if (clicked || leave || (accept && g_psel < 0)) {
-        if (g_page == Page::Packs && asset_packs::Busy()) return; // finish or cancel before leaving
-        if (main_menu) g_page = Page::None;  // the overlay closes
-        else ClosePage();
+        if (!main_menu) ClosePage();
+        else if (Animated()) motion.closing = ImGui::GetTime();
+        else g_page = Page::None;
         return;
     }
     if (accept) change(g_psel, 1);
@@ -1834,6 +2042,7 @@ void DrawBindings(float scale) {
     const float fs = ImGui::GetFontSize(), pad = fs * 1.6f;
     ImVec2 p0, p1;
     PanelRect(p0, p1);
+    motion.Layout(-2, 0, p0, p1);
     DrawPanel(dl, p0, p1, fs, scale);
     DrawTitle(dl, p0, p1, fs, scale, "RED SKIES", g_bind_title);
     const float x0 = p0.x + pad, x1 = p1.x - pad;
@@ -1851,7 +2060,7 @@ void DrawBindings(float scale) {
         ImVec2 a(x - pad * 0.3f, list_y0 + r * row_h), b(x + col_w, a.y + row_h);
         bool hover = idle && ImGui::IsMouseHoveringRect(a, b, false);  // not clipped to ImGui's default window
         if (hover && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) g_bsel = i;
-        DrawRowBack(dl, a, b, i == g_bsel, hover, i % per_col, fs, scale);
+        DrawRowBack(dl, a, b, i == g_bsel, hover, i, fs, scale);
         float ty = a.y + (row_h - fs) / 2, tx = a.x + pad * 0.3f;
         ImU32 col_c = i == g_bsel ? kWhite : kGrey;
         if (i < n) {
@@ -1900,6 +2109,7 @@ Result Draw(int& sel, float scale) {
     ImGuiIO& io = ImGui::GetIO();
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     DrawBackdrop(dl, io.DisplaySize);
+    MenuFade fade;
     if (g_bindings) {
         DrawBindings(scale);
         return Result::Pending;
@@ -1908,10 +2118,7 @@ Result Draw(int& sel, float scale) {
         DrawTabbedPage(scale);
         return Result::Pending;
     }
-    if (g_wait_release) {  // back from the page: the key or click that closed it is let go first
-        if (AnyKeyDown()) return Result::Pending;
-        g_wait_release = false;
-    }
+    if (g_wait_release && !AnyKeyDown()) g_wait_release = false;
     const auto& tabs = Tabs();
     const int ntabs = int(tabs.size());
     if (int t = TabOf(sel); t >= 0) g_tab = t;  // a row chosen from elsewhere (the update popup) shows its tab
@@ -1924,7 +2131,7 @@ Result Draw(int& sel, float scale) {
 
     // input: keyboard and the controller's d-pad / sticks through ImGui's navigation keys; none for a few frames
     // after the file dialog
-    bool input = g_input_cooldown == 0;
+    bool input = !g_wait_release && motion.closing < 0 && g_input_cooldown == 0;
     if (g_input_cooldown > 0) g_input_cooldown--;
     auto pressed = [input](ImGuiKey a, ImGuiKey b, ImGuiKey c) {
         return input && (ImGui::IsKeyPressed(a, true) || ImGui::IsKeyPressed(b, true) || ImGui::IsKeyPressed(c, true));
@@ -1959,6 +2166,7 @@ Result Draw(int& sel, float scale) {
     const float fs = ImGui::GetFontSize(), t1 = std::max(1.0f, scale);
     const float margin = fs * 1.0f, pad = fs * 1.6f;
     ImVec2 p0(margin, margin), p1(io.DisplaySize.x - margin, io.DisplaySize.y - margin);
+    motion.Layout(0, g_tab, p0, p1);
     DrawPanel(dl, p0, p1, fs, scale);
     DrawTitle(dl, p0, p1, fs, scale, "RED SKIES", "CRIMSON SKIES  -  HIGH ROAD TO REVENGE");
     const float x0 = p0.x + pad, x1 = p1.x - pad;
@@ -2012,7 +2220,7 @@ Result Draw(int& sel, float scale) {
                    : col;
         if (r == kGame) v += "   (change...)";
         float back_x = -FLT_MAX;
-        if (!(kind == Kind::Text && v.empty())) DrawValue(dl, b.x - fs * 0.6f, cy, v, kind, on, vc, fs, scale, &back_x);
+        if (!(kind == Kind::Text && v.empty())) DrawValue(dl, b.x - fs * 0.6f, cy, v, kind, on, vc, fs, scale, i, &back_x);
         if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
             sel = r;
             if (kind == Kind::Choice) Change(r, io.MousePos.x < back_x ? -1 : 1);
@@ -2088,7 +2296,6 @@ bool g_closed = false;
 LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     if (ImGui_ImplWin32_WndProcHandler(h, msg, wp, lp)) return 1;
     if (msg == WM_CLOSE) {
-        if (asset_packs::Busy()) { asset_packs::Cancel(); return 0; }
         g_closed = true;
         return 0;
     }
@@ -2191,17 +2398,18 @@ bool Run() {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        asset_packs::Pack installed;
-        if (asset_packs::TakeInstalled(installed)) {
-            if (installed == asset_packs::Pack::Meshes) app::Get().custom_meshes = true;
-            else { app::Get().custom_textures = true; app::Get().material_maps = true; }
-            app::Save();
-        }
-        if (g_closed && !asset_packs::Busy()) result = Result::Quit;
+        if (g_closed) result = Result::Quit;
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
-        if (result == Result::Pending) result = Draw(sel, scale);
+        if (!frames) motion.Open();
+        if (result == Result::Pending) {
+            Result next = Draw(sel, scale);
+            if (next == Result::Start && Animated()) {
+                if (motion.closing < 0) motion.closing = ImGui::GetTime();
+            } else result = next;
+            if (motion.closing >= 0 && motion.Finished()) result = Result::Start;
+        }
         ImGui::Render();
         const float clear[4] = {8 / 255.0f, 5 / 255.0f, 5 / 255.0f, 1};
         dc->OMSetRenderTargets(1, &rtv, nullptr);
@@ -2210,7 +2418,7 @@ bool Run() {
         sc->Present(1, 0);
     }
 
-    asset_packs::Join();
+    asset_packs::Stop();
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext(ctx);
@@ -2307,7 +2515,7 @@ bool DrawMinimizeButton(float scale) {
     ImVec2 ts = ImGui::CalcTextSize(label);
     const float h = fs * 1.9f, w = ts.x + fs * 2.8f, m = fs * 0.9f;
     ImVec2 b(g_panel1.x - m, g_panel0.y + m + h), a(b.x - w, b.y - h);
-    bool hover = !g_wait_release && !free_cam::LookHeld() && ImGui::IsMouseHoveringRect(a, b, false);
+    bool hover = motion.closing < 0 && !g_wait_release && !free_cam::LookHeld() && ImGui::IsMouseHoveringRect(a, b, false);
     ImU32 top = hover ? IM_COL32(170, 40, 28, 245) : IM_COL32(110, 24, 18, 230);
     ImU32 bot = hover ? IM_COL32(96, 18, 12, 245) : IM_COL32(50, 12, 8, 230);
     dl->AddRectFilled(ImVec2(a.x + fs * 0.12f, a.y + fs * 0.15f), ImVec2(b.x + fs * 0.12f, b.y + fs * 0.15f), kShadow, fs * 0.2f);
@@ -2354,6 +2562,7 @@ bool DrawMinimized(float scale) {
     ImVec2 pos(center.x - ts.x / 2, center.y - ts.y / 2);
     dl->AddText(font, size, ImVec2(pos.x + unit, pos.y + unit), kShadow, label);
     dl->AddText(font, size, pos, brass, label);
+    Glint(dl, at(-half+8*unit, -15), at(half-8*unit, 15), float(std::fmod(ImGui::GetTime(),8.)/1.2),size,48);
     if (g_wait_release) {
         if (!AnyKeyDown()) g_wait_release = false;
         return false;
@@ -2367,11 +2576,15 @@ void DrawOverlay() {
         if (g_overlay && g_minimized) {
             g_minimized = false;
             g_wait_release = true;
+            motion.Open();
         } else if (g_overlay) {
-            g_page = Page::None;
+            if (Animated() && !g_bindings && g_page != Page::None && motion.closing < 0)
+                motion.closing = ImGui::GetTime();
+            else g_page = Page::None;
             g_bindings = false;
             g_minimized = false;
         } else {
+            motion.Open();
             g_in_game = true;
             g_page = Page::Game;
             g_parent = Page::None;
@@ -2387,8 +2600,10 @@ void DrawOverlay() {
         free_cam::SetMenu(free_cam::Menu::Closed);
         return;
     }
+    if (motion.closing >= 0 && motion.Finished()) g_page = Page::None;
     if (g_page == Page::None) {  // closed: Insert, Esc / B, or Resume game; its place is kept for the next time
         if (g_parent == Page::None) g_game_tab = g_ptab, g_game_sel = g_psel, g_game_scroll = g_pscroll;
+        asset_packs::Stop();
         g_overlay = false;
         g_overlay_hold = true;
         if (g_destination) {
@@ -2408,10 +2623,12 @@ void DrawOverlay() {
     if (g_minimized) {
         free_cam::SetMenu(free_cam::Menu::Minimized);
         if (DrawMinimized(g_game_scale)) {
+            motion.Open();
             g_minimized = false;
             g_wait_release = true;
         }
     } else {
+        MenuFade fade;
         free_cam::SetMenu(free_cam::Menu::Open);
         ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, free_cam::Flying() ? 40 : 110));
         if (g_bindings) {

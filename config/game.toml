@@ -381,6 +381,33 @@ call = "Widescreen_HudProject"
 at = 0xD41B2
 call = "FrameRate_ViewSway"
 
+# Debris lifetime at spawn, plus the casing emitter's texture, teardown and particle creation.
+[[hook]]
+at = 0x17BA52
+call = "Debris_Fragment"
+
+[[hook]]
+at = 0x1847DD
+call = "Debris_Texture"
+
+[[hook]]
+at = 0x1840C0
+call = "Debris_Release"
+
+[[hook]]
+at = 0x1850B1
+call = "Debris_Particle"
+
+# Sweep the final translation before rebuilding the fragment transform,
+# and a casing's position before the particle's native acceleration.
+[[hook]]
+at = 0x17B77A
+call = "Debris_MoveFragment"
+
+[[hook]]
+at = 0x183976
+call = "Debris_MoveParticle"
+
 # cheats (src/common/cheats.cpp): the god flag at a player's spawn, the players' secondary ammo and boost in each
 # plane's boost update, and the plane-unlock variables as getVar returns them
 [[hook]]

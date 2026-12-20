@@ -22,6 +22,7 @@
 
 #include "app/app.h"
 #include "cpu/x86_context.h"
+#include "gpu/backend.h"
 
 namespace widescreen {
 uint32_t g_fov = 110;
@@ -83,9 +84,10 @@ void Widescreen_HudProject(X86Context& ctx, uint8_t* base) {
             }
         }
     }
-    if (!app::Get().fit_hud) return;
-    const float k = WideK();
-    if (std::fabs(k - 1.0f) < 1e-3f) return;
+    const float k = app::Get().fit_hud ? WideK() : 1.0f;
+    const bool fit = std::fabs(k - 1.0f) >= 1e-3f;
+    const bool track = app::Get().hud_scale != 100 && gpu::g_hud_scaling.load(std::memory_order_relaxed);
+    if (!fit && !track) return;
     std::memcpy(&vp, base + ctx.ecx + 0xE3C, 4);
     if (!out || !vp || count > 64) return;
     int32_t left, top;
@@ -105,10 +107,15 @@ void Widescreen_HudProject(X86Context& ctx, uint8_t* base) {
         std::memcpy(&x, base + out + i * 8, 4);
         std::memcpy(&y, base + out + i * 8 + 4, 4);
         if ((x == -1.0f && y == -1.0f) || !std::isfinite(x) || !std::isfinite(y)) continue;  // -1, -1: behind
-        x = c + (float(left) + x - c) / kx - float(left);
-        y = cy + (float(top) + y - cy) / ky - float(top);
-        std::memcpy(base + out + i * 8, &x, 4);
-        std::memcpy(base + out + i * 8 + 4, &y, 4);
+        if (fit) {
+            x = c + (float(left) + x - c) / kx - float(left);
+            y = cy + (float(top) + y - cy) / ky - float(top);
+            std::memcpy(base + out + i * 8, &x, 4);
+            std::memcpy(base + out + i * 8 + 4, &y, 4);
+        }
+        // The guest rounds these coordinates and adds the viewport origin
+        // before drawing the sprite. Keep the same pre-fit space as HudFit.
+        if (track && x != -100000.0f) gpu::StreamHudProjection(x + float(left), y + float(top));
     }
 }
 

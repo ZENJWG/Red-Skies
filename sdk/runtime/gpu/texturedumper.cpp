@@ -1,4 +1,5 @@
 #include "gpu/texturedumper.h"
+#include "bc7enc.h"
 #include "gpu/loading_texture.h"
 #include "gpu/terrain_material.h"
 
@@ -66,6 +67,8 @@ struct Latched {
     bool dumping = false;
     bool sorted = false;     // texture_dump_sorted: into a folder by what the game draws with it
     uint32_t format = 0;
+    bool local = false;
+    bool materials = false, manual = false, cleanup = false;
     bool operator==(const Latched&) const = default;
 };
 
@@ -90,6 +93,13 @@ struct Pack {
 };
 
 Pack g;
+std::atomic<bool> deleteSources{false}, converting{false}, buildingTextures{false};
+std::mutex statusLock;
+std::string conversionStatus;
+void Report(std::string msg) {
+    std::lock_guard lock(statusLock);
+    conversionStatus = std::move(msg);
+}
 std::atomic<size_t> g_decoding{0};       // on-demand jobs queued or running
 
 // Worker
@@ -207,13 +217,13 @@ size_t g_material_maps = 0;  // of g.files
 // PNG and this its DDS. A material map
 // (<name>_rs) goes under its key mixed with kMaterialSalt; a map made for another game (_ps), a height map (_hs), a
 // copy of a source (_src) and the separate maps a tool keeps for editing (in _maps) are no texture of their own
-size_t ListImages(const fs::path& dir) {
+size_t ListImages(const fs::path& dir, bool local = false) {
     size_t added = 0;
     std::error_code ec;
     fs::recursive_directory_iterator it(dir, ec);
     for (; !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
         const fs::path& p = it->path();
-        if (it->is_directory(ec) && _wcsicmp(p.filename().c_str(), L"_maps") == 0) {
+        if (it->is_directory(ec) && (_wcsicmp(p.filename().c_str(), L"_maps") == 0 || p == dir / "_local" || p == dir / "_materials")) {
             it.disable_recursion_pending();
             continue;
         }
@@ -225,9 +235,12 @@ size_t ListImages(const fs::path& dir) {
         if (!key) continue;
         bool material = end == L"rs";
         auto [at, fresh] = g.files.emplace(material ? key ^ kMaterialSalt : key, p);
-        // a compressed copy (.dds, such as pbrtools' --bc7) beats its PNG, which stays for editing
-        if (!fresh && _wcsicmp(p.extension().c_str(), L".dds") == 0 &&
-            _wcsicmp(at->second.extension().c_str(), L".png") == 0)
+        // A local source overrides a manual one once. Within the same
+        // source tier a supplied DDS wins regardless of directory order.
+        const auto relative = local && !fresh ? at->second.lexically_relative(dir) : fs::path{};
+        if (!fresh && ((!relative.empty() && *relative.begin() == "..") ||
+                       (_wcsicmp(p.extension().c_str(), L".dds") == 0 &&
+                        _wcsicmp(at->second.extension().c_str(), L".png") == 0)))
             at->second = p;
         added += fresh;
         g_material_maps += fresh && material;
@@ -238,7 +251,9 @@ size_t ListImages(const fs::path& dir) {
 void ListPack(const fs::path& dir) {
     g.files.clear();
     g_material_maps = 0;
-    size_t n = ListImages(dir);
+    size_t n = g.set.manual ? ListImages(dir) : 0;
+    if (g.set.manual && g.set.local) n += ListImages(dir / "_local", true);
+    if (g.set.materials) n += ListImages(dir / "_materials", true);
     LOGR("texture pack: %zu images in %s, %zu of them material maps (_rs)", n, Utf8(dir).c_str(), g_material_maps);
 }
 
@@ -349,9 +364,11 @@ void MakeOpaque(Image& img) {
 }
 
 bool ReadDds(const fs::path& path, Image& img) {
-    std::ifstream in(path, std::ios::binary);
-    std::vector<uint8_t> f{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    if (f.size() < kDdsHeaderBytes || Read32(f, 0) != kDdsMagic) return false;
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    const std::streamoff bytes = in.tellg();
+    if (bytes < std::streamoff(kDdsHeaderBytes) || bytes > 2ll * 1024 * 1024 * 1024) return false;
+    std::vector<uint8_t> f(static_cast<size_t>(bytes));
+    if (!in.seekg(0).read(reinterpret_cast<char*>(f.data()), f.size()) || Read32(f, 0) != kDdsMagic) return false;
     size_t at = 0;
     img.format = DdsFormat(f, at);
     img.width = Read32(f, kDdsWidth);
@@ -387,6 +404,15 @@ std::vector<uint8_t> DdsHeader(const Image& img) {
     Write32(h, kDdsPixelSize, kDdsPixelFormatSize);
     Write32(h, kDdsCaps, kCapsTexture | (levels > 1 ? kCapsComplex | kCapsMipmap : 0));
     if (bc) {
+        if (img.format == DXGI_FORMAT_BC7_UNORM) {
+            h.resize(kDx10HeaderBytes);
+            Write32(h, kDdsPixelFlags, kDdpfFourCC);
+            Write32(h, kDdsFourCC, FourCC("DX10"));
+            Write32(h, kDx10Format, DXGI_FORMAT_BC7_UNORM);
+            Write32(h, kDx10Format + 4, 3);  // TEXTURE2D
+            Write32(h, kDx10Format + 12, 1); // array size
+            return h;
+        }
         uint32_t cc = FourCC("DXT1");
         if (img.format == DXGI_FORMAT_BC2_UNORM) cc = FourCC("DXT3");
         if (img.format == DXGI_FORMAT_BC3_UNORM) cc = FourCC("DXT5");
@@ -482,13 +508,19 @@ bool WritePng(const fs::path& path, const Image& img, bool rgb = false) {
     return SUCCEEDED(hr);
 }
 
-bool ReadPng(const fs::path& path, Image& img, IWICImagingFactory* factory = nullptr) {
+bool ReadPng(const fs::path& path, Image& img, IWICImagingFactory* factory = nullptr,
+             std::vector<uint8_t>* source = nullptr) {
     IWICImagingFactory* wic = factory ? factory : Wic();
     ComPtr<IWICBitmapDecoder> decoder;
     ComPtr<IWICBitmapFrameDecode> frame;
     ComPtr<IWICBitmapSource> bgra;
     HRESULT hr = wic ? S_OK : E_FAIL;
-    if (SUCCEEDED(hr)) {
+    ComPtr<IWICStream> stream;
+    if (SUCCEEDED(hr) && source) {
+        hr = wic->CreateStream(&stream);
+        if (SUCCEEDED(hr)) hr = stream->InitializeFromMemory(source->data(), DWORD(source->size()));
+        if (SUCCEEDED(hr)) hr = wic->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder);
+    } else if (SUCCEEDED(hr)) {
         hr = wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand,
                                             &decoder);
     }
@@ -542,9 +574,188 @@ void AddMipmaps(Image& img) {
 
 // Loading
 
-bool ReadPackImage(uint64_t key, const fs::path& path, Image& img, IWICImagingFactory* factory = nullptr) {
-    bool dds = _wcsicmp(path.extension().c_str(), L".dds") == 0;
-    bool ok = dds ? ReadDds(path, img) : ReadPng(path, img, factory);
+// Compress each mip independently, repeating edge pixels for the last partial
+// blocks. WIC hands us BGRA, while the encoder takes straight RGBA.
+void CompressBc7(Image& img, bool material) {
+    static std::once_flag init;
+    std::call_once(init, bc7enc_compress_block_init);
+    bc7enc_compress_block_params settings{};
+    bc7enc_compress_block_params_init(&settings);
+    settings.m_max_partitions = 16;
+    if (material) bc7enc_compress_block_params_init_linear_weights(&settings);
+    uint32_t w = img.width, h = img.height;
+    for (auto& level : img.levels) {
+        const auto shape = Shape(DXGI_FORMAT_BC7_UNORM, w, h);
+        Level output{std::vector<uint8_t>(size_t(shape.pitch) * shape.rows), shape.pitch};
+        for (uint32_t y = 0; y < h; y += 4) {
+            for (uint32_t x = 0; x < w; x += 4) {
+                color_rgba block[16];
+                for (uint32_t j = 0; j < 4; ++j) {
+                    const auto* row = level.px.data() + size_t(std::min(y + j, h - 1)) * level.pitch;
+                    for (uint32_t i = 0; i < 4; ++i) {
+                        const auto* px = row + 4 * std::min(x + i, w - 1);
+                        block[4*j+i] = {{px[2], px[1], px[0], px[3]}};
+                    }
+                }
+                auto* dst = output.px.data() + size_t(y / 4) * shape.pitch + (x / 4) * BC7ENC_BLOCK_SIZE;
+                bc7enc_compress_block(dst, block, &settings);
+            }
+        }
+        level = std::move(output);
+        w = std::max(1u, w / 2);
+        h = std::max(1u, h / 2);
+    }
+    img.format = DXGI_FORMAT_BC7_UNORM;
+}
+
+bool VerifiedDds(const fs::path& dds, const Image& img) {
+    Image check;
+    if (!ReadDds(dds, check) || check.format != img.format ||
+        check.width != img.width || check.height != img.height ||
+        check.levels.size() != img.levels.size()) return false;
+    for (size_t i = 0; i < img.levels.size(); ++i)
+        if (check.levels[i].px != img.levels[i].px) return false;
+    return true;
+}
+
+bool SaveBc7(const fs::path& path, const Image& img, bool replace, bool verify = false) {
+    std::error_code ec;
+    fs::create_directories(path.parent_path(), ec);
+    if (ec) return false;
+    fs::path tmp = path;
+    tmp += L"." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(GetCurrentThreadId()) + L".tmp";
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    const auto header = DdsHeader(img);
+    out.write(reinterpret_cast<const char*>(header.data()), header.size());
+    for (const auto& level : img.levels)
+        out.write(reinterpret_cast<const char*>(level.px.data()), level.px.size());
+    out.close();
+    if (out && (!verify || VerifiedDds(tmp, img)) &&
+        MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0)))
+        return true;
+    fs::remove(tmp, ec);
+    return false;
+}
+
+// Never follow a junction out of the replacement tree during cleanup.
+bool DirectFile(fs::path path) {
+    const auto root = app::ExeDir();
+    while (!path.empty() && path != root) {
+        if (GetFileAttributesW(path.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) return false;
+        auto parent = path.parent_path();
+        if (parent == path) return false;
+        path = parent;
+    }
+    return path == root;
+}
+
+// Recheck the original bytes under a write/delete exclusion and delete that
+// exact file by handle. An editor may have saved a new PNG during encoding.
+bool RemoveOriginal(const fs::path& path, const std::vector<uint8_t>& source) {
+    if (source.empty() || !DirectFile(path)) return false;
+    // WIC decodes the first frame. Preserve animated originals.
+    for (size_t at = 8; at + 12 <= source.size();) {
+        const auto* chunk = source.data() + at;
+        if (!std::memcmp(chunk + 4, "acTL", 4)) return false;
+        if (!std::memcmp(chunk + 4, "IDAT", 4)) break;
+        at += 12ull + (uint32_t(chunk[0]) << 24) + (chunk[1] << 16) + (chunk[2] << 8) + chunk[3];
+    }
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | DELETE, FILE_SHARE_READ, nullptr,
+                              OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER size{};
+    bool ok = GetFileSizeEx(file, &size) && size.QuadPart == int64_t(source.size());
+    uint8_t buffer[16384];
+    for (size_t pos = 0; ok && pos < source.size(); pos += sizeof(buffer)) {
+        DWORD got = 0, n = DWORD(std::min(sizeof(buffer), source.size() - pos));
+        ok = ReadFile(file, buffer, n, &got, nullptr) && got == n &&
+             !std::memcmp(buffer, source.data() + pos, n);
+    }
+    FILE_DISPOSITION_INFO disposition{TRUE};
+    ok = ok && SetFileInformationByHandle(file, FileDispositionInfo, &disposition, sizeof(disposition));
+    CloseHandle(file);
+    return ok;
+}
+
+bool Publish(const fs::path& png, const Image& img, const std::vector<uint8_t>& source, bool cleanup) {
+    auto dds = png;
+    dds.replace_extension(".dds");
+    if (!DirectFile(png)) return false;
+    std::error_code ec;
+    if (!fs::exists(dds, ec) && !SaveBc7(dds, img, false)) return false;
+    if (!DirectFile(dds) || !VerifiedDds(dds, img)) return false;
+    return !cleanup || RemoveOriginal(png, source);
+}
+
+// Only explicit game asset rebuilds update matching files in generated.
+// Match by basename, including custom subfolders, without following links.
+using GeneratedMatches = std::unordered_map<std::wstring, std::unordered_set<fs::path>>;
+
+std::wstring StemKey(const fs::path& file) {
+    auto name = file.stem().wstring();
+    for (auto& c : name) c = std::towlower(c);
+    return name;
+}
+
+bool RefreshGenerated(const fs::path& png, const Image& img, const std::vector<uint8_t>& source, bool cleanup) {
+    auto dds = png;
+    dds.replace_extension(".dds");
+    if (!DirectFile(png.parent_path()) || !SaveBc7(dds, img, true, true)) return false;
+    // DDS-only installations stay DDS-only. Replace retained PNGs atomically.
+    std::error_code ec;
+    if (!fs::exists(png, ec)) return !ec;
+    if (!DirectFile(png)) return false;
+    auto tmp = png;
+    tmp += L"." + std::to_wstring(GetCurrentProcessId()) + L".part";
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(source.data()), source.size());
+    out.close();
+    if (!out || !MoveFileExW(tmp.c_str(), png.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        fs::remove(tmp, ec);
+        return false;
+    }
+    return !cleanup || RemoveOriginal(png, source);
+}
+
+bool ReadPackImage(uint64_t key, const fs::path& path, Image& img, IWICImagingFactory* factory = nullptr,
+                   bool batch = false, bool removeSources = false, const GeneratedMatches* matches = nullptr) {
+    const bool cleanup = batch ? removeSources : deleteSources.load();
+    const bool dds = _wcsicmp(path.extension().c_str(), L".dds") == 0;
+    const bool material = MaterialMap(path);
+    fs::path cache;
+    std::vector<uint8_t> source;
+    if (!dds) {
+        // Hash the same bytes WIC decodes. Editing or replacing a PNG cannot
+        // revive an old DDS even if the editor preserves timestamps.
+        std::ifstream file(path, std::ios::binary | std::ios::ate);
+        if (!file) {
+            // A converter may have finished before the next folder rescan.
+            auto sibling = path;
+            sibling.replace_extension(".dds");
+            std::error_code ec;
+            return !batch && fs::is_regular_file(sibling, ec) && ReadPackImage(key, sibling, img, factory);
+        }
+        const std::streamoff bytes = file.tellg();
+        if (bytes > 0 && bytes <= (512ll << 20)) {
+            source.resize(size_t(bytes));
+            if (!file.seekg(0).read(reinterpret_cast<char*>(source.data()), bytes)) return false;
+            constexpr uint8_t pngMagic[] = {137, 80, 78, 71, 13, 10, 26, 10};
+            if (source.size() < sizeof(pngMagic) || std::memcmp(source.data(), pngMagic, sizeof(pngMagic))) return false;
+            char name[48];
+            std::snprintf(name, sizeof(name), "%016llx%s.dds",
+                          static_cast<unsigned long long>(Hash(source.data(), source.size())), material ? "_rs" : "");
+            cache = app::ExeDir() / "textures" / "cache" / "bc7-v1" / name;
+            Image hit;
+            if (!batch && !cleanup && ReadDds(cache, hit) && hit.format == DXGI_FORMAT_BC7_UNORM &&
+                !((hit.width | hit.height) & 3) && hit.levels.size() == FullChain(hit.width, hit.height)) {
+                img = std::move(hit);
+                return true;
+            }
+        }
+    }
+    if (batch && source.empty()) return false;
+    bool ok = dds ? ReadDds(path, img) : ReadPng(path, img, factory, source.empty() ? nullptr : &source);
     if (ok && img.format == DXGI_FORMAT_BC7_UNORM && img.width == 1024 && img.height == 1024 &&
         img.levels.size() > 1 && terrain::DamagedMip(key)) {
         const auto& mip = img.levels[1].px;
@@ -558,11 +769,43 @@ bool ReadPackImage(uint64_t key, const fs::path& path, Image& img, IWICImagingFa
     if (ok && !Uncompressed(img.format) && ((img.width | img.height) & 3)) ok = false;
     // a material map without alpha has no metal: its alpha 0, not the opaque 1 the decoder gives (a BC1 file's is
     // read as 0 by its view, D3D12Backend::BindMaterialMap)
-    if (ok && !dds && MaterialMap(path) && !PngHasAlpha(path))
+    if (ok && !dds && material && !PngHasAlpha(path))
         for (Level& lv : img.levels)
             for (size_t i = 3; i < lv.px.size(); i += 4) lv.px[i] = 0;
     if (ok) {
+        if (batch && ((img.width | img.height) & 3)) {
+            const auto w = (img.width + 3) & ~3u, h = (img.height + 3) & ~3u;
+            Level aligned{{}, w * 4};
+            if (!ScaleBgra(img.levels.front().px, img.width, img.height, aligned.px, w, h)) return false;
+            img.width = w;
+            img.height = h;
+            img.levels[0] = std::move(aligned);
+        }
         AddMipmaps(img);
+        if (!dds && !cache.empty() && !((img.width | img.height) & 3)) {
+            if (!factory) {
+                CompressBc7(img, material);
+                if (batch) {
+                    if (matches) {
+                        auto it = matches->find(StemKey(path));
+                        if (it != matches->end()) {
+                            for (const auto& target : it->second)
+                                if (!RefreshGenerated(target, img, source, cleanup)) return false;
+                        }
+                    }
+                    return Publish(path, img, source, cleanup);
+                }
+                if (!cleanup || !deleteSources || buildingTextures || converting || !Publish(path, img, source, true))
+                    SaveBc7(cache, img, true);
+            } else {
+                // The immediate loading-picture path runs on the render thread.
+                // Show its PNG now and let a worker prepare the next use.
+                Post([key, path] {
+                    Image prepared;
+                    ReadPackImage(key, path, prepared);
+                });
+            }
+        }
     } else {
         LOGE("texture pack: %s did not load", Utf8(path).c_str());
     }
@@ -601,8 +844,11 @@ Image Decode(const TextureDesc& d, const uint8_t* guest, const uint32_t* palette
 // the settings into g.set; false when none changed
 bool LatchSettings() {
     const app::Settings& s = app::Get();
-    Latched now{s.custom_textures, s.dump_textures, s.texture_dump_sorted, s.texture_dump_format};
+    bool materials = s.local_materials && s.material_maps && !s.normal_only;
+    Latched now{s.custom_textures || materials, s.dump_textures, s.texture_dump_sorted, s.texture_dump_format,
+                s.local_textures, materials, s.custom_textures, s.delete_source_pngs};
     if (now == g.set) return false;
+    deleteSources = now.cleanup;
     g.set = now;
     fs::path root = app::ExeDir() / "textures";
     g.pack_dir = root / "replacement";
@@ -647,7 +893,8 @@ bool UpdatePackFiles() {
     Clock::time_point now = Clock::now();
     EnsureWatch();
     NoteFolderChange(now);
-    if (!g.changed || now - *g.changed < kSettle) return false;
+    // Coalesce the batch's sibling writes and PNG removals into one refresh.
+    if (!g.changed || now - *g.changed < kSettle || ((buildingTextures || converting) && *g.changed != Clock::time_point{})) return false;
     g.changed.reset();
     ListPack(g.pack_dir);
     std::lock_guard l(g.lock);
@@ -659,6 +906,63 @@ bool UpdatePackFiles() {
 }
 
 }  // namespace
+
+void SetTextureBuildActive(bool active) { buildingTextures = active; }
+bool ConversionBusy() { return converting.load(); }
+std::string ConversionStatus() {
+    std::lock_guard lock(statusLock);
+    return conversionStatus;
+}
+
+void ConvertFolder(const fs::path& dir, bool removeSources) {
+    if (converting.exchange(true)) return;
+    Report("Finding PNGs...");
+    Post([dir, removeSources] {
+        size_t converted = 0, skipped = 0;
+        std::error_code ec;
+        fs::create_directories(dir, ec);
+        std::vector<fs::path> files;
+        if (!ec && DirectFile(dir)) {
+            for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+                const auto& p = it->path();
+                if (GetFileAttributesW(p.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) {
+                    it.disable_recursion_pending();
+                    continue;
+                }
+                if (!_wcsicmp(p.extension().c_str(), L".png") && it->is_regular_file(ec)) files.push_back(p);
+            }
+        } else ++skipped;
+        GeneratedMatches matches;
+        const auto generated = dir.parent_path() / "generated";
+        if ((dir.filename() == "_local" || dir.filename() == "_materials") && DirectFile(generated)) {
+            std::error_code scan;
+            for (fs::recursive_directory_iterator it(generated, scan), end; !scan && it != end; it.increment(scan)) {
+                auto p = it->path();
+                if (GetFileAttributesW(p.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) {
+                    it.disable_recursion_pending();
+                    continue;
+                }
+                if (!it->is_regular_file(scan)) continue;
+                const auto ext = p.extension();
+                if (_wcsicmp(ext.c_str(), L".png") && _wcsicmp(ext.c_str(), L".dds")) continue;
+                p.replace_extension(".png");
+                matches[StemKey(p)].insert(p);
+            }
+            if (scan) ++skipped;
+        }
+        for (const auto& path : files) {
+            Report("BC7 DDS " + std::to_string(converted + skipped + 1) + "/" + std::to_string(files.size()));
+            Image img;
+            if (ReadPackImage(0, path, img, nullptr, true, removeSources, &matches)) ++converted;
+            else {
+                ++skipped;
+                LOGR("BC7: skipped conversion or cleanup for %s", Utf8(path).c_str());
+            }
+        }
+        Report("BC7 DDS ready: " + std::to_string(converted) + "   Skipped: " + std::to_string(skipped + !!ec));
+        converting = false;
+    });
+}
 
 bool Update() {
     bool changed = LatchSettings();

@@ -1,5 +1,11 @@
 # Third-party notices
 
+## BC7 texture compression
+
+[bc7enc](https://github.com/richgel999/bc7enc_rdo/tree/b9438627eef73a1157e84201b6fa6eb2ffd6d9f0)
+by Richard Geldreich, Jr. supplies the BC7 block encoder. The MIT license is
+included in `vendor/bc7enc/LICENSE` and distributed as `licenses/bc7enc.txt`.
+
 ## Raster lighting
 
 The renderer includes adapted shaders from Intel XeGTAO and AMD FidelityFX
