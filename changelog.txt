@@ -21,8 +21,10 @@ Rendering and performance
   naturally. Rocks, sand and hangar walls no longer show bright rims at their
   edges, and sunlit sand no longer blows out.
 - Fixed striped shadows on the title screen and menu backgrounds in DXR and
-  Raster. The menus now cast soft shadows from a lamp just off the top right
-  of the screen, instead of from the game's low, grazing sun.
+  Raster. The waving title banner's ray traced copy stayed flat, and the cloth
+  dipped behind it in rows. Menu shadows now follow the scene as drawn, from a
+  lamp just off the top right of the screen, so the banner's folds shade each
+  other softly.
 
 Debris physics
 - Fragments, shell casings and sparks bounce off rocks, beaches, buildings,
@@ -42,6 +44,8 @@ Launcher and Insert menu
   pickups and menu clicks, in English, German and French. They appear in the
   menus, loading screens, cutscenes and play. Turn on Subtitles > Sound
   captions; Interface sound captions hides the menu and pickup ones.
+- Sound captions stay up at least 3 seconds, longer for longer captions,
+  even for a short click or shot.
 - Captions now come from a written table instead of an automatic sound
   classifier that often named the wrong sound. The level and menu files' own
   effects are now recognized too, in every audio format. Their index is
@@ -81,6 +85,8 @@ Graphics > Local refinement
 - Faster refinement on multi-core CPUs and modern GPUs. Mesh presets build
   about 5x faster. Texture upscaling is about 2.5x faster. BC7 compression
   uses every core. Videos encode on NVIDIA NVENC when present.
+- Mesh refinement smooths the title screen's waving banner: 4x the
+  triangles on Low, 16x on Medium and High.
 - Convert custom PNGs to mipmapped BC7 DDS without Python or AI models.
   Standalone conversion preserves conflicts. BC7 is lossy. Delete source
   PNGs defaults to On, including automatic conversions during play.

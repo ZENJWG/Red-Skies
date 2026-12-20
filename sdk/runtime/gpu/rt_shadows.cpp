@@ -41,7 +41,7 @@ cbuffer P : register(b0) {
     float4 eye;   // w 1: debug view, shadow red, facing away from the sun blue
     float4 size;  // target width, height, 1 / width, 1 / height
     uint4 cut_at;
-    float4 soft;  // sun angular radius (radians), rays per pixel, reserved, 1 on
+    float4 soft;  // sun angular radius (radians), rays per pixel, z 1: the front end (shadows from the depth), 1 on
 };
 // soft shadows: pstrace's visibility, mean blocker distance, cloud transmittance and kind, for psresolve
 Texture2D<float4> traced : register(t5);
@@ -114,6 +114,66 @@ bool Surface(float2 px, out float3 p, out float3 n, out float dist, out float fo
     n = normal_ok ? candidate * rsqrt(max(nl,1e-20)) : -p/dist;
     if (dot(n,p) > 0) n = -n;
     return true;
+}
+float4x4 Inverse4(float4x4 m) {
+    float n11 = m[0][0], n12 = m[1][0], n13 = m[2][0], n14 = m[3][0];
+    float n21 = m[0][1], n22 = m[1][1], n23 = m[2][1], n24 = m[3][1];
+    float n31 = m[0][2], n32 = m[1][2], n33 = m[2][2], n34 = m[3][2];
+    float n41 = m[0][3], n42 = m[1][3], n43 = m[2][3], n44 = m[3][3];
+    float t11 = n23*n34*n42 - n24*n33*n42 + n24*n32*n43 - n22*n34*n43 - n23*n32*n44 + n22*n33*n44;
+    float t12 = n14*n33*n42 - n13*n34*n42 - n14*n32*n43 + n12*n34*n43 + n13*n32*n44 - n12*n33*n44;
+    float t13 = n13*n24*n42 - n14*n23*n42 + n14*n22*n43 - n12*n24*n43 - n13*n22*n44 + n12*n23*n44;
+    float t14 = n14*n23*n32 - n13*n24*n32 - n14*n22*n33 + n12*n24*n33 + n13*n22*n34 - n12*n23*n34;
+    float idet = 1.0 / (n11*t11 + n21*t12 + n31*t13 + n41*t14);
+    float4x4 r;
+    r[0][0] = t11*idet;
+    r[0][1] = (n24*n33*n41 - n23*n34*n41 - n24*n31*n43 + n21*n34*n43 + n23*n31*n44 - n21*n33*n44)*idet;
+    r[0][2] = (n22*n34*n41 - n24*n32*n41 + n24*n31*n42 - n21*n34*n42 - n22*n31*n44 + n21*n32*n44)*idet;
+    r[0][3] = (n23*n32*n41 - n22*n33*n41 - n23*n31*n42 + n21*n33*n42 + n22*n31*n43 - n21*n32*n43)*idet;
+    r[1][0] = t12*idet;
+    r[1][1] = (n13*n34*n41 - n14*n33*n41 + n14*n31*n43 - n11*n34*n43 - n13*n31*n44 + n11*n33*n44)*idet;
+    r[1][2] = (n14*n32*n41 - n12*n34*n41 - n14*n31*n42 + n11*n34*n42 + n12*n31*n44 - n11*n32*n44)*idet;
+    r[1][3] = (n12*n33*n41 - n13*n32*n41 + n13*n31*n42 - n11*n33*n42 - n12*n31*n43 + n11*n32*n43)*idet;
+    r[2][0] = t13*idet;
+    r[2][1] = (n14*n23*n41 - n13*n24*n41 - n14*n21*n43 + n11*n24*n43 + n13*n21*n44 - n11*n23*n44)*idet;
+    r[2][2] = (n12*n24*n41 - n14*n22*n41 + n14*n21*n42 - n11*n24*n42 - n12*n21*n44 + n11*n22*n44)*idet;
+    r[2][3] = (n13*n22*n41 - n12*n23*n41 - n13*n21*n42 + n11*n23*n42 + n12*n21*n43 - n11*n22*n43)*idet;
+    r[3][0] = t14*idet;
+    r[3][1] = (n13*n24*n31 - n14*n23*n31 + n14*n21*n33 - n11*n24*n33 - n13*n21*n34 + n11*n23*n34)*idet;
+    r[3][2] = (n14*n22*n31 - n12*n24*n31 - n14*n21*n32 + n11*n24*n32 + n12*n21*n34 - n11*n22*n34)*idet;
+    r[3][3] = (n12*n23*n31 - n13*n22*n31 + n13*n21*n32 - n11*n23*n32 - n12*n21*n33 + n11*n22*n33)*idet;
+    return r;
+}
+// The front end's shadows, from the depth buffer: toward the lamp in steps from the point, each step projected to
+// the screen and compared with the surface drawn there. The menus' backdrops are moved by their vertex programs (the
+// title screen's banner waves): the ray traced scene holds their vertices unmoved, a flat sheet the drawn cloth
+// dips behind in rows. The depth is the cloth as drawn, so its folds shadow each other. t: the distance to the
+// blocker, for the soft resolve's penumbra
+float ScreenShadow(float2 px, float3 p, float dist, float footprint, float3 dir, out float t) {
+    t = 0;
+    float4x4 vp = Inverse4(inv_vp);
+    float range = dist * 0.35, thick = dist * 0.04;
+    float start = footprint * 2.0 + dist * 0.002;
+    float jitter = frac(52.9829189 * frac(dot(px, float2(0.06711056, 0.00583715))));
+    const int steps = 28;
+    [loop] for (int i = 0; i < steps; i++) {
+        float s = (i + jitter) / steps;
+        float at = start + range * s * s;
+        float3 q = p + dir * at;
+        float4 h = mul(vp, float4(q, 1));
+        if (h.w <= 1e-6) break;
+        float2 sp = float2((h.x / h.w + 1) * 0.5 * size.x, (1 - h.y / h.w) * 0.5 * size.y);
+        if (any(sp < 0) || any(sp >= size.xy)) break;
+        float2 centre = floor(sp) + 0.5;
+        float d = ReadDepth(int2(centre));
+        if (!ValidDepth(d)) continue;
+        float drawn = length(Relative(centre, d)), ours = length(q);
+        if (drawn < ours - max(start, footprint * 2.0) && drawn > ours - thick) {
+            t = at;
+            return 0;
+        }
+    }
+    return 1;
 }
 // Visibility is independent of receiver orientation. The game's vertex
 // lighting already shades slopes. Reweighting blocked pixels by the depth
@@ -257,6 +317,10 @@ float4 RasterMask(O i) {
     float dist,fp;
     bool valid;
     if (!Surface(i.p.xy,p,n,dist,fp,valid)) return float4(1,0,1,0);
+    if (soft.z > 0) {
+        float hit;
+        return float4(ScreenShadow(i.p.xy, p, dist, fp, sun.xyz, hit), 0, 1, 1);
+    }
     // A steep or back-facing receiver can still lie behind another ridge.
     // Use the reconstructed normal for comparison bias only, as in DXR.
     float3 x,y;
@@ -289,6 +353,7 @@ float4 psmain(O i) : SV_Target {
     bool normal_ok;
     if (!Surface(i.p.xy, p, n, dist, footprint, normal_ok)) return 1;
     if (eye.w > 0 && normal_ok && dot(n,sun.xyz) <= 0) return Shade(int2(i.p.xy), 1, 1, true);
+    if (soft.z > 0) return Shade(int2(i.p.xy), ScreenShadow(i.p.xy, p, dist, footprint, sun.xyz, t), 1, false);
     float vis = Blocked(p, n, dist, footprint, sun.xyz, false, t) ? 0.0 : 1.0;
     return Shade(int2(i.p.xy), vis, CloudLight(eye.xyz+p), false);
 }
@@ -303,6 +368,11 @@ float4 pstrace(O i) : SV_Target {
     bool normal_ok;
     if (!Surface(i.p.xy, p, n, dist, footprint, normal_ok)) return float4(1, 0, 1, 0);
     if (eye.w > 0 && normal_ok && dot(n,sun.xyz) <= 0) return float4(1, 0, 1, 0.5);
+    if (soft.z > 0) {
+        float hit;
+        float v = ScreenShadow(i.p.xy, p, dist, footprint, sun.xyz, hit);
+        return float4(v, hit, 1, 1);
+    }
     float3 up = abs(sun.y) < 0.99 ? float3(0, 1, 0) : float3(1, 0, 0);
     float3 tx = normalize(cross(up, sun.xyz)), ty = cross(sun.xyz, tx);
     int rays = max(int(soft.y), 1);

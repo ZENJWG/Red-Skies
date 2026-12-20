@@ -653,14 +653,17 @@ void Subtitles::Draw(ImDrawList* dl, const View& view) {
         it->voiced = true;
         it->heard = view.now;
         it->expire = view.now + std::max(0.0, cue->end_ms / 1000.0 - v.seconds);
-        if (once && !cue->music) it->expire = std::max(it->expire, it->born + 3.0);
+        // a caption ([explosion], a menu click, a track's music) is up long enough to read, however short its
+        // sound: 3 s, longer for more words, at most 6 s
+        if (cue->caption || cue->music)
+            it->expire = std::max(it->expire, it->born + std::clamp(1.5 + double(cue->text.size()) / 15.0, 3.0, 6.0));
         it->once = once;
     }
     // a line whose voice has stopped (cut off, or shorter than the line's timing) goes with it, after a moment's
     // grace for a voice missing from one frame's list: it doesn't hang on over the next line
     constexpr double kGrace = 0.3;
     for (auto& s : m.shown)
-        if (!s.voiced && !(s.cue && s.cue->music) && !s.once) s.expire = std::min(s.expire, s.heard + kGrace);
+        if (!s.voiced && !(s.cue && (s.cue->music || s.cue->caption)) && !s.once) s.expire = std::min(s.expire, s.heard + kGrace);
     // the same words from two voices at once (a line played on the radio and in the world): shown once, the newer
     // copy dropped
     for (size_t i = 0; i < m.shown.size(); i++)

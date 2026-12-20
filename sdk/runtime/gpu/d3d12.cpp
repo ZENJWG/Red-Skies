@@ -7270,13 +7270,15 @@ void D3D12Backend::MenuLight() {
     for (int c = 0; c < 3; c++)
         right[c] = cx[c] - c0[c], up[c] = cy[c] - c0[c], fwd[c] = c0[c] - rts_frame_.p.eye[c];
     if (!norm(right) || !norm(up) || !norm(fwd)) return;  // no usable camera: the game's own light stays
-    // toward the lamp: right 0.55, up 0.65, back toward the viewer 0.52 (about 40 degrees off the view axis)
+    // toward the lamp: right 0.4, up 0.5, back toward the viewer 0.77 (about 40 degrees off the view axis): the
+    // backdrop's face is lit evenly and what stands off it (the logo, the cards, a model) drops a shadow down and left
     float to[3];
-    for (int c = 0; c < 3; c++) to[c] = right[c] * 0.55f + up[c] * 0.65f - fwd[c] * 0.52f;
+    for (int c = 0; c < 3; c++) to[c] = right[c] * 0.4f + up[c] * 0.5f - fwd[c] * 0.77f;
     if (!norm(to)) return;
     for (int c = 0; c < 3; c++) rts_frame_.p.sun[c] = to[c];
     // a lamp is larger in the sky than the sun: wider, softer edges
     if (rts_frame_.p.soft[3] > 0) rts_frame_.p.soft[0] = std::max(rts_frame_.p.soft[0], 0.02f);
+    rts_frame_.p.soft[2] = 1.0f;  // the shader's shadows from the depth buffer (ScreenShadow)
     static bool told = false;
     if (!told) {
         told = true;
@@ -7341,7 +7343,8 @@ void D3D12Backend::RtApply() {
                 Cpu(srv_heap_.Get(), slot + 3, srv_inc_), rt->w, rt->h, rts_frame_.p, clouds, rts_on_);
     rt_timer_.End(cl_.Get());
     rts_frame_.failure = rts_->Failure();
-    if (RtGiOn()) RtGiApply(rt, ds);
+    // the front end: no ray traced occlusion or bounce light, whose rays would meet its backdrops' unmoved vertices
+    if (RtGiOn() && g_mission.load(std::memory_order_relaxed)) RtGiApply(rt, ds);
     // the console path binds everything again
     cl_->SetGraphicsRootSignature(root_.Get());
     binds_ = {};

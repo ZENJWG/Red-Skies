@@ -20,7 +20,7 @@ MATERIALS = {'sh_valcano', 'sh_detail_objects', 'az_mesawall', 'az_mesatops', 'a
 
 
 def skip_model(name):
-    return re.search(r'camera\d+\.x|^default|emptymodel|^ui_|_sky(?:morning|storm|_twilight)|_redsky|_surf_|_lava\.|lightcone|fireball|emitter|cloud|_blurred', name) is not None
+    return re.search(r'camera\d+\.x|^default|emptymodel|^ui_(?!flag\.x)|_sky(?:morning|storm|_twilight)|_redsky|_surf_|_lava\.|lightcone|fireball|emitter|cloud|_blurred', name) is not None
 
 
 def models(data, rocks_only=True):
