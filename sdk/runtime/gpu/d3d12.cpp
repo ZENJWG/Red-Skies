@@ -2181,6 +2181,7 @@ private:
     void RtCollect(const State& s, const Assembled& a, const Assembled& coast, const DrawShaders& sh, const PsoKey& k, const PixelKey& pk,
                    const DrawTextures& stages);
     void RtApply();
+    void MenuLight();  // the front end's backdrops: shadows from a lamp past the screen's top right
     std::unordered_map<uint64_t, uint32_t> census_dumped_;  // vertex program to draws written to logs\census
     void CensusDump(const State& s, const Assembled& a, uint32_t count);
     void CensusCamera(const State& s, const Assembled& a);
@@ -7245,6 +7246,45 @@ void D3D12Backend::SkyOverlay() {
     bound_rt_ = bound_ds_ = nullptr;
 }
 
+// The front end's 3D backdrops (the title screen's wall of cards, the menus' scenes) have no sun of their own: the
+// game's light there sits low and grazes the backdrop, and its shadows came out as stripes of self-shadowing across
+// it. Their shadows come from a lamp instead, past the screen's top right corner and a little toward the viewer, as a
+// key light over a painted set would be: the relief of the cards, the logo and the wall casts soft shadows down
+// and to the left. Built from the frame's own camera, so a backdrop's camera move keeps the lamp where it is on screen
+void D3D12Backend::MenuLight() {
+    const float* inv = rts_frame_.p.inv_vp;
+    auto unproject = [&](float x, float y, float out[3]) {
+        const float h[4] = {x, y, 0.5f, 1};
+        float q[4];
+        for (int r = 0; r < 4; r++) q[r] = inv[r * 4] * h[0] + inv[r * 4 + 1] * h[1] + inv[r * 4 + 2] * h[2] + inv[r * 4 + 3];
+        for (int r = 0; r < 3; r++) out[r] = std::fabs(q[3]) > 1e-12f ? q[r] / q[3] : 0.0f;
+    };
+    auto norm = [](float v[3]) {
+        const float l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+        if (l <= 1e-9f || !std::isfinite(l)) return false;
+        v[0] /= l, v[1] /= l, v[2] /= l;
+        return true;
+    };
+    float c0[3], cx[3], cy[3], right[3], up[3], fwd[3];
+    unproject(0, 0, c0), unproject(0.01f, 0, cx), unproject(0, 0.01f, cy);
+    for (int c = 0; c < 3; c++)
+        right[c] = cx[c] - c0[c], up[c] = cy[c] - c0[c], fwd[c] = c0[c] - rts_frame_.p.eye[c];
+    if (!norm(right) || !norm(up) || !norm(fwd)) return;  // no usable camera: the game's own light stays
+    // toward the lamp: right 0.55, up 0.65, back toward the viewer 0.52 (about 40 degrees off the view axis)
+    float to[3];
+    for (int c = 0; c < 3; c++) to[c] = right[c] * 0.55f + up[c] * 0.65f - fwd[c] * 0.52f;
+    if (!norm(to)) return;
+    for (int c = 0; c < 3; c++) rts_frame_.p.sun[c] = to[c];
+    // a lamp is larger in the sky than the sun: wider, softer edges
+    if (rts_frame_.p.soft[3] > 0) rts_frame_.p.soft[0] = std::max(rts_frame_.p.soft[0], 0.02f);
+    static bool told = false;
+    if (!told) {
+        told = true;
+        LOGR("menu light: backdrop shadows from a lamp past the screen's top right (toward it %.2f %.2f %.2f)", to[0],
+             to[1], to[2]);
+    }
+}
+
 void D3D12Backend::RtApply() {
     SpanScope span_{this, "ray traced shadows"};
     rts_frame_.applied = true;
@@ -7286,6 +7326,7 @@ void D3D12Backend::RtApply() {
         nv.Texture3D.MipLevels = 1;
         for (uint32_t k = 1; k < 3; k++) dev_->CreateShaderResourceView(nullptr, &nv, Cpu(srv_heap_.Get(), slot + k, srv_inc_));
     }
+    if (!g_mission.load(std::memory_order_relaxed)) MenuLight();
     rt_timer_.Begin(cl_.Get(), uint32_t(frame_));
     {
         // the 4th view: a null one unless the soft shadows put their trace there

@@ -20,6 +20,9 @@ Rendering and performance
 - Light from rockets, gunfire, explosions and hangar lamps falls off more
   naturally. Rocks, sand and hangar walls no longer show bright rims at their
   edges, and sunlit sand no longer blows out.
+- Fixed striped shadows on the title screen and menu backgrounds in DXR and
+  Raster. The menus now cast soft shadows from a lamp just off the top right
+  of the screen, instead of from the game's low, grazing sun.
 
 Debris physics
 - Fragments, shell casings and sparks bounce off rocks, beaches, buildings,

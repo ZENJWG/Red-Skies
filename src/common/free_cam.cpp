@@ -475,7 +475,11 @@ void UpdateDiagnostic(uint8_t* base, uint32_t game, bool mission) {
 // given back, the free camera started, and whether the HUD is drawn
 void FreeCam_Frame(X86Context& ctx, uint8_t* base) {
     const uint32_t game = ctx.esi;
-    if (!game) return;
+    if (!game) {  // no game object: no mission either (no sun shadows, a flash no explosion)
+        gpu::g_flight.store(false, std::memory_order_relaxed);
+        gpu::g_mission.store(false, std::memory_order_relaxed);
+        return;
+    }
     const bool want = g_menu.load() != Menu::Closed && (g_pause_menu || Wanted());
     if (want && !g_paused) {
         uint32_t before = R32(base, game + kGamePauseCount);
@@ -519,6 +523,7 @@ void FreeCam_Frame(X86Context& ctx, uint8_t* base) {
     gpu::g_hide_hud.store((!g_show_hud || Wanted()) && flight, std::memory_order_relaxed);
     gpu::g_hud_scaling.store(flight, std::memory_order_relaxed);
     gpu::g_flight.store(flight, std::memory_order_relaxed);
+    gpu::g_mission.store(mission, std::memory_order_relaxed);
     if (Wanted()) UpdateDiagnostic(base, game, mission);
 
     // the log: each change of the menu, and once a second while the camera is wanted

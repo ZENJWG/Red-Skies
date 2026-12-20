@@ -113,6 +113,9 @@ void StreamHudProjection(float x, float y);
 // a flash's light) are for these only, since a lamp's glow over a menu's backdrop starts like a flash (a game that can
 // tell sets it each frame; Red Skies: a mission flown and not paused)
 inline std::atomic<bool> g_flight{true};
+// a mission is on screen (flown or paused), not the front end over its 3D backdrop: sun shadows are cast in missions
+// only, since the menus' backdrops are lit by no sun of their own and a grazing one striped them with self-shadowing
+inline std::atomic<bool> g_mission{true};
 
 
 // what the renderer last presented, for the FPS overlay: written at each present, read under g_stats_mutex
