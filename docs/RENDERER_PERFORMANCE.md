@@ -43,6 +43,13 @@ Enable GPU geometry cache and Reuse unchanged RT scene for all profiles. Adaptiv
 - **Hitch reading.** "its thread held up ... resources" in a `hitch:` line is the game waiting for the render thread
   to finish a batch that still reads a resource it wants to lock. Vertex refills are already copied (`vertex
   refills: ... 0 left fenced`), so these waits measure render thread backlog. Check that hitch's `passes:`.
+- Logging (`sdk/runtime/core/log.cpp`) formats a line on the calling thread and queues it. A `log writer` thread
+  writes queued lines in batches about 20 ms apart and flushes after each batch. Error lines drain the queue, are
+  written straight away and are flushed. `logx::Flush()` (crash handler, relaunch, exit) drains the queue synchronously
+  and waits at most 500 ms for a writer caught mid-batch. Up to 4 MB can be queued; beyond that, lines are counted and
+  a `(N log lines dropped ...)` note is written. After 64 MB in one session, only errors are written. stderr receives
+  a copy only when it is a console or a file, or a pipe in an `XBE_LOG=1` run. The coverage and airflow reports
+  accumulate over a 600-frame window.
 - Expanded FPS diagnostics and periodic log records expose mesh CPU cost, RT gathering CPU cost, camera CPU cost, GPU cache hits/misses/reserved bytes, RT scene builds/reuses, and measured GPU effect times. Measurements are delayed/smoothed, and only cover instrumented passes, not an additive full-frame benchmark.
 
 ## Benchmark

@@ -8580,7 +8580,7 @@ void D3D12Backend::UpdateWakes(const float eye[3], float dt) {
     wake_c_[0][3] = float(count);
     wake_segs_seen_ = std::max(wake_segs_seen_, uint32_t(count));
     wake_frame_ = presents_ + 1;
-    if (presents_%240==0) LOGR("airflow field: %zu unit snapshots, %zu moving scenery emitters, %zu active capsules (budget %u)",n,selected.size(),count,budget);
+    if (presents_%600==0) LOGR("airflow field: %zu unit snapshots, %zu moving scenery emitters, %zu active capsules (budget %u)",n,selected.size(),count,budget);
 }
 
 void D3D12Backend::PostFxApply() {
@@ -11868,7 +11868,7 @@ void D3D12Backend::Present(const Surface& front) {
         }
         if (rts_frame_.late_draws) ++rt_late_frames_;
     }
-    if (presents_ % 120 == 0 && (rt_drawn_frames_ || rt_missing_frames_)) {
+    if (presents_ % 600 == 0 && (rt_drawn_frames_ || rt_missing_frames_)) {
         LOGR("%s shadow coverage: %u submitted, %u missing, %u frames with late depth draws; retained %u draws / %zu triangles, peak %u casters in grace", raster_active_ ? "Raster" : "RT",
              rt_drawn_frames_, rt_missing_frames_, rt_late_frames_, rts_->kept_, rts_->kept_tris_, rt_grace_peak_);
         rt_grace_peak_ = 0;

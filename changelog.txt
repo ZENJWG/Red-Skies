@@ -36,6 +36,11 @@ Launcher and Insert menu
 - Fixed the FPS counter turning itself on. F2 now lasts for the session only;
   the FPS counter setting decides how each level and start begins.
 - The log reports how many texture pack images are in use every 20 seconds.
+- Logging no longer slows the game. Log lines are written in the background,
+  in batches, instead of being saved to disk one at a time. Errors are still
+  written immediately, so a crash keeps them. The two most frequent periodic
+  reports now come every 10 seconds. A log stops at 64 MB per session apart
+  from errors, and console output can no longer stall the game.
 - Added Debris lifetime under Advanced graphics > Water and effects. New
   fragments, casings and extra explosion particles last 4x as long by default.
   Choose 1x for original timing or up to 10x.
