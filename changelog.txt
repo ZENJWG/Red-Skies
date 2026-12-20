@@ -86,6 +86,10 @@ Graphics > Local refinement
   PNGs defaults to On, including automatic conversions during play.
   Turn it off before loading replacements to keep editable originals.
 
+Repository
+- Removed the top-level readme.txt. README.md is the project page and
+  release/README.txt remains the player guide in each release.
+
 Earlier releases
 ----------------
 1.24.0  Storm lighting, rain, shoreline foam and free camera fixes.
