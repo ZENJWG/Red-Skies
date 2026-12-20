@@ -28,6 +28,10 @@ using Opener = std::function<Reader()>;
 void OnRead(const std::string& path, uint64_t size, uint64_t pos, uint32_t guest, uint32_t n, const Reader& read,
             const Opener& open = {});
 
+// a bundle (.bin: a level's or the menus') the title reads: the sounds it holds (named RIFF files: guns, engines,
+// the interface) are indexed by content, like the sound archives'. Once per file name
+void OnBundle(const std::string& path, uint64_t size, const Opener& open);
+
 struct Hit {
     int key = -1;            // KeyName(key)
     int64_t offset = 0;      // bytes into the sound's sample data at the address (negative: in its header)

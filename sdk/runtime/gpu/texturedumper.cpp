@@ -575,8 +575,11 @@ void AddMipmaps(Image& img) {
 // Loading
 
 // Compress each mip independently, repeating edge pixels for the last partial
-// blocks. WIC hands us BGRA, while the encoder takes straight RGBA.
-void CompressBc7(Image& img, bool material) {
+// blocks. WIC hands us BGRA, while the encoder takes straight RGBA. A batch
+// conversion (the texture build, Convert PNGs) spreads each level's block rows
+// over the CPU's cores: each block is encoded on its own, so the result is the
+// same. Textures loaded while playing stay on their one worker thread.
+void CompressBc7(Image& img, bool material, bool parallel = false) {
     static std::once_flag init;
     std::call_once(init, bc7enc_compress_block_init);
     bc7enc_compress_block_params settings{};
@@ -587,7 +590,9 @@ void CompressBc7(Image& img, bool material) {
     for (auto& level : img.levels) {
         const auto shape = Shape(DXGI_FORMAT_BC7_UNORM, w, h);
         Level output{std::vector<uint8_t>(size_t(shape.pitch) * shape.rows), shape.pitch};
-        for (uint32_t y = 0; y < h; y += 4) {
+        const uint32_t rows = (h + 3) / 4;
+        auto encode = [&](uint32_t first, uint32_t step) {
+        for (uint32_t y = first * 4; y < h; y += 4 * step) {
             for (uint32_t x = 0; x < w; x += 4) {
                 color_rgba block[16];
                 for (uint32_t j = 0; j < 4; ++j) {
@@ -600,6 +605,16 @@ void CompressBc7(Image& img, bool material) {
                 auto* dst = output.px.data() + size_t(y / 4) * shape.pitch + (x / 4) * BC7ENC_BLOCK_SIZE;
                 bc7enc_compress_block(dst, block, &settings);
             }
+        }
+        };
+        const uint32_t workers = parallel ? std::min(rows, std::max(1u, std::thread::hardware_concurrency() - 1)) : 1;
+        if (workers <= 1 || size_t(w) * h < 256 * 256) {
+            encode(0, 1);
+        } else {
+            std::vector<std::thread> pool;
+            for (uint32_t t = 1; t < workers; t++) pool.emplace_back(encode, t, workers);
+            encode(0, workers);
+            for (auto& t : pool) t.join();
         }
         level = std::move(output);
         w = std::max(1u, w / 2);
@@ -784,7 +799,7 @@ bool ReadPackImage(uint64_t key, const fs::path& path, Image& img, IWICImagingFa
         AddMipmaps(img);
         if (!dds && !cache.empty() && !((img.width | img.height) & 3)) {
             if (!factory) {
-                CompressBc7(img, material);
+                CompressBc7(img, material, batch);
                 if (batch) {
                     if (matches) {
                         auto it = matches->find(StemKey(path));

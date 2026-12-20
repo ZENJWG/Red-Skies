@@ -8,6 +8,8 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
+import queue
 import zipfile
 
 TOOLS = Path(__file__).resolve().parent
@@ -84,71 +86,117 @@ def meshes(args, work, output):
 
 
 def model(path):
+    """The image model as run(batch NCHW float32 0..1) -> NCHW at its scale, on the graphics card when there is one:
+    PyTorch with CUDA (half precision where the model allows it), ONNX through DirectML. run.tile: the tile size it
+    works in, 0 for whole images; infer() makes it smaller when the card runs out of memory."""
     import numpy as np
     if path.suffix.lower() == '.onnx':
         import onnxruntime as ort
         options = ort.SessionOptions()
-        options.intra_op_num_threads = min(6, os.cpu_count() or 1)
-        session = ort.InferenceSession(str(path), options, providers=['CPUExecutionProvider'])
+        options.intra_op_num_threads = max(1, (os.cpu_count() or 2) - 1)
+        providers = ['CPUExecutionProvider']
+        if 'DmlExecutionProvider' in ort.get_available_providers():
+            options.enable_mem_pattern = False  # DirectML wants these two off
+            options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+            providers.insert(0, 'DmlExecutionProvider')
+        session = ort.InferenceSession(str(path), options, providers=providers)
         inp, = session.get_inputs()
         dtype = {'tensor(float)': np.float32, 'tensor(float16)': np.float16}[inp.type]
         def run(x):
-            return session.run(None, {inp.name: x.astype(dtype)})[0]
-        run.device = 'CPU'
+            return session.run(None, {inp.name: x.astype(dtype)})[0].astype(np.float32)
+        gpu = session.get_providers()[0] == 'DmlExecutionProvider'
+        run.device = 'DirectML' if gpu else 'CPU'
+        run.tile = 0 if gpu else 192
+        run.multiple = 8
+        print(f'{path.name}: ONNX Runtime {ort.__version__}, {run.device}', flush=True)
         return run
+    import cuda_dlls  # noqa: F401  (the CUDA libraries on the DLL path first)
     import torch
-    sys.path.append(str(TOOLS / 'model-loader'))
     from spandrel import ModelLoader, ImageModelDescriptor
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     net = ModelLoader().load_from_file(str(path))
     if not isinstance(net, ImageModelDescriptor):
         raise ValueError('Expected an image restoration model')
+    half = device == 'cuda' and net.supports_half
     net.eval().to(device)
-    backend = f'CUDA {torch.version.cuda}' if device == 'cuda' else 'CPU'
+    if half:
+        net.half()
+    torch.backends.cudnn.benchmark = True  # the same tile sizes over and over: the fastest kernels are found once
+    backend = f'CUDA {torch.version.cuda}{", FP16" if half else ""}' if device == 'cuda' else 'CPU'
     print(f'{path.name}: PyTorch {torch.__version__}, {backend}', flush=True)
     if device == 'cuda':
         print(torch.cuda.get_device_name(), flush=True)
+    else:
+        torch.set_num_threads(max(1, (os.cpu_count() or 2) - 1))
 
     @torch.inference_mode()
     def run(x):
-        return net(torch.from_numpy(x).to(device)).cpu().float().numpy()
+        t = torch.from_numpy(x).to(device, non_blocking=True)
+        out = net(t.half() if half else t)
+        return out.float().clamp_(0, 1).cpu().numpy()
     run.device = backend
+    run.tile = 0 if device == 'cuda' else 192
+    run.multiple = max(8, net.size_requirements.multiple_of)
+    run.free = torch.cuda.empty_cache if device == 'cuda' else (lambda: None)
     return run
 
 
+def out_of_memory(error):
+    text = (type(error).__name__ + ' ' + str(error)).lower()
+    return 'out of memory' in text or 'outofmemory' in text or 'e_outofmemory' in text or '887a0005' in text
+
+
 def infer(image, run, label=None):
+    # Whole images on the graphics card; a smaller tile each time the card runs out of memory, kept for the rest
+    while True:
+        try:
+            return infer_tiles(image, run, getattr(run, 'tile', 192), label)
+        except Exception as error:
+            if not out_of_memory(error) or run.tile == 128:
+                raise
+            run.tile = 1024 if run.tile == 0 else max(128, run.tile // 2)
+            getattr(run, 'free', lambda: None)()
+            print(f'Out of graphics memory: tiles of {run.tile} pixels from here', flush=True)
+
+
+def infer_tiles(image, run, size, label=None):
     import numpy as np
     from PIL import Image
     w, h = image.size
     rgb = np.asarray(image.convert('RGB'), dtype=np.float32) / 255
+    multiple = getattr(run, 'multiple', 8)
+    if not size or (w <= size and h <= size):
+        step, overlap = max(w, h), 0
+    else:
+        step, overlap = size, 24 if size <= 256 else 32
     result = None
     # Overlap gives convolutions context at tile boundaries.
-    for y in range(0, h, 192):
-        for x in range(0, w, 192):
+    columns, rows = (w + step - 1) // step, (h + step - 1) // step
+    for y in range(0, h, step):
+        for x in range(0, w, step):
             if label:
-                columns = (w + 191) // 192
-                count = columns * ((h + 191) // 192)
-                part = (y // 192) * columns + x // 192 + 1
+                part = (y // step) * columns + x // step + 1
+                count = columns * rows
                 status(f'{label} - tile {part}/{count}' if count > 1 else label)
-            a, b = max(0, x-24), max(0, y-24)
-            tile = rgb[b:y+216, a:x+216]
+            a, b = max(0, x-overlap), max(0, y-overlap)
+            tile = rgb[b:y+step+overlap, a:x+step+overlap]
             th, tw = tile.shape[:2]
-            tile = np.pad(tile, ((0, -th % 8), (0, -tw % 8), (0, 0)), mode='edge')
+            tile = np.pad(tile, ((0, -th % multiple), (0, -tw % multiple), (0, 0)), mode='edge')
             batch = np.ascontiguousarray(tile.transpose(2, 0, 1)[None])
             out = run(batch)
             scale = out.shape[-1] // batch.shape[-1]
             if not scale or out.shape != (1, 3, batch.shape[2]*scale, batch.shape[3]*scale) or not np.isfinite(out).all():
                 raise ValueError('Expected finite RGB NCHW output with integer scale')
-            size = w*scale, h*scale
-            if max(size) > 16384 or size[0]*size[1] > 67108864:
+            size_out = w*scale, h*scale
+            if max(size_out) > 16384 or size_out[0]*size_out[1] > 67108864:
                 raise ValueError('Output exceeds texture budget')
             if result is None:
-                result = Image.new('RGB', size)
-            if size != result.size:
+                result = Image.new('RGB', size_out)
+            if size_out != result.size:
                 raise ValueError('Variable model scale')
             pixels = np.clip(out[0].transpose(1, 2, 0)*255+.5, 0, 255).astype('uint8')
             patch = Image.fromarray(pixels).crop(((x-a)*scale, (y-b)*scale,
-                min(tw, x-a+192)*scale, min(th, y-b+192)*scale))
+                min(tw, x-a+step)*scale, min(th, y-b+step)*scale))
             result.paste(patch, (x*scale, y*scale))
     if 'A' in image.getbands() or 'transparency' in image.info:
         result.putalpha(image.convert('RGBA').getchannel('A').resize(result.size, Image.Resampling.LANCZOS))
@@ -215,17 +263,34 @@ def textures(args, work):
         return output
     output = texture_progress(args.clean, args.upscale, names)
     output.mkdir(parents=True, exist_ok=True)
-    for i, file in enumerate(files, 1):
-        if (output / file.name).is_file():
-            continue
-        with Image.open(file) as source:
-            image = source
+    from concurrent.futures import ThreadPoolExecutor
+
+    def save(image, name):
+        # Publish only fully encoded images as resumable checkpoints. Fast compression: the build turns them into
+        # BC7 DDS straight after
+        part = work / (name + '.part.png')
+        image.save(part, compress_level=1)
+        part.replace(output / name)
+
+    # the next image is read and the last ones written while the graphics card works on this one
+    with ThreadPoolExecutor(max(2, min(6, (os.cpu_count() or 2) // 2))) as pool:
+        pending = []
+        todo = [file for file in files if not (output / file.name).is_file()]
+        def load(file):
+            with Image.open(file) as source:
+                source.load()
+                return source.copy()
+        ahead = pool.submit(load, todo[0]) if todo else None
+        for i, file in enumerate(todo, 1):
+            image = ahead.result()
+            ahead = pool.submit(load, todo[i]) if i < len(todo) else None
             for stage, run in pipeline:
-                image = infer(image, run, f'{run.device} - {stage} {i}/{len(files)}')
-            # Publish only fully encoded images as resumable checkpoints.
-            part = work / 'current.png'
-            image.save(part)
-            part.replace(output / file.name)
+                image = infer(image, run, f'{run.device} - {stage} {i}/{len(todo)}')
+            pending.append(pool.submit(save, image, file.name))
+            while len(pending) > 8:  # a few large images in memory at most
+                pending.pop(0).result()
+        for job in pending:
+            job.result()
     return output
 
 
@@ -257,6 +322,19 @@ def probe(file):
     return int(info['width']), int(info['height']), info['r_frame_rate'], int(info['nb_read_packets'])
 
 
+def video_codec(ffmpeg):
+    """NVIDIA's hardware encoder when the card has one (the CPU stays free for the models), else x264"""
+    test = subprocess.run([ffmpeg, '-v', 'error', '-f', 'lavfi', '-i', 'color=size=256x256:rate=30', '-frames:v', '2',
+                           '-c:v', 'h264_nvenc', '-f', 'null', '-'], capture_output=True)
+    if test.returncode == 0:
+        return ['-c:v', 'h264_nvenc', '-preset', 'p7', '-tune', 'hq', '-rc', 'vbr', '-cq', '16', '-b:v', '0',
+                '-profile:v', 'high', '-pix_fmt', 'yuv420p']
+    return X264
+
+
+X264 = ['-c:v', 'libx264', '-preset', 'medium', '-crf', '14', '-profile:v', 'high', '-pix_fmt', 'yuv420p']
+
+
 def videos(args):
     import numpy as np
     from PIL import Image
@@ -281,6 +359,8 @@ def videos(args):
     output.mkdir(parents=True, exist_ok=True)
     (output / '.redskies-generated').write_text('videos')
     progress = video_progress(args.clean, args.upscale)
+    codec = video_codec(ffmpeg)
+    print('Video encoder:', codec[1], flush=True)
     progress.mkdir(parents=True, exist_ok=True)
     device = pipeline[-1][1].device
     for i, file in enumerate(files, 1):
@@ -298,22 +378,36 @@ def videos(args):
         decoder = subprocess.Popen([ffmpeg, '-v', 'error', '-i', file, '-map', '0:v:0', '-fps_mode', 'passthrough',
                                     '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], stdout=subprocess.PIPE,
                                    stderr=sys.stderr)
+        # frames are read ahead on a thread of their own while the models work
+        decoded = queue.Queue(maxsize=24)
+
+        def read_frames():
+            while True:
+                raw = decoder.stdout.read(size)
+                decoded.put(raw if len(raw) == size else None)
+                if len(raw) != size:
+                    return
+        reader = threading.Thread(target=read_frames, daemon=True)
+        reader.start()
         try:
             n = 0
+            ended = False
             for seg in range(count):
                 piece = parts / f'{seg:05d}.mp4'
                 want = min(SEGMENT, frames - seg * SEGMENT)
                 if piece.is_file():  # made by an earlier run: its frames are read past
                     for _ in range(want):
-                        if len(decoder.stdout.read(size)) != size:
-                            break
+                        if not ended and decoded.get() is None:
+                            ended = True
                     n += want
                     continue
-                encoder, made = None, 0
+                encoder, writer, made = None, None, 0
+                encoded = queue.Queue(maxsize=8)
                 part = parts / 'current.mp4'
                 for _ in range(want):
-                    raw = decoder.stdout.read(size)
-                    if len(raw) != size:
+                    raw = None if ended else decoded.get()
+                    if raw is None:
+                        ended = True
                         break
                     n += 1
                     status(f'{device} - Video {i}/{len(files)} {file.stem} - frame {n}/{frames}')
@@ -329,14 +423,32 @@ def videos(args):
                     if encoder is None:
                         encoder = subprocess.Popen(
                             [ffmpeg, '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s',
-                             f'{image.width}x{image.height}', '-framerate', rate, '-i', '-', '-c:v', 'libx264',
-                             '-preset', 'slow', '-crf', '14', '-profile:v', 'high', '-pix_fmt', 'yuv420p',
+                             f'{image.width}x{image.height}', '-framerate', rate, '-i', '-',
+                             *(codec if min(image.size) >= 256 else X264),
                              '-movflags', '+faststart', part], stdin=subprocess.PIPE, stdout=sys.stdout,
                             stderr=sys.stderr)
-                    encoder.stdin.write(np.asarray(image, dtype=np.uint8).tobytes())
+
+                        def write_frames(pipe=encoder.stdin):
+                            # a failed encoder still takes its frames (thrown away): the build never waits on it,
+                            # and its exit code reports the failure
+                            failed = False
+                            while (data := encoded.get()) is not None:
+                                if not failed:
+                                    try:
+                                        pipe.write(data)
+                                    except OSError:
+                                        failed = True
+                            try:
+                                pipe.close()
+                            except OSError:
+                                pass
+                        writer = threading.Thread(target=write_frames, daemon=True)
+                        writer.start()
+                    encoded.put(image.tobytes())  # written to the encoder on its own thread
                     made += 1
                 if encoder is not None:
-                    encoder.stdin.close()
+                    encoded.put(None)
+                    writer.join()
                     if encoder.wait() != 0:
                         raise ValueError(f'FFmpeg could not encode {file.stem}')
                 if made != want:

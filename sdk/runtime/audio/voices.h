@@ -15,6 +15,7 @@ struct VoiceView {
     float position[3] = {};  // DirectSound's (world, or listener space when relative)
     float azimuth = 0, elevation = 0;  // degrees from the listener's front, plus right / up
     float level = 1;         // its distance attenuation, 0 to 1
+    bool looping = false;    // a looping buffer (an engine, ambience, a ring the title refills)
 };
 
 struct ListenerView {

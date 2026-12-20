@@ -162,7 +162,9 @@ struct Cue {
     uint32_t start_ms = 0, end_ms = 0;
     std::string speaker, text;  // text: UTF-8, lines split by '\n'
     bool caption = false;
-    bool music = false;  // a caption for the score: shown as a track starts, not again while it loops
+    bool music = false;    // a caption for the score: shown as a track starts, not again while it loops
+    bool ambience = false; // a caption for a sound that goes on (wind, a storm): shown as it starts, like music
+    bool ui = false;       // a caption for the interface's own sounds (a menu's selection)
 };
 
 std::vector<uint32_t> Utf8(const std::string& s) {
@@ -264,6 +266,7 @@ struct Subtitles::Impl {
         double heard = 0;     // when its voice last played
         audio::VoiceView voice;
         bool voiced = false;  // its voice played this frame
+        bool once = false;    // a sound that goes on: up its few seconds even after its voice stops
         float x = 0, y = 0;   // smoothed anchor
         bool placed = false;
         int mode = -1;        // 0 bottom, 1 at the source, 2 on an edge; -1 not placed yet
@@ -461,8 +464,11 @@ struct Subtitles::Impl {
             Cue c;
             c.start_ms = uint32_t(std::strtoul(f[1].c_str(), nullptr, 10));
             c.end_ms = uint32_t(std::strtoul(f[2].c_str(), nullptr, 10));
+            // speaker "*" is a caption, "*music" the score's, "*ambience" a sound that goes on, "*ui" the interface's
             c.music = f[3] == "*music";
-            c.caption = f[3] == "*" || c.music;
+            c.ambience = f[3] == "*ambience";
+            c.ui = f[3] == "*ui";
+            c.caption = !f[3].empty() && f[3][0] == '*';
             c.speaker = c.caption ? std::string() : f[3];
             std::string t = line.substr(at);
             for (size_t p; (p = t.find("\\n")) != std::string::npos;) t.replace(p, 2, "\n");
@@ -477,13 +483,13 @@ struct Subtitles::Impl {
         LOGR("subtitles: %zu cues for %zu sounds from %s", n, cues.size(), path.string().c_str());
     }
 
-    const Cue* CueAt(const std::string& key, double seconds, bool captions, bool music) const {
+    const Cue* CueAt(const std::string& key, double seconds, bool captions, bool music, bool ui) const {
         auto it = cues.find(key);
         if (it == cues.end()) return nullptr;
         uint32_t ms = uint32_t(std::max(0.0, seconds) * 1000.0);
         const Cue* best = nullptr;
         for (const Cue& c : it->second) {
-            if (c.music ? !music : (c.caption && !captions)) continue;
+            if (c.music ? !music : c.ui ? !(captions && ui) : (c.caption && !captions)) continue;
             if (c.start_ms <= ms && ms < c.end_ms) best = &c;
         }
         return best;
@@ -613,7 +619,7 @@ void Subtitles::Draw(ImDrawList* dl, const View& view) {
     for (auto& s : m.shown) s.voiced = false;
     for (const audio::VoiceView& v : voices) {
         std::string key = audio::names::KeyName(v.key);
-        const Cue* cue = m.CueAt(key, v.seconds, st.closed_captions, st.music_captions);
+        const Cue* cue = m.CueAt(key, v.seconds, st.closed_captions, st.music_captions, st.ui_captions);
         m.rep_voices.insert(v.key);
         if (!cue) {
             if (m.cues.count(key)) m.rep_off_time[v.key] = v.seconds;
@@ -622,8 +628,11 @@ void Subtitles::Draw(ImDrawList* dl, const View& view) {
         }
         m.rep_shown.insert(v.key);
         auto it = std::find_if(m.shown.begin(), m.shown.end(), [&](const Impl::Shown& s) { return s.key == v.key; });
-        if (cue->music) {
-            // a looping track: its caption once, until it has been quiet a while
+        // a sound that goes on (the score, ambience, an engine or any looping voice): its caption as it starts, held a
+        // few seconds, then not again until it has been quiet a while. Every voice of the sound (each plane's
+        // engine) counts as one
+        const bool once = cue->music || cue->ambience || (cue->caption && v.looping);
+        if (once) {
             auto seen = m.music_seen.find(v.key);
             bool fresh = seen == m.music_seen.end() || view.now - seen->second > 90.0;
             if (it == m.shown.end() && !fresh) {
@@ -644,12 +653,14 @@ void Subtitles::Draw(ImDrawList* dl, const View& view) {
         it->voiced = true;
         it->heard = view.now;
         it->expire = view.now + std::max(0.0, cue->end_ms / 1000.0 - v.seconds);
+        if (once && !cue->music) it->expire = std::max(it->expire, it->born + 3.0);
+        it->once = once;
     }
     // a line whose voice has stopped (cut off, or shorter than the line's timing) goes with it, after a moment's
     // grace for a voice missing from one frame's list: it doesn't hang on over the next line
     constexpr double kGrace = 0.3;
     for (auto& s : m.shown)
-        if (!s.voiced && !(s.cue && s.cue->music)) s.expire = std::min(s.expire, s.heard + kGrace);
+        if (!s.voiced && !(s.cue && s.cue->music) && !s.once) s.expire = std::min(s.expire, s.heard + kGrace);
     // the same words from two voices at once (a line played on the radio and in the world): shown once, the newer
     // copy dropped
     for (size_t i = 0; i < m.shown.size(); i++)

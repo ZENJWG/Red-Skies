@@ -60,6 +60,6 @@ endif()
 
 # Local refinement scripts only. Never stage generated game assets or model weights.
 configure_file(tools/setup.ps1 refine/setup.ps1 COPYONLY)
-foreach(script refine skies_materials mesh_surfaces build_model_details build_rock_pack build_native_lod_aliases extract_xiso validate_mesh_packs)
+foreach(script refine cuda_dlls skies_materials mesh_surfaces build_model_details build_rock_pack build_native_lod_aliases extract_xiso validate_mesh_packs)
     configure_file(tools/${script}.py refine/${script}.py COPYONLY)
 endforeach()

@@ -522,8 +522,10 @@ static uint32_t Transfer(const Args& a, bool write, uint32_t pages) {
         if (done < chunk) break;
     }
     f->pos = pos + n;
-    // the subtitles: which sound in a sound archive the memory now holds
-    if (!write && n && f->xbox.size() > 4 && Upper(f->xbox.substr(f->xbox.size() - 4)) == ".ZIP") {
+    // the subtitles: which sound in a sound archive the memory now holds; a bundle's (.bin) sounds are indexed by
+    // content as the title first reads it
+    const std::string ext = !write && n && f->xbox.size() > 4 ? Upper(f->xbox.substr(f->xbox.size() - 4)) : std::string();
+    if (ext == ".ZIP" || ext == ".BIN") {
         std::error_code ec;
         uint64_t size = f->entry ? f->entry->size : uint64_t(fs::file_size(f->host, ec));
         auto reader = [&](uint64_t at, void* out, size_t want) -> size_t {
@@ -549,7 +551,9 @@ static uint32_t Transfer(const Args& a, bool write, uint32_t pages) {
                 return std::fread(out, 1, want, fp.get());
             };
         };
-        if (!pages) {
+        if (ext == ".BIN") {
+            audio::names::OnBundle(f->xbox, size, open);
+        } else if (!pages) {
             audio::names::OnRead(f->xbox, size, pos, buf, n, reader, open);
         } else {
             // a scatter read: each page of guest memory holds its own run of the file

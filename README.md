@@ -20,18 +20,90 @@ If you enjoy Red Skies, you can support Zeneric's work on it on Patreon: [patreo
 
 ## What's new in 1.25.0
 
-Choose **Display > Interface animations** in the launcher or Insert menu. **Full** (default) adds a moving sky, aircraft, brass highlights and panel transitions. **Reduced** keeps brief fades and control feedback. **Off** makes changes instant.
+Rendering and performance
+- Raster shadows now skip geometry outside each cascade. Shadows and planar
+  water reflections share GPU-cached geometry and reuse transformed vertices
+  within each draw. Soft shadow setup starts during loading.
+- Reduced vertex buffer waits and texture loading work. DXR reuses static
+  scenery. Close clouds use a lower tracing resolution.
+- Modern sky follows mission colors and fog. Restored coastal water and
+  fixed water appearing over the Arixo desert.
+- Improved terrain shadows, ambient occlusion and distant cutouts. Press F4
+  to toggle sun shadows in Raster or DXR.
+- Refined aircraft, boats, vehicles and props are built once and stay on the
+  GPU instead of being rebuilt and uploaded every frame. Medium and High
+  presets no longer drag the frame rate down.
+- Ray traced scenes reuse moving models' shapes and copy only changed world
+  geometry. Large refined levels rebuild their static scenery less often.
+  Fewer stutters in dogfights and while flying over new ground.
+- Light from rockets, gunfire, explosions and hangar lamps falls off more
+  naturally. Rocks, sand and hangar walls no longer show bright rims at their
+  edges, and sunlit sand no longer blows out.
+- Fixed striped shadows on the title screen and menu backgrounds in DXR and
+  Raster. The menus now cast soft shadows from a lamp just off the top right
+  of the screen, instead of from the game's low, grazing sun.
 
-Raster shadows skip geometry outside each cascade and share cached geometry with water reflections. Modern sky follows mission colors and fog. Press **F4** to toggle sun shadows.
+Debris physics
+- Fragments, shell casings and sparks bounce off rocks, beaches, buildings,
+  aircraft, boats and vehicles, and off each other.
+- Casings carry the plane's speed, then trail behind it in the wind and in
+  aircraft wakes.
+- Debris splashes into the sea and sinks slowly. Sparks go out.
+- Turn it off under Advanced graphics > Water and effects > Debris physics.
 
-Enable **Grass and moss** under **Advanced graphics** for terrain detail that reacts to wind and aircraft wakes. Under **Display**, turn off **Modern target markers** to restore original or custom HUD sprites. See the [changelog](changelog.txt) for all changes.
+Launcher and Insert menu
+- Asset packs > Process game videos upscales the cutscenes with the same
+  Clean and Upscale models as the textures. The results play in place of the
+  original videos with the game's own sound, and your own replacement videos
+  still take priority. A stopped build resumes where it left off.
+- Closed captions cover sound effects, places and scenes, not only
+  dialogue and music: gunfire, explosions, engines, landings, doors, storms,
+  pickups and menu clicks, in English, German and French. They appear in the
+  menus, loading screens, cutscenes and play. Turn on Subtitles > Sound
+  captions; Interface sound captions hides the menu and pickup ones.
+- Captions now come from a written table instead of an automatic sound
+  classifier that often named the wrong sound. The level and menu files' own
+  effects are now recognized too, in every audio format. Their index is
+  cached, so later levels load it at once.
+- Display > Diagnostics and logs turns all logging and timing diagnostics on
+  or off at once. On by default. Off writes no log files and skips the
+  renderer's timers.
+- Fixed the FPS counter turning itself on. F2 now lasts for the session only;
+  the FPS counter setting decides how each level and start begins.
+- The log reports how many texture pack images are in use every 20 seconds.
+- Logging no longer slows the game. Log lines are written in the background,
+  in batches, instead of being saved to disk one at a time. Errors are still
+  written immediately, so a crash keeps them. The two most frequent periodic
+  reports now come every 10 seconds. A log stops at 64 MB per session apart
+  from errors, and console output can no longer stall the game.
+- Added Debris lifetime under Advanced graphics > Water and effects. New
+  fragments, casings and extra explosion particles last 4x as long by default.
+  Choose 1x for original timing or up to 10x.
+- Advanced graphics > Grass and moss adds terrain detail that fades with
+  distance. Grass bends in wind and aircraft wakes. Off by default.
+- Display > Modern target markers smooths brackets, pointers and gunsights.
+  Turn it off for original or custom sprites. Improved scaled HUD tracking.
+- Display > Interface animations offers Full (default), Reduced and Off.
 
-Open **Graphics > Local refinement** in the launcher or **Insert** menu.
-
-- **Textures**. **Delete source PNGs** defaults to **On**, including automatic conversions during play. Turn it off before loading replacements to keep editable originals. BC7 is lossy.
-- **Custom PNGs**. Select **Open generated folder**, add PNGs and select **Convert PNGs to BC7 DDS**. No models or Python required. Each mipmapped DDS goes beside its PNG. Include the original 16-digit hex key for in-game use.
-- **Meshes**. Choose Low, Medium or High for normal models and an optional lower LOD. Set the switch distance, then select **Refine game meshes**. One build covers terrain, player and AI aircraft, airships, boats and buildings. Props, vegetation and animals keep their original meshes. Switching preserves all built presets.
-- **Game assets**. Rebuilding textures or materials replaces matching filenames throughout `generated/`, including subfolders. See the [asset guide](docs/ASSETS.md) for setup and replacement priority.
+Graphics > Local refinement
+- Keep Low, Medium and High presets together. Choose normal and distant
+  models and set one switch distance. Rebuild older presets for this update.
+- Refine terrain, buildings, boats, airships and player or AI aircraft.
+  Improved rounding on Medium and High. Props, trees and animals retain
+  their original meshes.
+- Upscale textures and generate material maps locally. Rebuilds replace
+  matching filenames throughout generated/. Fixed intermittent changes in
+  aircraft shine when automatic materials selected the wrong map.
+- Refinement downloads and uses its own Python, packages and models in the
+  game folder. Nothing on the system is needed or changed. NVIDIA cards run
+  the models on CUDA in half precision. Other cards use DirectML.
+- Faster refinement on multi-core CPUs and modern GPUs. Mesh presets build
+  about 5x faster. Texture upscaling is about 2.5x faster. BC7 compression
+  uses every core. Videos encode on NVIDIA NVENC when present.
+- Convert custom PNGs to mipmapped BC7 DDS without Python or AI models.
+  Standalone conversion preserves conflicts. BC7 is lossy. Delete source
+  PNGs defaults to On, including automatic conversions during play.
+  Turn it off before loading replacements to keep editable originals.
 
 ## Playing
 

@@ -962,15 +962,18 @@ void PlayingVoices(std::vector<VoiceView>& out, ListenerView& listener) {
         int key = -1;
         int64_t offset = 0;
         uint32_t rate = 0;
-        // dialogue is 16 bit PCM: other voices are not looked for (the lookup costs); 4 KB at the cursor is enough
-        bool again = (tick + idx++) % 6 == 0, pcm16 = v.tag == 1 && v.bits == 16;
+        // every voice is looked for (dialogue, effects, music, ambience: all are indexed by content); 4 KB at the
+        // cursor is enough. A voice not yet named every 6th frame, a named looping one (a ring the title refills:
+        // music, ambience) every 60th, to follow it onto its next sound
+        const uint32_t turn = tick + idx++;
+        bool again = turn % 6 == 0;
         if (v.stream) {
             if (!v.active || v.paused || v.packets.empty()) continue;
             Packet& pk = v.packets.front();
             if (pk.key < 0 && again) {
                 uint32_t at = BytesOf(v, uint32_t(v.pos));
                 audio::names::Hit hit;
-                if (pcm16 && pk.data && pk.size > at &&
+                if (pk.data && pk.size > at &&
                     audio::names::LookupBytes(static_cast<const uint8_t*>(HostPtr(pk.data + at)), std::min(pk.size - at, 4096u),
                                               hit)) {
                     pk.key = hit.key;
@@ -985,12 +988,12 @@ void PlayingVoices(std::vector<VoiceView>& out, ListenerView& listener) {
             rate = pk.key_rate;
         } else {
             if (!v.playing || v.paused) continue;
-            if (again && v.data && (v.key < 0 || v.looping)) {
+            if (again && v.data && (v.key < 0 || (v.looping && turn % 60 == 0))) {
                 uint32_t cur = CursorBytes(v);
                 uint32_t end = v.looping && v.loop_len ? v.play_start + v.loop_start + v.loop_len : v.play_start + v.play_len;
                 end = std::min(end, v.bytes ? v.bytes : end);
                 audio::names::Hit hit;
-                if (pcm16 && end > cur &&
+                if (end > cur &&
                     audio::names::LookupBytes(static_cast<const uint8_t*>(HostPtr(v.data + cur)), std::min(end - cur, 4096u), hit)) {
                     v.key = hit.key;
                     v.key_offset = hit.offset - int64_t(BytesOf(v, uint32_t(v.pos)));
@@ -1015,6 +1018,7 @@ void PlayingVoices(std::vector<VoiceView>& out, ListenerView& listener) {
         view.azimuth = at.azimuth;
         view.elevation = at.elevation;
         view.level = at.att;
+        view.looping = !v.stream && v.looping;
         if (at.on && !v.use_data) {
             view.has_position = true;
             view.relative = v.mode == 1;

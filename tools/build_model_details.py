@@ -10,7 +10,7 @@ import zipfile
 import numpy as np
 
 from build_rock_pack import (ROOT, ROCKS, MATERIALS, clean_faces, generate, draw_key, face_normals, models, skip_model,
-                             obj_text, pack, sections, split_selected, triangles, unit, unpack)
+                             obj_text, pack, parallel_map, sections, split_selected, triangles, unit, unpack)
 
 
 def bundles(root):
@@ -401,6 +401,20 @@ def decode(blob, v, seq):
     return len(triangles(seq)), packed[:,:3].view('<f4'), unpack(packed[:,3]), f, blob
 
 
+def detail_job(job):
+    """one section's refinement (a worker process): the result, how it was made, and whether it was scenery"""
+    from mesh_surfaces import finish
+    name, mat, v, seq, kind, texture, scale, quality, prior = job
+    if prior is not None:
+        return decode(prior, v, seq), 'preserved', False
+    result = scenery(name, mat, v, seq, quality)
+    made_scenery = bool(result)
+    if not result:
+        result = refine(name, mat, v, seq, quality)
+    result, method = finish(result, v, seq, kind, texture, scale, quality)
+    return result, method, made_scenery
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--assets', type=Path, default=ROOT/'assets')
@@ -457,6 +471,7 @@ def main():
     index = []
     modified = set()
     archive = zipfile.ZipFile(args.objects, 'w', zipfile.ZIP_DEFLATED, compresslevel=2) if args.objects else None
+    work, jobs = [], []
     for key, (mat, v, seq, aliases, sources) in sorted(entries.items()):
         if key in terrain:
             modified.update(aliases)
@@ -468,15 +483,13 @@ def main():
         kind = profile(name,mat)
         scale = mapping[key][1] if mapping[key] else 0
         texture = textures.get(mat) if scale else None
-        if key in prior:
-            result, method = decode(prior[key], v, seq), 'preserved'
-        else:
-            result = scenery(name, mat, v, seq, args.quality)
-            if result:
-                totals['scenery'] += 1
-            else:
-                result = refine(name, mat, v, seq, args.quality)
-            result, method = finish(result,v,seq,kind,texture,scale,args.quality)
+        work.append((key, mat, v, seq, aliases, sources, name, kind, texture))
+        jobs.append((name, mat, v, seq, kind, texture, scale, args.quality, prior.get(key)))
+    # each section refined on its own across the CPU's cores, gathered in the same order as before
+    for (key, mat, v, seq, aliases, sources, name, kind, texture), (result, method, made_scenery) in zip(
+            work, parallel_map(detail_job, jobs, chunksize=8)):
+        if made_scenery:
+            totals['scenery'] += 1
         totals[method] += 1
         if not result:
             continue

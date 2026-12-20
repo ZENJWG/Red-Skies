@@ -14,7 +14,11 @@
 #include <unordered_map>
 #include <vector>
 
+#include "app/app.h"
 #include "core/log.h"
+
+#include <filesystem>
+#include <fstream>
 
 namespace audio::names {
 
@@ -61,12 +65,26 @@ struct Block {
     bool operator<(const Block& o) const { return hash < o.hash || (hash == o.hash && value < o.value); }
 };
 std::vector<Block> g_table;
+// a bit per hash (its low 22 bits): a position of the played bytes whose bit is clear is no sound's block, known
+// without a search of the table. 512 KB
+constexpr size_t kFilterBits = size_t(1) << 22;
+std::vector<uint64_t> g_filter(kFilterBits / 64);
+inline bool MayHave(uint64_t hash) { return (g_filter[(hash >> 6) & (kFilterBits / 64 - 1)] >> (hash & 63)) & 1; }
+inline void Mark(uint64_t hash) { g_filter[(hash >> 6) & (kFilterBits / 64 - 1)] |= uint64_t(1) << (hash & 63); }
+// LookupBytes' answers by the bytes' fingerprint: a buffer played again (a gun, an engine loop) is not searched again
+struct Answer {
+    bool found;
+    Hit hit;
+};
+std::unordered_map<uint64_t, Answer> g_answers;
 std::unordered_map<int, uint32_t> g_key_rate;
 size_t g_indexed = 0;
 std::map<std::string, uint64_t> g_unnamed;
 
 struct IndexJob {
     std::string path;
+    uint64_t size = 0;
+    bool bundle = false;          // a level or menu bundle (.bin): its sounds are named RIFF files within it
     std::vector<Member> members;  // local header and size and key; the rest is read by the indexer
     Reader read;                  // its own, safe on the indexer's thread
 };
@@ -196,12 +214,100 @@ void Resolve(Member& m, const Reader& read) {
     }
 }
 
-// one archive's sounds into the content index, on the indexer's thread
-void IndexArchive(IndexJob& job) {
-    std::vector<Block> blocks;
-    std::vector<std::pair<int, uint32_t>> rates;
+// one sound's samples into blocks (key << 32 | block number)
+void AddBlocks(std::vector<Block>& blocks, int key, const uint8_t* s, size_t got) {
+    for (size_t at = 0; at + kBlock <= got; at += kStride)
+        if (!Flat(&s[at])) blocks.push_back({BlockHash(&s[at]), uint64_t(uint32_t(key)) << 32 | uint32_t(at / kStride)});
+}
+
+// a RIFF WAVE file's byte rate and where its "data" chunk's contents start (-1: none)
+int64_t WaveData(const uint8_t* w, size_t n, uint32_t& rate) {
+    if (n < 12 || std::memcmp(w, "RIFF", 4) != 0 || std::memcmp(w + 8, "WAVE", 4) != 0) return -1;
+    for (size_t at = 12; at + 8 <= n;) {
+        uint32_t len = U32(w + at + 4);
+        if (std::memcmp(w + at, "fmt ", 4) == 0 && at + 20 <= n) rate = U32(w + at + 16);
+        if (std::memcmp(w + at, "data", 4) == 0) return int64_t(at + 8);
+        at += 8 + size_t(len) + (len & 1);
+    }
+    return -1;
+}
+
+// the index of an archive saved beside the exe (cache\sound-index), so the next start (each level is a process of
+// its own) reads a few MB instead of the archive's hundreds. Keyed by the archive's name, size and contents list
+std::filesystem::path CachePath(const IndexJob& job) {
+    uint64_t sig = 1469598103934665603ull ^ job.size ^ (job.bundle ? 0x6275 : 0);
+    for (const Member& m : job.members) sig = (sig ^ (uint64_t(m.local) << 32 | m.size)) * 1099511628211ull;
+    std::string leaf = Lower(job.path.substr(job.path.find_last_of("/\\:") + 1));
+    char name[64];
+    std::snprintf(name, sizeof name, ".%llx.%016llx.v1.idx", (unsigned long long)job.size, (unsigned long long)sig);
+    return app::ExeDir() / "cache" / "sound-index" / (leaf + name);
+}
+
+struct Indexed {
+    std::vector<std::string> names;                  // the keys, by their number in values
+    std::vector<std::pair<uint32_t, uint32_t>> rates;  // name number, byte rate
+    std::vector<Block> blocks;                       // value: name number << 32 | block
+};
+
+bool LoadIndex(const std::filesystem::path& path, Indexed& out) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    char magic[8];
+    uint32_t names = 0, rates = 0;
+    uint64_t blocks = 0;
+    if (!f.read(magic, 8) || std::memcmp(magic, "RSSNDIX1", 8) != 0 || !f.read(reinterpret_cast<char*>(&names), 4) ||
+        names > 1000000)
+        return false;
+    out.names.resize(names);
+    for (auto& n : out.names) {
+        uint16_t len = 0;
+        if (!f.read(reinterpret_cast<char*>(&len), 2)) return false;
+        n.resize(len);
+        if (!f.read(n.data(), len)) return false;
+    }
+    if (!f.read(reinterpret_cast<char*>(&rates), 4) || rates > names) return false;
+    out.rates.resize(rates);
+    if (!f.read(reinterpret_cast<char*>(out.rates.data()), std::streamsize(rates * sizeof(out.rates[0])))) return false;
+    if (!f.read(reinterpret_cast<char*>(&blocks), 8) || blocks > (uint64_t(1) << 28)) return false;
+    out.blocks.resize(size_t(blocks));
+    return bool(f.read(reinterpret_cast<char*>(out.blocks.data()), std::streamsize(blocks * sizeof(Block))));
+}
+
+void SaveIndex(const std::filesystem::path& path, const Indexed& in) {
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    auto part = path;
+    part += ".part";
+    {
+        std::ofstream f(part, std::ios::binary | std::ios::trunc);
+        if (!f) return;
+        uint32_t names = uint32_t(in.names.size()), rates = uint32_t(in.rates.size());
+        uint64_t blocks = in.blocks.size();
+        f.write("RSSNDIX1", 8).write(reinterpret_cast<const char*>(&names), 4);
+        for (const auto& n : in.names) {
+            uint16_t len = uint16_t(std::min<size_t>(n.size(), 65535));
+            f.write(reinterpret_cast<const char*>(&len), 2).write(n.data(), len);
+        }
+        f.write(reinterpret_cast<const char*>(&rates), 4)
+            .write(reinterpret_cast<const char*>(in.rates.data()), std::streamsize(rates * sizeof(in.rates[0])));
+        f.write(reinterpret_cast<const char*>(&blocks), 8)
+            .write(reinterpret_cast<const char*>(in.blocks.data()), std::streamsize(blocks * sizeof(Block)));
+        if (!f) return;
+    }
+    std::filesystem::rename(part, path, ec);
+}
+
+// an archive's sounds, read from it (the indexer's thread)
+void ScanArchive(IndexJob& job, Indexed& out, std::unordered_map<int, uint32_t>& local) {
     std::vector<uint8_t> s;
-    size_t sounds = 0;
+    auto number = [&](int key) {
+        auto [it, fresh] = local.emplace(key, uint32_t(local.size()));
+        if (fresh) {
+            std::lock_guard<std::mutex> lock(g_lock);
+            out.names.push_back(key >= 0 && size_t(key) < g_keys.size() ? g_keys[size_t(key)] : std::string());
+        }
+        return it->second;
+    };
     for (const Member& m : job.members) {
         if (g_stop) return;
         uint8_t h[30];
@@ -209,34 +315,97 @@ void IndexArchive(IndexJob& job) {
         uint64_t start = uint64_t(m.local) + 30 + U16(h + 26) + U16(h + 28);
         uint8_t w[512];
         size_t n = job.read(start, w, std::min<size_t>(sizeof(w), m.size));
-        if (n < 12 || std::memcmp(w, "RIFF", 4) != 0 || std::memcmp(w + 8, "WAVE", 4) != 0) continue;
-        int64_t samples = -1;
         uint32_t rate = 0;
-        for (size_t at = 12; at + 8 <= n;) {
-            uint32_t len = U32(w + at + 4);
-            if (std::memcmp(w + at, "fmt ", 4) == 0 && at + 20 <= n) rate = U32(w + at + 16);
-            if (std::memcmp(w + at, "data", 4) == 0) {
-                samples = int64_t(at + 8);
-                break;
-            }
-            at += 8 + size_t(len) + (len & 1);
-        }
+        int64_t samples = WaveData(w, n, rate);
         if (samples < 0 || uint64_t(samples) >= m.size) continue;
         s.resize(m.size - size_t(samples));
         size_t got = job.read(start + uint64_t(samples), s.data(), s.size());
-        for (size_t at = 0; at + kBlock <= got; at += kStride)
-            if (!Flat(&s[at])) blocks.push_back({BlockHash(&s[at]), uint64_t(uint32_t(m.key)) << 32 | uint32_t(at / kStride)});
-        rates.push_back({m.key, rate});
-        sounds++;
+        uint32_t id = number(m.key);
+        AddBlocks(out.blocks, int(id), s.data(), got);
+        out.rates.push_back({id, rate});
     }
-    std::sort(blocks.begin(), blocks.end());
+}
+
+// a bundle's sounds: each a named RIFF WAVE file in it ("<u32 6><u32 length>Name.wav\0<the wave's format>...RIFF")
+void ScanBundle(IndexJob& job, Indexed& out) {
+    std::vector<uint8_t> d;
+    constexpr size_t kChunk = 4u << 20;
+    for (uint64_t at = 0;;) {
+        if (g_stop) return;
+        size_t old = d.size();
+        d.resize(old + kChunk);
+        size_t got = job.read(at, d.data() + old, kChunk);
+        d.resize(old + got);
+        at += got;
+        if (got < kChunk || d.size() > (512u << 20)) break;
+    }
+    std::unordered_map<std::string, uint32_t> local;
+    for (size_t p = 0; p + 12 <= d.size(); p++) {
+        if (d[p] != 'R' || std::memcmp(&d[p], "RIFF", 4) != 0 || std::memcmp(&d[p + 8], "WAVE", 4) != 0) continue;
+        // the entry's name: the last "*.wav\0" in the 160 bytes before the file
+        std::string name;
+        for (size_t q = p; q > 5 && q + 160 > p; q--) {
+            if (d[q - 1] == 0 && (d[q - 2] | 0x20) == 'v' && (d[q - 3] | 0x20) == 'a' && (d[q - 4] | 0x20) == 'w' &&
+                d[q - 5] == '.') {
+                size_t b = q - 5;
+                while (b > 0 && (std::isalnum(d[b - 1]) || d[b - 1] == '_' || d[b - 1] == '-' || d[b - 1] == '!')) b--;
+                name.assign(reinterpret_cast<const char*>(&d[b]), q - 1 - b);
+                break;
+            }
+        }
+        uint32_t riff = U32(&d[p + 4]);
+        size_t end = std::min(d.size(), p + 8 + size_t(riff));
+        uint32_t rate = 0;
+        int64_t samples = WaveData(&d[p], std::min<size_t>(end - p, 512), rate);
+        if (name.size() < 5 || samples < 0 || p + size_t(samples) >= end) continue;
+        size_t len = end - p - size_t(samples);
+        // the same sound in two bundles (every level has them) makes the same blocks: the table holds both, alike
+        auto [it, fresh] = local.emplace(name, uint32_t(out.names.size()));
+        if (fresh) {
+            std::lock_guard<std::mutex> lock(g_lock);
+            out.names.push_back(g_keys[size_t(Intern(name))]);
+        }
+        AddBlocks(out.blocks, int(it->second), &d[p + size_t(samples)], len);
+        out.rates.push_back({it->second, rate});
+        p = end - 1;
+    }
+}
+
+// one archive's or bundle's sounds into the content index, on the indexer's thread: from the cache when it has
+// them, else read and then saved there
+void IndexArchive(IndexJob& job) {
+    Indexed found;
+    const auto cache = CachePath(job);
+    bool cached = LoadIndex(cache, found);
+    if (!cached) {
+        std::unordered_map<int, uint32_t> local;
+        if (job.bundle) ScanBundle(job, found);
+        else ScanArchive(job, found, local);
+        if (g_stop) return;
+        std::sort(found.blocks.begin(), found.blocks.end());
+        SaveIndex(cache, found);
+    }
     std::lock_guard<std::mutex> lock(g_lock);
+    // the cache's name numbers to this process's keys
+    std::vector<uint32_t> ids(found.names.size());
+    for (size_t i = 0; i < ids.size(); i++) ids[i] = uint32_t(Intern(found.names[i]));
     size_t mid = g_table.size();
-    g_table.insert(g_table.end(), blocks.begin(), blocks.end());
+    g_table.reserve(mid + found.blocks.size());
+    for (const Block& b : found.blocks) {
+        uint32_t id = uint32_t(b.value >> 32);
+        if (id >= ids.size()) continue;
+        g_table.push_back({b.hash, uint64_t(ids[id]) << 32 | (b.value & 0xFFFFFFFFu)});
+        Mark(b.hash);
+    }
+    // the remap keeps each archive's blocks sorted by hash (the hash is the first key)
+    std::sort(g_table.begin() + std::ptrdiff_t(mid), g_table.end());
     std::inplace_merge(g_table.begin(), g_table.begin() + std::ptrdiff_t(mid), g_table.end());
-    for (auto& [key, rate] : rates) g_key_rate[key] = rate;
-    g_indexed += sounds;
-    LOGR("subtitles: %s indexed, %zu sounds, %zu blocks (%zu in all)", job.path.c_str(), sounds, blocks.size(), g_table.size());
+    for (auto& [id, rate] : found.rates)
+        if (id < ids.size()) g_key_rate[int(ids[id])] = rate;
+    g_indexed += found.rates.size();
+    g_answers.clear();  // what was not found may be now
+    LOGR("subtitles: %s indexed%s, %zu sounds, %zu blocks (%zu in all)", job.path.c_str(), cached ? " (cached)" : "",
+         found.rates.size(), found.blocks.size(), g_table.size());
 }
 
 void IndexerMain() {
@@ -254,14 +423,16 @@ void IndexerMain() {
 }
 
 // a dialogue archive's sounds to the indexer, once per archive name
-void QueueIndex(const std::string& up, const Archive& a, const Opener& open) {
+void QueueIndex(const std::string& up, const Archive* a, uint64_t size, const Opener& open) {
     std::string leaf = up.substr(up.find_last_of("/\\:") + 1);
     if (!open || !g_queued.insert(leaf).second) return;
     IndexJob job;
     job.read = open();
     if (!job.read) return;
     job.path = up;
-    job.members = a.members;
+    job.size = size;
+    job.bundle = !a;
+    if (a) job.members = a->members;
     g_jobs.push_back(std::move(job));
     if (!g_indexer.joinable()) g_indexer = std::thread(IndexerMain);
     g_wake.notify_one();
@@ -284,7 +455,8 @@ void OnRead(const std::string& path, uint64_t size, uint64_t pos, uint32_t guest
         slot = std::make_unique<Archive>();
         slot->ok = Index(*slot, size, read);
         LOGR("subtitles: sound archive %s, %zu sounds%s", path.c_str(), slot->members.size(), slot->ok ? "" : " (not read)");
-        if (slot->ok && up.find("DIALOG") != std::string::npos) QueueIndex(up, *slot, open);
+        // every sound archive by content: dialogue, effects, music, ambience, cinematics, the interface
+        if (slot->ok) QueueIndex(up, slot.get(), size, open);
     }
     Archive& a = *slot;
     if (!a.ok) return;
@@ -316,6 +488,15 @@ void OnRead(const std::string& path, uint64_t size, uint64_t pos, uint32_t guest
     }
 }
 
+void OnBundle(const std::string& path, uint64_t size, const Opener& open) {
+    if (path.size() < 4) return;
+    std::string up = path;
+    for (char& c : up) c = char(std::toupper(uint8_t(c)));
+    if (up.compare(up.size() - 4, 4, ".BIN") != 0) return;
+    std::lock_guard<std::mutex> lock(g_lock);
+    QueueIndex(up, nullptr, size, open);
+}
+
 bool Lookup(uint32_t guest, Hit& out) {
     std::lock_guard<std::mutex> lock(g_lock);
     g_lookups++;
@@ -333,23 +514,39 @@ bool Lookup(uint32_t guest, Hit& out) {
 
 bool LookupBytes(const uint8_t* p, size_t n, Hit& out) {
     if (!p || n < kStride + kBlock) return false;
+    n = std::min<size_t>(n, 16384);  // the first 16 KB: past any silence at the start
+    // the bytes' fingerprint: their length and three spans of them
+    uint64_t print = 1469598103934665603ull ^ n;
+    for (size_t at : {size_t(0), n / 2 - 64, n - 128})
+        for (size_t i = 0; i < 128; i++) print = (print ^ p[at + i]) * 1099511628211ull;
     std::lock_guard<std::mutex> lock(g_lock);
     if (g_table.empty()) return false;
-    n = std::min<size_t>(n, 16384);  // the first 16 KB: past any silence at the start
+    if (auto it = g_answers.find(print); it != g_answers.end()) {
+        if (it->second.found) {
+            out = it->second.hit;
+            g_content_hits++;
+        }
+        return it->second.found;
+    }
+    if (g_answers.size() > 8192) g_answers.clear();
     // every byte position of the played bytes against the sounds' blocks; the block a stride on must agree (the
-    // same sound, the next block)
+    // same sound, the next block). The filter turns away nearly every position without a search
     for (size_t at = 0; at + kStride + kBlock <= n; at++) {
-        if (Flat(p + at)) continue;
+        uint64_t first = BlockHash(p + at);
+        if (!MayHave(first) || Flat(p + at)) continue;
         uint64_t v, next;
-        if (!Find(BlockHash(p + at), v) || !Find(BlockHash(p + at + kStride), next) || next != v + 1) continue;
+        uint64_t second = BlockHash(p + at + kStride);
+        if (!MayHave(second) || !Find(first, v) || !Find(second, next) || next != v + 1) continue;
         int key = int(v >> 32);
         out.key = key;
         out.offset = int64_t(v & 0xFFFFFFFFu) * int64_t(kStride) - int64_t(at);
         auto r = g_key_rate.find(key);
         out.byte_rate = r == g_key_rate.end() ? 0 : r->second;
         g_content_hits++;
+        g_answers[print] = {true, out};
         return true;
     }
+    g_answers[print] = {false, {}};
     return false;
 }
 

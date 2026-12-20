@@ -164,6 +164,7 @@ struct Settings {
     bool subtitle_speaker_names = true; // the speaker's name over the line
     bool closed_captions = true;       // captions for sounds that are not lines or music ([explosion]...)
     bool music_captions = true;         // a caption as a music track starts ([Intense battle music])
+    bool ui_captions = true;            // captions for the menus' own sounds ([menu selection]); with closed_captions
     uint32_t subtitle_size = 120;       // 50 to 300%
     uint32_t subtitle_background = 25;  // the box behind a line, 0 (none) to 100% opaque
     bool modern_boost = true;           // the boost's heat haze and speed blur at full resolution in place of the game's

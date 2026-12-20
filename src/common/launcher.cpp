@@ -1406,6 +1406,7 @@ std::vector<PageOpt> SubtitleOptions() {
     o.push_back(Steps(nullptr, "Background", "The box behind a line.", s.subtitle_background, Range(0, 100, 5), "%u%%", {{0, "None"}}));
     o.push_back(Toggle("CAPTIONS", "Sound captions", "Captions for sounds: [explosion], [engine roars] and the like.", s.closed_captions));
     o.push_back(Toggle(nullptr, "Music captions", "A caption as a music track starts: [Intense battle music].", s.music_captions));
+    o.push_back(Toggle(nullptr, "Interface sound captions", "Captions for the menus' own sounds as you move and choose: [menu selection]. Needs Sound captions.", s.ui_captions));
     return Sorted(std::move(o));
 }
 

@@ -141,6 +141,7 @@ void Load() {
     s.subtitle_speaker_names = t["subtitle_speaker_names"].value_or(s.subtitle_speaker_names);
     s.closed_captions = t["closed_captions"].value_or(s.closed_captions);
     s.music_captions = t["music_captions"].value_or(s.music_captions);
+    s.ui_captions = t["ui_captions"].value_or(s.ui_captions);
     s.subtitle_size = std::clamp(t["subtitle_size"].value_or(s.subtitle_size), 50u, 300u);
     s.subtitle_background = std::min(t["subtitle_background"].value_or(s.subtitle_background), 100u);
     s.rt_ao = t["rt_ao"].value_or(s.rt_ao);
@@ -365,6 +366,7 @@ toml::table Table() {
                   {"subtitle_speaker_names", s.subtitle_speaker_names},
                   {"closed_captions", s.closed_captions},
                   {"music_captions", s.music_captions},
+                  {"ui_captions", s.ui_captions},
                   {"subtitle_size", int64_t(s.subtitle_size)},
                   {"subtitle_background", int64_t(s.subtitle_background)},
                   {"rt_ao", s.rt_ao},

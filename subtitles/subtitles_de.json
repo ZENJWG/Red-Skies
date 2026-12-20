@@ -45796,184 +45796,190 @@
  },
  "captions": {
   "aagun_dismount": {
-   "kind": "cinematic",
+   "kind": "sfx",
    "duration": 3.319,
    "loop": false,
-   "text": "[bullets hit metal]"
+   "text": "[Geschützturm klappert]"
   },
   "aagun_mount": {
-   "kind": "cinematic",
+   "kind": "sfx",
    "duration": 2.448,
    "loop": false,
-   "text": "[bullets hit metal]"
+   "text": "[Geschützturm klappert]"
   },
   "ax_ambient01": {
    "kind": "ambience",
    "duration": 41.131,
    "loop": false,
-   "text": "[wind howls]"
+   "text": "[Wüstenwind heult]"
   },
   "ax_ambient02": {
    "kind": "ambience",
    "duration": 47.117,
    "loop": false,
-   "text": "[wind howls] [sandstorm]"
+   "text": "[Wüstenwind heult]"
   },
   "ax_ambient03": {
    "kind": "ambience",
    "duration": 41.289,
    "loop": false,
-   "text": "[wind howls] [sandstorm]"
+   "text": "[Wüstenwind heult]"
   },
   "ax_boss-damaged": {
    "kind": "cinematic",
    "duration": 5.889,
    "loop": false,
-   "text": "[plane crashes] [cannon fire]"
+   "text": "[Luftschiff ächzt unter Beschuss]"
   },
   "ax_boss-winner": {
    "kind": "cinematic",
    "duration": 7.441,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[Luftschiff stürzt ab]"
   },
   "ax_boss_cin01": {
    "kind": "cinematic",
    "duration": 13.256,
    "loop": false,
-   "text": "[tornado roars] [plane crashes]"
+   "text": "[Motoren nähern sich]"
+  },
+  "ax_boss_cin02": {
+   "kind": "cinematic",
+   "duration": 11.489,
+   "loop": false,
+   "text": "[Motoren nähern sich]"
   },
   "ax_boss_cin03": {
    "kind": "cinematic",
    "duration": 17.826,
    "loop": false,
-   "text": "[cannon fire]"
+   "text": "[Explosion]"
   },
   "ax_boss_intro": {
    "kind": "cinematic",
    "duration": 9.084,
    "loop": false,
-   "text": "[propeller engine]"
+   "text": "[Motoren nähern sich]"
   },
   "ax_boss_navajodead": {
    "kind": "cinematic",
    "duration": 10.887,
    "loop": false,
-   "text": "[tornado roars]"
+   "text": "[Luftschiff explodiert]"
   },
   "ax_boss_pandoradead": {
    "kind": "cinematic",
    "duration": 11.326,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[Luftschiff explodiert]"
   },
   "ax_boss_trucksarrive": {
    "kind": "cinematic",
    "duration": 16.404,
    "loop": false,
-   "text": "[plane flies past]"
+   "text": "[Lastwagen fahren vor]"
   },
   "ax_maria_chase": {
    "kind": "cinematic",
    "duration": 7.796,
    "loop": false,
-   "text": "[car engine] [propeller engine]"
+   "text": "[Motoren heulen bei der Verfolgung]"
   },
   "ax_maria_elmuerte": {
    "kind": "cinematic",
    "duration": 7.554,
    "loop": false,
-   "text": "[plane flies past]"
+   "text": "[Flugzeug fliegt vorbei]"
   },
   "ax_maria_enter": {
    "kind": "cinematic",
    "duration": 13.437,
    "loop": false,
-   "text": "[plane flies past] [propeller engine]"
+   "text": "[Motoren nähern sich]"
   },
   "ax_maria_winner": {
    "kind": "cinematic",
    "duration": 20.312,
    "loop": false,
-   "text": "[propeller engine] [plane flies past]"
+   "text": "[Flugzeug fliegt vorbei]"
   },
   "ax_navajo-flyin": {
    "kind": "cinematic",
    "duration": 9.049,
    "loop": false,
-   "text": "[plane flies past]"
+   "text": "[Motoren nähern sich]"
   },
   "ax_navajo-intro": {
    "kind": "cinematic",
    "duration": 11.188,
    "loop": false,
-   "text": "[propeller engine] [plane flies past]"
+   "text": "[Motoren nähern sich]"
   },
   "ax_navajo-statueblow": {
    "kind": "cinematic",
    "duration": 5.409,
    "loop": false,
-   "text": "[explosion]"
+   "text": "[Statue explodiert]"
   },
   "ax_navajo-village": {
    "kind": "cinematic",
    "duration": 18.974,
    "loop": false,
-   "text": "[plane flies past]"
+   "text": "[Flugzeuge fliegen vorbei]"
   },
   "ax_scouting-end": {
    "kind": "cinematic",
    "duration": 6.384,
    "loop": false,
-   "text": "[plane flies past]"
+   "text": "[Flugzeug fliegt vorbei]"
   },
   "ax_scouting-gyro": {
    "kind": "cinematic",
    "duration": 14.17,
    "loop": false,
-   "text": "[propeller engine]"
+   "text": "[Tragschrauber-Rotor surrt]"
   },
   "ax_scouting-intro": {
    "kind": "cinematic",
    "duration": 8.584,
    "loop": false,
-   "text": "[propeller engine]"
+   "text": "[Motoren nähern sich]"
   },
   "ax_scouting-race": {
    "kind": "cinematic",
    "duration": 3.941,
    "loop": false,
-   "text": "[plane flies past] [propeller engine]"
+   "text": "[Motoren heulen im Rennen]"
   },
   "ax_scouting2-intro": {
    "kind": "cinematic",
    "duration": 17.96,
    "loop": false,
-   "text": "[plane flies past] [propeller engine]"
+   "text": "[Motoren nähern sich]"
   },
   "ballonburst_!00": {
    "kind": "sfx",
    "duration": 1.355,
    "loop": false,
-   "text": "[cannon fire] [bullets whiz past]"
+   "text": "[Ballon platzt]"
   },
   "ballonburst_!01": {
    "kind": "sfx",
    "duration": 1.349,
    "loop": false,
-   "text": "[cannon fire]"
+   "text": "[Ballon platzt]"
   },
   "ballonburst_!02": {
    "kind": "sfx",
    "duration": 1.737,
    "loop": false,
-   "text": "[cannon fire]"
+   "text": "[Ballon platzt]"
   },
   "ballonburst_!03": {
    "kind": "sfx",
    "duration": 1.737,
    "loop": false,
-   "text": "[cannon fire]"
+   "text": "[Ballon platzt]"
   },
   "battle01": {
    "kind": "music",
@@ -46069,31 +46075,31 @@
    "kind": "sfx",
    "duration": 5.021,
    "loop": false,
-   "text": "[explosion] [thunder]"
+   "text": "[gewaltige Explosion]"
   },
   "bigexplode_!01": {
    "kind": "sfx",
    "duration": 4.55,
    "loop": false,
-   "text": "[plane crashes] [cannon fire]"
+   "text": "[gewaltige Explosion]"
   },
   "bigexplode_!02": {
    "kind": "sfx",
    "duration": 4.192,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[gewaltige Explosion]"
   },
   "bigexplode_!03": {
    "kind": "sfx",
    "duration": 4.834,
    "loop": false,
-   "text": "[explosion]"
+   "text": "[gewaltige Explosion]"
   },
   "bigexplode_!04": {
    "kind": "sfx",
    "duration": 5.103,
    "loop": false,
-   "text": "[explosion]"
+   "text": "[gewaltige Explosion]"
   },
   "boss01": {
    "kind": "music",
@@ -46135,301 +46141,301 @@
    "kind": "sfx",
    "duration": 0.628,
    "loop": false,
-   "text": "[ricochet] [bullets whiz past]"
+   "text": "[Kugeln pfeifen vorbei]"
   },
   "bulletpass_!01": {
    "kind": "sfx",
    "duration": 0.638,
    "loop": false,
-   "text": "[ricochet] [bullets whiz past]"
+   "text": "[Kugeln pfeifen vorbei]"
   },
   "bulletpass_!02": {
    "kind": "sfx",
    "duration": 0.642,
    "loop": false,
-   "text": "[bullets whiz past] [rocket whooshes past]"
+   "text": "[Kugeln pfeifen vorbei]"
   },
   "bulletpass_!03": {
    "kind": "sfx",
    "duration": 0.644,
    "loop": false,
-   "text": "[bullets whiz past]"
+   "text": "[Kugeln pfeifen vorbei]"
   },
   "bulletpass_!04": {
    "kind": "sfx",
    "duration": 0.638,
    "loop": false,
-   "text": "[bullets whiz past]"
+   "text": "[Kugeln pfeifen vorbei]"
   },
   "bulletpass_!05": {
    "kind": "sfx",
    "duration": 0.638,
    "loop": false,
-   "text": "[bullets whiz past]"
+   "text": "[Kugeln pfeifen vorbei]"
   },
   "bulletpass_!06": {
    "kind": "sfx",
    "duration": 0.64,
    "loop": false,
-   "text": "[bullets whiz past]"
+   "text": "[Kugeln pfeifen vorbei]"
   },
   "bulletpass_!07": {
    "kind": "sfx",
    "duration": 0.632,
    "loop": false,
-   "text": "[bullets whiz past] [electric zap]"
+   "text": "[Kugeln pfeifen vorbei]"
   },
   "bulletpass_!08": {
    "kind": "sfx",
    "duration": 0.648,
    "loop": false,
-   "text": "[electric zap] [bullets whiz past]"
+   "text": "[Kugeln pfeifen vorbei]"
   },
   "buzzimpct_!00": {
    "kind": "sfx",
    "duration": 0.238,
    "loop": false,
-   "text": "[bullets whiz past]"
+   "text": "[Kugeln schlagen ein]"
   },
   "buzzimpct_!01": {
    "kind": "sfx",
    "duration": 0.272,
    "loop": false,
-   "text": "[bullets whiz past]"
+   "text": "[Kugeln schlagen ein]"
   },
   "buzzimpct_!02": {
    "kind": "sfx",
    "duration": 0.321,
    "loop": false,
-   "text": "[bullets whiz past]"
+   "text": "[Kugeln schlagen ein]"
   },
   "buzzimpct_!03": {
    "kind": "sfx",
    "duration": 0.288,
    "loop": false,
-   "text": "[bullets whiz past]"
+   "text": "[Kugeln schlagen ein]"
   },
   "buzzimpct_!04": {
    "kind": "sfx",
    "duration": 0.343,
    "loop": false,
-   "text": "[bullets whiz past]"
+   "text": "[Kugeln schlagen ein]"
   },
   "buzzimpct_!05": {
    "kind": "sfx",
    "duration": 0.309,
    "loop": false,
-   "text": "[bullets whiz past]"
+   "text": "[Kugeln schlagen ein]"
   },
   "buzzimpct_!06": {
    "kind": "sfx",
    "duration": 0.42,
    "loop": false,
-   "text": "[bullets whiz past]"
+   "text": "[Kugeln schlagen ein]"
   },
   "ch_ambient01": {
    "kind": "ambience",
    "duration": 52.731,
    "loop": false,
-   "text": "[propeller engine] [plane flies past]"
+   "text": "[Stadtlärm]"
   },
   "ch_ambient02": {
    "kind": "ambience",
    "duration": 118.75,
    "loop": false,
-   "text": "[plane flies past] [propeller engine]"
+   "text": "[Stadtlärm]"
   },
   "ch_ambient03": {
    "kind": "ambience",
    "duration": 102.902,
    "loop": false,
-   "text": "[propeller engine] [plane flies past]"
+   "text": "[Stadtlärm]"
   },
   "ch_ambientloop": {
    "kind": "ambience",
    "duration": 52.731,
    "loop": true,
-   "text": "[propeller engine] [plane flies past]"
+   "text": "[Stadtlärm]"
   },
   "ch_boss-intro": {
    "kind": "cinematic",
    "duration": 17.379,
    "loop": false,
-   "text": "[plane flies past]"
+   "text": "[Motoren nähern sich]"
   },
   "ch_boss-kahnkillzep": {
    "kind": "cinematic",
    "duration": 19.163,
    "loop": false,
-   "text": "[plane flies past] [propeller engine]"
+   "text": "[Zeppelin explodiert]"
   },
   "ch_boss-machdeath": {
    "kind": "cinematic",
    "duration": 20.686,
    "loop": false,
-   "text": "[propeller engine] [plane flies past]"
+   "text": "[Flugzeug stürzt ab]"
   },
   "ch_boss-pandoradeath": {
    "kind": "cinematic",
    "duration": 29.431,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[Luftschiff explodiert]"
   },
   "ch_escape-cargozep": {
    "kind": "cinematic",
    "duration": 10.591,
    "loop": false,
-   "text": "[plane flies past] [propeller engine]"
+   "text": "[Frachtzeppelin dröhnt über uns]"
   },
   "ch_escape-mach": {
    "kind": "cinematic",
    "duration": 13.355,
    "loop": false,
-   "text": "[plane flies past]"
+   "text": "[Flugzeug fliegt vorbei]"
   },
   "ch_rescuebetty-doors1": {
    "kind": "cinematic",
    "duration": 4.371,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[schwere Tür fällt zu]"
   },
   "ch_rescuebetty-doors2": {
    "kind": "cinematic",
    "duration": 3.778,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[schwere Tür fällt zu]"
   },
   "ch_rescuebetty-doors3": {
    "kind": "cinematic",
    "duration": 3.924,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[schwere Tür fällt zu]"
   },
   "ch_rescuebetty-switches": {
    "kind": "cinematic",
    "duration": 5.399,
    "loop": false,
-   "text": "[plane flies past]"
+   "text": "[Schalter klacken]"
   },
   "ch_scouting2-race": {
    "kind": "cinematic",
    "duration": 5.43,
    "loop": false,
-   "text": "[plane flies past] [propeller engine]"
+   "text": "[Motoren heulen im Rennen]"
   },
   "ch_warehouse-blowup": {
    "kind": "cinematic",
    "duration": 10.043,
    "loop": false,
-   "text": "[explosion] [cannon fire]"
+   "text": "[Lagerhaus explodiert]"
   },
   "ch_warehouse-intro": {
    "kind": "cinematic",
    "duration": 12.537,
    "loop": false,
-   "text": "[propeller engine] [plane flies past]"
+   "text": "[Motoren nähern sich]"
   },
   "ch_whtnttrucks": {
    "kind": "cinematic",
    "duration": 15.789,
    "loop": false,
-   "text": "[tornado roars]"
+   "text": "[Lastwagen rumpeln]"
   },
   "ch_whtraincrash": {
    "kind": "cinematic",
    "duration": 10.41,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[Zug verunglückt]"
   },
   "ch_whtrainleaving": {
    "kind": "cinematic",
    "duration": 8.615,
    "loop": false,
-   "text": "[train]"
+   "text": "[Zug fährt ab]"
   },
   "civ01_cajuns": {
    "kind": "cinematic",
    "duration": 5.078,
    "loop": false,
-   "text": "[plane flies past] [plane crashes]"
+   "text": "[Motoren nähern sich]"
   },
   "civ01_servicestation": {
    "kind": "cinematic",
    "duration": 24.444,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[Motoren nähern sich]"
   },
   "crabbossland": {
    "kind": "sfx",
    "duration": 3.636,
    "loop": false,
-   "text": "[cannon fire]"
+   "text": "[Riesenmaschine landet krachend]"
   },
   "crashpart_!00": {
    "kind": "sfx",
    "duration": 1.71,
    "loop": false,
-   "text": "[crate breaks]"
+   "text": "[Wrackteile krachen herab]"
   },
   "crashpart_!01": {
    "kind": "sfx",
    "duration": 1.003,
    "loop": false,
-   "text": "[crate breaks]"
+   "text": "[Wrackteile krachen herab]"
   },
   "crashpart_!02": {
    "kind": "sfx",
    "duration": 1.19,
    "loop": false,
-   "text": "[crate breaks]"
+   "text": "[Wrackteile krachen herab]"
   },
   "crashpart_!03": {
    "kind": "sfx",
    "duration": 1.385,
    "loop": false,
-   "text": "[crate breaks]"
+   "text": "[Wrackteile krachen herab]"
   },
   "crashpart_!04": {
    "kind": "sfx",
    "duration": 1.095,
    "loop": false,
-   "text": "[crate breaks]"
+   "text": "[Wrackteile krachen herab]"
   },
   "crashpart_!05": {
    "kind": "sfx",
    "duration": 1.369,
    "loop": false,
-   "text": "[debris falls]"
+   "text": "[Wrackteile krachen herab]"
   },
   "crashpart_!06": {
    "kind": "sfx",
    "duration": 1.408,
    "loop": false,
-   "text": "[debris falls] [plane crashes]"
+   "text": "[Wrackteile krachen herab]"
   },
   "crashpart_!07": {
    "kind": "sfx",
    "duration": 1.716,
    "loop": false,
-   "text": "[debris falls] [fire crackles]"
+   "text": "[Wrackteile krachen herab]"
   },
   "crashpart_!08": {
    "kind": "sfx",
    "duration": 1.247,
    "loop": false,
-   "text": "[debris falls]"
+   "text": "[Wrackteile krachen herab]"
   },
   "crashpart_!09": {
    "kind": "sfx",
    "duration": 1.456,
    "loop": false,
-   "text": "[debris falls]"
+   "text": "[Wrackteile krachen herab]"
   },
   "crate": {
    "kind": "ui",
    "duration": 0.489,
    "loop": false,
-   "text": "[crate breaks]"
+   "text": "[Kiste eingesammelt]"
   },
   "defeat01": {
    "kind": "music",
@@ -46507,241 +46513,241 @@
    "kind": "cinematic",
    "duration": 3.037,
    "loop": false,
-   "text": "[plane flies past]"
+   "text": "[Flugzeug fliegt einen Looping]"
   },
   "devinpandora": {
    "kind": "cinematic",
    "duration": 7.617,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[Flugzeug landet auf dem Luftschiff]"
   },
   "devlandlandingstrip": {
    "kind": "cinematic",
    "duration": 5.82,
    "loop": false,
-   "text": "[tornado roars] [plane crashes]"
+   "text": "[Flugzeug landet]"
   },
   "devlandservicestation": {
    "kind": "cinematic",
    "duration": 6.338,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[Flugzeug landet]"
   },
   "devoutpandora": {
    "kind": "cinematic",
    "duration": 7.327,
    "loop": false,
-   "text": "[plane flies past]"
+   "text": "[Flugzeug startet vom Luftschiff]"
   },
   "devrollleft": {
    "kind": "cinematic",
    "duration": 3.108,
    "loop": false,
-   "text": "[plane flies past] [plane crashes]"
+   "text": "[Flugzeug rollt]"
   },
   "devrollright": {
    "kind": "cinematic",
    "duration": 3.108,
    "loop": false,
-   "text": "[plane flies past] [plane crashes]"
+   "text": "[Flugzeug rollt]"
   },
   "devsnaprollleft": {
    "kind": "cinematic",
    "duration": 2.61,
    "loop": false,
-   "text": "[plane flies past] [plane crashes]"
+   "text": "[Flugzeug rollt]"
   },
   "devsnaprollright": {
    "kind": "cinematic",
    "duration": 2.61,
    "loop": false,
-   "text": "[plane flies past] [plane crashes]"
+   "text": "[Flugzeug rollt]"
   },
   "devsnapturndown": {
    "kind": "cinematic",
    "duration": 2.858,
    "loop": false,
-   "text": "[plane flies past]"
+   "text": "[Flugzeug kurvt scharf]"
   },
   "devsnapturnup": {
    "kind": "cinematic",
    "duration": 2.858,
    "loop": false,
-   "text": "[plane flies past] [tornado roars]"
+   "text": "[Flugzeug kurvt scharf]"
   },
   "devsplits": {
    "kind": "cinematic",
    "duration": 3.037,
    "loop": false,
-   "text": "[plane flies past]"
+   "text": "[Flugzeug kurvt scharf]"
   },
   "devstall": {
    "kind": "cinematic",
    "duration": 3.632,
    "loop": false,
-   "text": "[tornado roars]"
+   "text": "[Motor setzt aus]"
   },
   "devtakeofflandingstrip": {
    "kind": "cinematic",
    "duration": 4.249,
    "loop": false,
-   "text": "[engine sputters] [plane flies past]"
+   "text": "[Flugzeug hebt ab]"
   },
   "devtakeoffservicestation": {
    "kind": "cinematic",
    "duration": 5.56,
    "loop": false,
-   "text": "[gyrocopter rotor]"
+   "text": "[Flugzeug hebt ab]"
   },
   "egg": {
-   "kind": "cinematic",
+   "kind": "sfx",
    "duration": 24.308,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[Krachen]"
   },
   "eng_low2d": {
    "kind": "sfx",
    "duration": 7.619,
    "loop": false,
-   "text": "[propeller engine]"
+   "text": "[Motoren dröhnen]"
   },
   "eng_low3d": {
    "kind": "sfx",
    "duration": 7.619,
    "loop": false,
-   "text": "[propeller engine]"
+   "text": "[Motoren dröhnen]"
   },
   "engbip_high2d": {
    "kind": "sfx",
    "duration": 9.057,
    "loop": false,
-   "text": "[propeller engine]"
+   "text": "[Motoren dröhnen]"
   },
   "engbip_high3d": {
    "kind": "sfx",
    "duration": 9.057,
    "loop": false,
-   "text": "[propeller engine] [boat engine]"
+   "text": "[Motoren dröhnen]"
   },
   "engbrig_high2d": {
    "kind": "sfx",
    "duration": 5.245,
    "loop": false,
-   "text": "[propeller engine]"
+   "text": "[Motoren dröhnen]"
   },
   "engbrig_high3d": {
    "kind": "sfx",
    "duration": 5.245,
    "loop": false,
-   "text": "[propeller engine]"
+   "text": "[Motoren dröhnen]"
   },
   "engbrig_low2d": {
    "kind": "sfx",
    "duration": 7.619,
    "loop": false,
-   "text": "[propeller engine]"
+   "text": "[Motoren dröhnen]"
   },
   "engbrig_low3d": {
    "kind": "sfx",
    "duration": 7.619,
    "loop": false,
-   "text": "[propeller engine]"
+   "text": "[Motoren dröhnen]"
   },
   "engdev_high2d": {
    "kind": "sfx",
    "duration": 4.473,
    "loop": false,
-   "text": "[propeller engine]"
+   "text": "[Motoren dröhnen]"
   },
   "engdev_high3d": {
    "kind": "sfx",
    "duration": 3.498,
    "loop": false,
-   "text": "[propeller engine]"
+   "text": "[Motoren dröhnen]"
   },
   "engdev_low2d": {
    "kind": "sfx",
    "duration": 7.619,
    "loop": false,
-   "text": "[propeller engine]"
+   "text": "[Motoren dröhnen]"
   },
   "engdev_low3d": {
    "kind": "sfx",
    "duration": 7.619,
    "loop": false,
-   "text": "[propeller engine]"
+   "text": "[Motoren dröhnen]"
   },
   "enggyro_high2d": {
    "kind": "sfx",
    "duration": 4.221,
    "loop": false,
-   "text": "[gyrocopter rotor]"
+   "text": "[Tragschrauber-Rotor surrt]"
   },
   "enggyro_high3d": {
    "kind": "sfx",
    "duration": 4.221,
    "loop": false,
-   "text": "[gyrocopter rotor]"
+   "text": "[Tragschrauber-Rotor surrt]"
   },
   "enggyro_low2d": {
    "kind": "sfx",
    "duration": 6.039,
    "loop": false,
-   "text": "[gyrocopter rotor]"
+   "text": "[Tragschrauber-Rotor surrt]"
   },
   "enggyro_low3d": {
    "kind": "sfx",
    "duration": 6.039,
    "loop": false,
-   "text": "[gyrocopter rotor]"
+   "text": "[Tragschrauber-Rotor surrt]"
   },
   "engine_shutoff": {
-   "kind": "cinematic",
+   "kind": "sfx",
    "duration": 2.742,
    "loop": false,
-   "text": "[plane crashes] [tornado roars]"
+   "text": "[Motor geht aus]"
   },
   "engine_startup": {
-   "kind": "cinematic",
+   "kind": "sfx",
    "duration": 4.31,
    "loop": false,
-   "text": "[engine sputters]"
+   "text": "[Motor springt an]"
   },
   "engpos_high2d": {
    "kind": "sfx",
    "duration": 7.619,
    "loop": false,
-   "text": "[propeller engine]"
+   "text": "[Motoren dröhnen]"
   },
   "engpos_high3d": {
    "kind": "sfx",
    "duration": 7.619,
    "loop": false,
-   "text": "[propeller engine]"
+   "text": "[Motoren dröhnen]"
   },
   "fireball_!00": {
    "kind": "sfx",
    "duration": 1.101,
    "loop": false,
-   "text": "[rocket whooshes past]"
+   "text": "[Feuerball faucht]"
   },
   "fireball_!01": {
    "kind": "sfx",
    "duration": 2.289,
    "loop": false,
-   "text": "[distant explosion]"
+   "text": "[Feuerball faucht]"
   },
   "fireball_!02": {
    "kind": "sfx",
    "duration": 1.558,
    "loop": false,
-   "text": "[rocket whooshes past]"
+   "text": "[Feuerball faucht]"
   },
   "fireball_!03": {
    "kind": "sfx",
    "duration": 1.633,
    "loop": false,
-   "text": "[rocket whooshes past]"
+   "text": "[Feuerball faucht]"
   },
   "flyaround_01": {
    "kind": "music",
@@ -46783,193 +46789,205 @@
    "kind": "sfx",
    "duration": 0.284,
    "loop": false,
-   "text": "[train]"
+   "text": "[Schritte]"
+  },
+  "foot_!01": {
+   "kind": "sfx",
+   "duration": 0.272,
+   "loop": false,
+   "text": "[Schritte]"
   },
   "foot_!02": {
    "kind": "sfx",
    "duration": 0.366,
    "loop": false,
-   "text": "[train]"
+   "text": "[Schritte]"
   },
   "gyro_land": {
-   "kind": "cinematic",
+   "kind": "sfx",
    "duration": 7.109,
    "loop": false,
-   "text": "[gyrocopter rotor]"
+   "text": "[Tragschrauber landet]"
   },
   "gyro_takeoff": {
-   "kind": "cinematic",
+   "kind": "sfx",
    "duration": 4.688,
    "loop": false,
-   "text": "[gyrocopter rotor]"
+   "text": "[Tragschrauber hebt ab]"
   },
   "healthup": {
    "kind": "ui",
    "duration": 0.668,
    "loop": false,
-   "text": "[alarm bell]"
+   "text": "[Reparatur eingesammelt]"
   },
   "landing_tireskid": {
-   "kind": "cinematic",
+   "kind": "sfx",
    "duration": 0.916,
    "loop": false,
-   "text": "[train whistle] [train]"
+   "text": "[Reifen quietschen]"
   },
   "landingstrip-banditoland": {
    "kind": "cinematic",
    "duration": 5.472,
    "loop": false,
-   "text": "[tornado roars]"
+   "text": "[Flugzeug landet]"
   },
   "landingstrip-banditotakeoff": {
    "kind": "cinematic",
    "duration": 4.117,
    "loop": false,
-   "text": "[plane flies past] [engine sputters]"
+   "text": "[Flugzeug hebt ab]"
   },
   "landingstrip-biplaneland": {
    "kind": "cinematic",
    "duration": 5.472,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[Flugzeug landet]"
   },
   "landingstrip-biplanetakeoff": {
    "kind": "cinematic",
    "duration": 4.188,
    "loop": false,
-   "text": "[engine sputters]"
+   "text": "[Flugzeug hebt ab]"
   },
   "landingstrip-brigandland": {
    "kind": "cinematic",
    "duration": 5.472,
    "loop": false,
-   "text": "[tornado roars]"
+   "text": "[Flugzeug landet]"
   },
   "landingstrip-brigandtakeoff": {
    "kind": "cinematic",
    "duration": 4.808,
    "loop": false,
-   "text": "[engine sputters] [propeller engine]"
+   "text": "[Flugzeug hebt ab]"
   },
   "landingstrip-cajunseaplane": {
    "kind": "cinematic",
    "duration": 5.96,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[Flugzeug landet]"
   },
   "landingstrip-cajunseaplanetakeoff": {
    "kind": "cinematic",
    "duration": 4.325,
    "loop": false,
-   "text": "[engine sputters] [plane flies past]"
+   "text": "[Flugzeug hebt ab]"
   },
   "landingstrip-copplane": {
    "kind": "cinematic",
    "duration": 6.094,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[Flugzeug landet]"
   },
   "landingstrip-copplanetakeoff": {
    "kind": "cinematic",
    "duration": 5.027,
    "loop": false,
-   "text": "[engine sputters]"
+   "text": "[Flugzeug hebt ab]"
   },
   "landingstrip-desertfox": {
    "kind": "cinematic",
    "duration": 5.096,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[Flugzeug landet]"
   },
   "landingstrip-desertfoxtakeoff": {
    "kind": "cinematic",
    "duration": 3.998,
    "loop": false,
-   "text": "[engine sputters]"
+   "text": "[Flugzeug hebt ab]"
   },
   "landingstrip-doppleganger": {
    "kind": "cinematic",
    "duration": 5.96,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[Flugzeug landet]"
   },
   "landingstrip-dopplegangertakeoff": {
    "kind": "cinematic",
    "duration": 4.062,
    "loop": false,
-   "text": "[engine sputters]"
+   "text": "[Flugzeug hebt ab]"
   },
   "landingstrip-gangsta": {
    "kind": "cinematic",
    "duration": 5.3,
    "loop": false,
-   "text": "[plane crashes] [tornado roars]"
+   "text": "[Flugzeug landet]"
   },
   "landingstrip-gangstatakeoff": {
    "kind": "cinematic",
    "duration": 4.062,
    "loop": false,
-   "text": "[engine sputters]"
+   "text": "[Flugzeug hebt ab]"
   },
   "landingstrip-piranha": {
    "kind": "cinematic",
    "duration": 5.96,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[Flugzeug landet]"
   },
   "landingstrip-piranhatakeoff": {
    "kind": "cinematic",
    "duration": 4.062,
    "loop": false,
-   "text": "[engine sputters]"
+   "text": "[Flugzeug hebt ab]"
   },
   "lc_ambient01": {
    "kind": "ambience",
    "duration": 47.117,
    "loop": false,
-   "text": "[jungle ambience] [sandstorm]"
+   "text": "[Dschungelgeräusche]"
   },
   "lc_ambient02": {
    "kind": "ambience",
    "duration": 41.131,
    "loop": false,
-   "text": "[jungle ambience]"
+   "text": "[Dschungelgeräusche]"
   },
   "lc_ambient03": {
    "kind": "ambience",
    "duration": 42.033,
    "loop": false,
-   "text": "[jungle ambience]"
+   "text": "[Dschungelgeräusche]"
   },
   "lc_gaunt2-doorclose": {
    "kind": "cinematic",
    "duration": 2.742,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[schwere Tür fällt zu]"
   },
   "lc_gaunt2-dooropen": {
    "kind": "cinematic",
    "duration": 4.097,
    "loop": false,
-   "text": "[plane flies past]"
+   "text": "[schwere Tür öffnet sich]"
   },
   "lc_gaunt2-intro": {
    "kind": "cinematic",
    "duration": 14.387,
    "loop": false,
-   "text": "[sandstorm]"
+   "text": "[Motoren nähern sich]"
   },
   "lc_gaunt2-planes": {
    "kind": "cinematic",
    "duration": 8.838,
    "loop": false,
-   "text": "[plane flies past]"
+   "text": "[Flugzeuge fliegen vorbei]"
   },
   "lc_gauntlet1-dooropen": {
    "kind": "cinematic",
    "duration": 3.201,
    "loop": false,
-   "text": "[boat engine]"
+   "text": "[schwere Tür öffnet sich]"
+  },
+  "lc_gauntlet1-dsplanes": {
+   "kind": "cinematic",
+   "duration": 11.771,
+   "loop": false,
+   "text": "[Flugzeuge fliegen vorbei]"
   },
   "lc_mysterioso": {
    "kind": "music",
@@ -46981,439 +46999,439 @@
    "kind": "cinematic",
    "duration": 29.62,
    "loop": false,
-   "text": "[plane flies past] [plane dives]"
+   "text": "[uralter Mechanismus knirscht]"
   },
   "lc_scout1-intro": {
    "kind": "cinematic",
    "duration": 10.457,
    "loop": false,
-   "text": "[plane flies past] [plane dives]"
+   "text": "[Motoren nähern sich]"
   },
   "lc_scout1-mouth": {
    "kind": "cinematic",
    "duration": 15.234,
    "loop": false,
-   "text": "[tornado roars]"
+   "text": "[Steinmaul öffnet sich grollend]"
   },
   "lc_scout1-suncircle": {
    "kind": "cinematic",
    "duration": 8.458,
    "loop": false,
-   "text": "[jungle ambience] [sandstorm]"
+   "text": "[uralter Mechanismus knirscht]"
   },
   "lc_scout1-tourists": {
    "kind": "cinematic",
    "duration": 6.612,
    "loop": false,
-   "text": "[tornado roars]"
+   "text": "[Flugzeug fliegt vorbei]"
   },
   "lc_scout2-flyby": {
    "kind": "cinematic",
    "duration": 8.635,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[Flugzeug fliegt vorbei]"
   },
   "lc_scout2-key1": {
    "kind": "cinematic",
    "duration": 7.78,
    "loop": false,
-   "text": "[jungle ambience]"
+   "text": "[uralter Mechanismus knirscht]"
   },
   "lc_scout2-key2": {
    "kind": "cinematic",
    "duration": 7.78,
    "loop": false,
-   "text": "[jungle ambience]"
+   "text": "[uralter Mechanismus knirscht]"
   },
   "lc_scout2-key3": {
    "kind": "cinematic",
    "duration": 7.78,
    "loop": false,
-   "text": "[jungle ambience]"
+   "text": "[uralter Mechanismus knirscht]"
   },
   "lc_scout2-race": {
    "kind": "cinematic",
    "duration": 4.231,
    "loop": false,
-   "text": "[plane flies past]"
+   "text": "[Motoren heulen im Rennen]"
   },
   "lc_scout2-teethcombos": {
    "kind": "cinematic",
    "duration": 9.602,
    "loop": false,
-   "text": "[debris falls]"
+   "text": "[Steinkiefer mahlen]"
   },
   "lc_scout2-teethnothing": {
    "kind": "cinematic",
    "duration": 4.062,
    "loop": false,
-   "text": "[jungle ambience] [sandstorm]"
+   "text": "[Steinkiefer mahlen]"
   },
   "lc_scout2-teethopen": {
    "kind": "cinematic",
    "duration": 6.994,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[Steinkiefer öffnen sich knirschend]"
   },
   "lc_scout2-teethtrap": {
    "kind": "cinematic",
    "duration": 6.994,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[Steinkiefer schnappen zu]"
   },
   "metalimpct_!00": {
    "kind": "sfx",
    "duration": 0.437,
    "loop": false,
-   "text": "[metal clangs]"
+   "text": "[Metall scheppert]"
   },
   "metalimpct_!01": {
    "kind": "sfx",
    "duration": 0.437,
    "loop": false,
-   "text": "[crate breaks]"
+   "text": "[Metall scheppert]"
   },
   "metalimpct_!02": {
    "kind": "sfx",
    "duration": 0.437,
    "loop": false,
-   "text": "[metal clangs]"
+   "text": "[Metall scheppert]"
   },
   "metalimpct_!03": {
    "kind": "sfx",
    "duration": 0.435,
    "loop": false,
-   "text": "[metal clangs]"
+   "text": "[Metall scheppert]"
   },
   "metalimpct_!04": {
    "kind": "sfx",
    "duration": 0.441,
    "loop": false,
-   "text": "[crate breaks]"
+   "text": "[Metall scheppert]"
   },
   "metalimpct_!05": {
    "kind": "sfx",
    "duration": 0.435,
    "loop": false,
-   "text": "[bullets hit metal]"
+   "text": "[Metall scheppert]"
   },
   "metalimpct_!06": {
    "kind": "sfx",
    "duration": 0.435,
    "loop": false,
-   "text": "[metal clangs]"
+   "text": "[Metall scheppert]"
   },
   "metalimpct_!07": {
    "kind": "sfx",
    "duration": 0.443,
    "loop": false,
-   "text": "[metal clangs]"
+   "text": "[Metall scheppert]"
   },
   "metalimpct_!08": {
    "kind": "sfx",
    "duration": 0.666,
    "loop": false,
-   "text": "[ricochet] [bullets whiz past]"
+   "text": "[Metall scheppert]"
   },
   "metalimpct_!09": {
    "kind": "sfx",
    "duration": 0.441,
    "loop": false,
-   "text": "[crate breaks]"
+   "text": "[Metall scheppert]"
   },
   "nathanpunchthib": {
-   "kind": "cinematic",
+   "kind": "sfx",
    "duration": 13.171,
    "loop": false,
-   "text": "[splash]"
+   "text": "[Faustschlag trifft]"
   },
   "pandora_internal": {
    "kind": "ui",
    "duration": 18.02,
    "loop": false,
-   "text": "[city ambience]"
+   "text": "[Luftschiff brummt innen]"
   },
   "pandoragunland-bandito": {
    "kind": "cinematic",
    "duration": 3.199,
    "loop": false,
-   "text": "[plane crashes] [plane dives]"
+   "text": "[Flugzeug landet auf dem Luftschiff]"
   },
   "pandoragunland-biplane": {
    "kind": "cinematic",
    "duration": 3.199,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[Flugzeug landet auf dem Luftschiff]"
   },
   "pandoragunland-brigand": {
    "kind": "cinematic",
    "duration": 3.199,
    "loop": false,
-   "text": "[fire crackles]"
+   "text": "[Flugzeug landet auf dem Luftschiff]"
   },
   "pandoragunland-cajunseaplane": {
    "kind": "cinematic",
    "duration": 3.199,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[Flugzeug landet auf dem Luftschiff]"
   },
   "pandoragunland-copplane": {
    "kind": "cinematic",
    "duration": 3.199,
    "loop": false,
-   "text": "[propeller engine] [plane crashes]"
+   "text": "[Flugzeug landet auf dem Luftschiff]"
   },
   "pandoragunland-desertfox": {
    "kind": "cinematic",
    "duration": 3.201,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[Flugzeug landet auf dem Luftschiff]"
   },
   "pandoragunland-devastator": {
    "kind": "cinematic",
    "duration": 3.152,
    "loop": false,
-   "text": "[car engine]"
+   "text": "[Flugzeug landet auf dem Luftschiff]"
   },
   "pandoragunland-doppleganger": {
    "kind": "cinematic",
    "duration": 3.199,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[Flugzeug landet auf dem Luftschiff]"
   },
   "pandoragunland-gangsta": {
    "kind": "cinematic",
    "duration": 3.199,
    "loop": false,
-   "text": "[plane crashes] [fire crackles]"
+   "text": "[Flugzeug landet auf dem Luftschiff]"
   },
   "pandoragunland-gyro": {
    "kind": "cinematic",
    "duration": 3.199,
    "loop": false,
-   "text": "[gyrocopter rotor]"
+   "text": "[Tragschrauber landet]"
   },
   "pandoragunland-piranha": {
    "kind": "cinematic",
    "duration": 3.199,
    "loop": false,
-   "text": "[fire crackles] [plane crashes]"
+   "text": "[Flugzeug landet auf dem Luftschiff]"
   },
   "pandoraguntakeoff-plane": {
    "kind": "cinematic",
    "duration": 3.138,
    "loop": false,
-   "text": "[engine sputters] [propeller engine]"
+   "text": "[Flugzeug hebt ab]"
   },
   "pandoraland-bandito": {
    "kind": "cinematic",
    "duration": 6.474,
    "loop": false,
-   "text": "[plane flies past] [plane crashes]"
+   "text": "[Flugzeug landet auf dem Luftschiff]"
   },
   "pandoraland-biplane": {
    "kind": "cinematic",
    "duration": 6.474,
    "loop": false,
-   "text": "[plane flies past]"
+   "text": "[Flugzeug landet auf dem Luftschiff]"
   },
   "pandoraland-brigand": {
    "kind": "cinematic",
    "duration": 6.474,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[Flugzeug landet auf dem Luftschiff]"
   },
   "pandoraland-cajunseaplane": {
    "kind": "cinematic",
    "duration": 6.474,
    "loop": false,
-   "text": "[plane crashes] [tornado roars]"
+   "text": "[Flugzeug landet auf dem Luftschiff]"
   },
   "pandoraland-copplane": {
    "kind": "cinematic",
    "duration": 6.474,
    "loop": false,
-   "text": "[plane flies past]"
+   "text": "[Flugzeug landet auf dem Luftschiff]"
   },
   "pandoraland-desertfox": {
    "kind": "cinematic",
    "duration": 6.474,
    "loop": false,
-   "text": "[plane flies past] [plane crashes]"
+   "text": "[Flugzeug landet auf dem Luftschiff]"
   },
   "pandoraland-doppleganger": {
    "kind": "cinematic",
    "duration": 5.387,
    "loop": false,
-   "text": "[plane crashes] [plane flies past]"
+   "text": "[Flugzeug landet auf dem Luftschiff]"
   },
   "pandoraland-gangsta": {
    "kind": "cinematic",
    "duration": 6.25,
    "loop": false,
-   "text": "[plane crashes] [plane flies past]"
+   "text": "[Flugzeug landet auf dem Luftschiff]"
   },
   "pandoraland-gyro": {
    "kind": "cinematic",
    "duration": 6.474,
    "loop": false,
-   "text": "[gyrocopter rotor]"
+   "text": "[Tragschrauber landet]"
   },
   "pandoraland-piranha": {
    "kind": "cinematic",
    "duration": 6.25,
    "loop": false,
-   "text": "[tornado roars] [plane crashes]"
+   "text": "[Flugzeug landet auf dem Luftschiff]"
   },
   "pandoratakeoff-gyro": {
    "kind": "cinematic",
    "duration": 5.866,
    "loop": false,
-   "text": "[gyrocopter rotor]"
+   "text": "[Tragschrauber hebt ab]"
   },
   "planebumplg_!00": {
    "kind": "sfx",
    "duration": 1.217,
    "loop": false,
-   "text": "[crate breaks]"
+   "text": "[Flugzeug kracht auf]"
   },
   "planebumplg_!01": {
    "kind": "sfx",
    "duration": 1.408,
    "loop": false,
-   "text": "[crate breaks]"
+   "text": "[Flugzeug kracht auf]"
   },
   "planebumplg_!02": {
    "kind": "sfx",
    "duration": 1.694,
    "loop": false,
-   "text": "[crate breaks]"
+   "text": "[Flugzeug kracht auf]"
   },
   "planebumplg_!03": {
    "kind": "sfx",
    "duration": 1.777,
    "loop": false,
-   "text": "[debris falls] [crate breaks]"
+   "text": "[Flugzeug kracht auf]"
   },
   "planebumpmd_!00": {
    "kind": "sfx",
    "duration": 1.081,
    "loop": false,
-   "text": "[crate breaks]"
+   "text": "[Flugzeug prallt auf]"
   },
   "planebumpmd_!01": {
    "kind": "sfx",
    "duration": 1.081,
    "loop": false,
-   "text": "[plane crashes] [crate breaks]"
+   "text": "[Flugzeug prallt auf]"
   },
   "planebumpmd_!02": {
    "kind": "sfx",
    "duration": 1.121,
    "loop": false,
-   "text": "[debris falls]"
+   "text": "[Flugzeug prallt auf]"
   },
   "planebumpmd_!03": {
    "kind": "sfx",
    "duration": 1.209,
    "loop": false,
-   "text": "[debris falls] [crate breaks]"
+   "text": "[Flugzeug prallt auf]"
   },
   "planebumpsm_!00": {
    "kind": "sfx",
    "duration": 0.829,
    "loop": false,
-   "text": "[crate breaks]"
+   "text": "[Flugzeug streift etwas]"
   },
   "planebumpsm_!01": {
    "kind": "sfx",
    "duration": 0.67,
    "loop": false,
-   "text": "[crate breaks]"
+   "text": "[Flugzeug streift etwas]"
   },
   "planebumpsm_!02": {
    "kind": "sfx",
    "duration": 0.555,
    "loop": false,
-   "text": "[crate breaks]"
+   "text": "[Flugzeug streift etwas]"
   },
   "planebumpsm_!03": {
    "kind": "sfx",
    "duration": 0.548,
    "loop": false,
-   "text": "[crate breaks] [plane crashes]"
+   "text": "[Flugzeug streift etwas]"
   },
   "planeexplode_!00": {
    "kind": "sfx",
    "duration": 3.933,
    "loop": false,
-   "text": "[cannon fire]"
+   "text": "[Flugzeug explodiert]"
   },
   "planeexplode_!01": {
    "kind": "sfx",
    "duration": 4.103,
    "loop": false,
-   "text": "[cannon fire]"
+   "text": "[Flugzeug explodiert]"
   },
   "planeexplode_!02": {
    "kind": "sfx",
    "duration": 3.689,
    "loop": false,
-   "text": "[cannon fire] [plane crashes]"
+   "text": "[Flugzeug explodiert]"
   },
   "planeexplode_!03": {
    "kind": "sfx",
    "duration": 3.327,
    "loop": false,
-   "text": "[cannon fire]"
+   "text": "[Flugzeug explodiert]"
   },
   "planeexplode_!04": {
    "kind": "sfx",
    "duration": 3.031,
    "loop": false,
-   "text": "[cannon fire]"
+   "text": "[Flugzeug explodiert]"
   },
   "planeexplode_!05": {
    "kind": "sfx",
    "duration": 3.071,
    "loop": false,
-   "text": "[cannon fire]"
+   "text": "[Flugzeug explodiert]"
   },
   "planeexplode_!06": {
    "kind": "sfx",
    "duration": 3.404,
    "loop": false,
-   "text": "[cannon fire]"
+   "text": "[Flugzeug explodiert]"
   },
   "planeexplode_!07": {
    "kind": "sfx",
    "duration": 3.465,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[Flugzeug explodiert]"
   },
   "planeexplode_!08": {
    "kind": "sfx",
    "duration": 2.803,
    "loop": false,
-   "text": "[cannon fire]"
+   "text": "[Flugzeug explodiert]"
   },
   "planeexplode_!09": {
    "kind": "sfx",
    "duration": 3.022,
    "loop": false,
-   "text": "[cannon fire]"
+   "text": "[Flugzeug explodiert]"
   },
   "planeselect": {
    "kind": "ui",
    "duration": 3.693,
    "loop": false,
-   "text": "[plane crashes] [cannon fire]"
+   "text": "[Flugzeug ausgewählt]"
   },
   "planeswap": {
    "kind": "ui",
    "duration": 2.697,
    "loop": false,
-   "text": "[rocket whooshes past]"
+   "text": "[Flugzeug gewechselt]"
   },
   "prebattle01": {
    "kind": "music",
@@ -47509,397 +47527,403 @@
    "kind": "cinematic",
    "duration": 6.5,
    "loop": false,
-   "text": "[plane flies past]"
+   "text": "[Motoren heulen im Rennen]"
   },
   "race_gate": {
    "kind": "ui",
    "duration": 0.508,
    "loop": false,
-   "text": "[electric zap]"
+   "text": "[Renntor passiert]"
   },
   "ricco_!00": {
    "kind": "sfx",
    "duration": 0.274,
    "loop": false,
-   "text": "[bullets whiz past]"
+   "text": "[Querschläger]"
   },
   "ricco_!01": {
    "kind": "sfx",
    "duration": 0.498,
    "loop": false,
-   "text": "[grunts]"
+   "text": "[Querschläger]"
   },
   "ricco_!02": {
    "kind": "sfx",
    "duration": 0.303,
    "loop": false,
-   "text": "[electric zap]"
+   "text": "[Querschläger]"
   },
   "ricco_!03": {
    "kind": "sfx",
    "duration": 0.292,
    "loop": false,
-   "text": "[bullets whiz past]"
+   "text": "[Querschläger]"
   },
   "ricco_!04": {
    "kind": "sfx",
    "duration": 0.323,
    "loop": false,
-   "text": "[bullets whiz past]"
+   "text": "[Querschläger]"
   },
   "ricco_!05": {
    "kind": "sfx",
    "duration": 0.305,
    "loop": false,
-   "text": "[bullets whiz past]"
+   "text": "[Querschläger]"
   },
   "ricco_!06": {
    "kind": "sfx",
    "duration": 0.28,
    "loop": false,
-   "text": "[electric zap]"
+   "text": "[Querschläger]"
   },
   "ricco_!07": {
    "kind": "sfx",
    "duration": 0.319,
    "loop": false,
-   "text": "[electric zap]"
+   "text": "[Querschläger]"
   },
   "ricco_!08": {
    "kind": "sfx",
    "duration": 0.274,
    "loop": false,
-   "text": "[bullets whiz past]"
+   "text": "[Querschläger]"
   },
   "ricco_!09": {
    "kind": "sfx",
    "duration": 0.297,
    "loop": false,
-   "text": "[bullets whiz past]"
+   "text": "[Querschläger]"
   },
   "rocketexplode_!00": {
    "kind": "sfx",
    "duration": 1.507,
    "loop": false,
-   "text": "[explosion] [cannon fire]"
+   "text": "[Rakete explodiert]"
   },
   "rocketexplode_!01": {
    "kind": "sfx",
    "duration": 1.154,
    "loop": false,
-   "text": "[explosion]"
+   "text": "[Rakete explodiert]"
   },
   "rocketexplode_!02": {
    "kind": "sfx",
    "duration": 1.822,
    "loop": false,
-   "text": "[explosion] [cannon fire]"
+   "text": "[Rakete explodiert]"
   },
   "rockimpct_!00": {
    "kind": "sfx",
    "duration": 0.54,
    "loop": false,
-   "text": "[crate breaks]"
+   "text": "[Fels splittert]"
   },
   "rockimpct_!01": {
    "kind": "sfx",
    "duration": 0.636,
    "loop": false,
-   "text": "[fire crackles] [explosion]"
+   "text": "[Fels splittert]"
   },
   "rockrumble_!00": {
    "kind": "sfx",
    "duration": 1.115,
    "loop": false,
-   "text": "[debris falls]"
+   "text": "[Felsen grollen]"
   },
   "rockrumble_!01": {
    "kind": "sfx",
    "duration": 1.022,
    "loop": false,
-   "text": "[debris falls]"
+   "text": "[Felsen grollen]"
   },
   "sandstormloop": {
    "kind": "ambience",
    "duration": 48.298,
    "loop": true,
-   "text": "[tornado roars] [wind howls]"
+   "text": "[Sandsturm heult]"
   },
   "score01": {
    "kind": "ui",
    "duration": 0.194,
    "loop": false,
-   "text": "[train]"
+   "text": "[Punkte-Signal]"
   },
   "score02": {
    "kind": "ui",
    "duration": 0.494,
    "loop": false,
-   "text": "[crate breaks]"
+   "text": "[Punkte-Signal]"
   },
   "score03": {
    "kind": "ui",
    "duration": 0.689,
    "loop": false,
-   "text": "[chime]"
+   "text": "[Punkte-Signal]"
   },
   "servicestationtakeoff-gyro": {
    "kind": "cinematic",
    "duration": 5.113,
    "loop": false,
-   "text": "[gyrocopter rotor]"
+   "text": "[Tragschrauber hebt ab]"
   },
   "sh_ambient01": {
    "kind": "ambience",
    "duration": 41.081,
    "loop": false,
-   "text": "[sandstorm]"
+   "text": "[Meerwind weht]"
   },
   "sh_ambient02": {
    "kind": "ambience",
    "duration": 45.561,
    "loop": false,
-   "text": "[sandstorm]"
+   "text": "[Meerwind weht]"
   },
   "sh_bosszepblow": {
    "kind": "cinematic",
    "duration": 18.99,
    "loop": false,
-   "text": "[tornado roars]"
+   "text": "[Zeppelin explodiert]"
   },
   "sh_crabbossblows": {
    "kind": "cinematic",
    "duration": 9.533,
    "loop": false,
-   "text": "[explosion]"
+   "text": "[Riesenmaschine explodiert]"
   },
   "sh_crabbossemerges": {
    "kind": "cinematic",
    "duration": 40.625,
    "loop": false,
-   "text": "[cannon fire]"
+   "text": "[Riesenmaschine taucht auf]"
   },
   "sh_crabbossfoot": {
-   "kind": "sfx",
+   "kind": "cinematic",
    "duration": 2.425,
    "loop": false,
-   "text": "[distant explosion]"
+   "text": "[riesige Schritte]"
   },
   "sh_crabbossoverload": {
-   "kind": "sfx",
+   "kind": "cinematic",
    "duration": 2.23,
    "loop": false,
-   "text": "[electric zap]"
+   "text": "[Maschine überlastet]"
   },
   "sh_crabcrushlab": {
    "kind": "cinematic",
    "duration": 16.266,
    "loop": false,
-   "text": "[plane crashes] [cannon fire]"
+   "text": "[Maschine zermalmt das Labor]"
   },
   "sh_devreturn": {
    "kind": "cinematic",
    "duration": 4.103,
    "loop": false,
-   "text": "[propeller engine]"
+   "text": "[Motoren nähern sich]"
   },
   "sh_nathanpunchthib": {
-   "kind": "music",
+   "kind": "cinematic",
    "duration": 24.264,
    "loop": false,
-   "text": "[Musik (Orchester)]"
+   "text": "[Faustschlag trifft]"
   },
   "sh_piranhatakeoff": {
    "kind": "cinematic",
    "duration": 12.726,
    "loop": false,
-   "text": "[plane flies past]"
+   "text": "[Flugzeug hebt ab]"
   },
   "sh_sc1_opening": {
    "kind": "cinematic",
    "duration": 41.346,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[Motoren nähern sich]"
   },
   "sh_scout01_betty": {
    "kind": "cinematic",
    "duration": 22.039,
    "loop": false,
-   "text": "[propeller engine]"
+   "text": "[Motoren nähern sich]"
   },
   "sh_seaplane_dooropen": {
    "kind": "cinematic",
    "duration": 3.583,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[schwere Tür öffnet sich]"
   },
   "sh_seaplane_enter": {
    "kind": "cinematic",
    "duration": 16.945,
    "loop": false,
-   "text": "[plane flies past]"
+   "text": "[Motoren nähern sich]"
   },
   "sh_tutorial": {
    "kind": "cinematic",
    "duration": 7.109,
    "loop": false,
-   "text": "[plane flies past] [plane dives]"
+   "text": "[Flugzeug fliegt vorbei]"
   },
   "shotgun_2d": {
    "kind": "sfx",
    "duration": 1.038,
    "loop": false,
-   "text": "[cannon fire]"
+   "text": "[Schrotschuss]"
   },
   "shotgun_3d": {
    "kind": "sfx",
    "duration": 1.038,
    "loop": false,
-   "text": "[cannon fire]"
+   "text": "[Schrotschuss]"
   },
   "siren_airraid": {
    "kind": "sfx",
    "duration": 3.693,
    "loop": false,
-   "text": "[air raid siren]"
+   "text": "[Luftschutzsirene heult]"
   },
   "sniper2d": {
    "kind": "sfx",
    "duration": 0.729,
    "loop": false,
-   "text": "[cannon fire] [bullets whiz past]"
+   "text": "[Scharfschützenschuss]"
   },
   "sniper3d": {
    "kind": "sfx",
    "duration": 0.729,
    "loop": false,
-   "text": "[cannon fire]"
+   "text": "[Scharfschützenschuss]"
   },
   "splashpart_!00": {
    "kind": "sfx",
    "duration": 1.274,
    "loop": false,
-   "text": "[explosion]"
+   "text": "[Trümmer klatschen ins Wasser]"
   },
   "splashpart_!01": {
    "kind": "sfx",
    "duration": 1.227,
    "loop": false,
-   "text": "[crate breaks]"
+   "text": "[Trümmer klatschen ins Wasser]"
   },
   "splashpart_!02": {
    "kind": "sfx",
    "duration": 1.188,
    "loop": false,
-   "text": "[cannon fire]"
+   "text": "[Trümmer klatschen ins Wasser]"
   },
   "ss-intro": {
    "kind": "cinematic",
    "duration": 12.188,
    "loop": false,
-   "text": "[propeller engine] [plane flies past]"
+   "text": "[Motoren nähern sich]"
   },
   "ss_bigexplosion": {
    "kind": "cinematic",
    "duration": 12.752,
    "loop": false,
-   "text": "[explosion] [distant explosion]"
+   "text": "[gewaltige Explosion]"
   },
   "ss_bossarrives": {
    "kind": "cinematic",
    "duration": 22.039,
    "loop": false,
-   "text": "[plane flies past]"
+   "text": "[Motoren nähern sich]"
   },
   "ss_capitolfalls": {
    "kind": "cinematic",
    "duration": 12.401,
    "loop": false,
-   "text": "[explosion]"
+   "text": "[Gebäude stürzt ein]"
   },
   "ss_cityhallfalls": {
    "kind": "cinematic",
    "duration": 10.495,
    "loop": false,
-   "text": "[explosion]"
+   "text": "[Gebäude stürzt ein]"
   },
   "ss_columbiafalls": {
    "kind": "cinematic",
    "duration": 13.778,
    "loop": false,
-   "text": "[explosion]"
+   "text": "[Gebäude stürzt ein]"
   },
   "ss_crabboss": {
    "kind": "cinematic",
    "duration": 5.293,
    "loop": false,
-   "text": "[cannon fire] [rocket whooshes past]"
+   "text": "[Riesenmaschine stampft]"
   },
   "ss_fanblow": {
    "kind": "cinematic",
    "duration": 6.372,
    "loop": false,
-   "text": "[plane crashes]"
+   "text": "[Riesenventilator explodiert]"
   },
   "ss_govcentralfalls": {
    "kind": "cinematic",
    "duration": 12.752,
    "loop": false,
-   "text": "[explosion]"
+   "text": "[Gebäude stürzt ein]"
+  },
+  "ss_terminalfail": {
+   "kind": "cinematic",
+   "duration": 16.961,
+   "loop": false,
+   "text": "[Maschinen versagen knisternd]"
   },
   "stall": {
    "kind": "sfx",
    "duration": 3.291,
    "loop": false,
-   "text": "[debris falls]"
+   "text": "[Motor setzt aus]"
   },
   "storm_01": {
    "kind": "ambience",
    "duration": 49.665,
    "loop": false,
-   "text": "[thunder]"
+   "text": "[Donner grollt]"
   },
   "stormloop": {
    "kind": "ambience",
    "duration": 49.665,
    "loop": true,
-   "text": "[thunder]"
+   "text": "[Sturm tobt]"
   },
   "tesla_2d": {
    "kind": "sfx",
    "duration": 2.33,
    "loop": false,
-   "text": "[electric zap]"
+   "text": "[Teslaspule knistert]"
   },
   "tesla_3d": {
    "kind": "sfx",
    "duration": 2.33,
    "loop": false,
-   "text": "[electric zap]"
+   "text": "[Teslaspule knistert]"
   },
   "tesla_big": {
    "kind": "sfx",
    "duration": 5.354,
    "loop": false,
-   "text": "[electric zap]"
+   "text": "[gewaltige elektrische Entladung]"
   },
   "token": {
    "kind": "ui",
    "duration": 0.65,
    "loop": false,
-   "text": "[train]"
+   "text": "[Marke eingesammelt]"
   },
   "tornado": {
    "kind": "ambience",
    "duration": 2.678,
    "loop": false,
-   "text": "[airship engines drone] [tornado roars]"
+   "text": "[Tornado tost]"
   },
   "tornado_bassloop": {
    "kind": "ambience",
    "duration": 2.833,
    "loop": true,
-   "text": "[airship engines drone]"
+   "text": "[tiefes Tornadogrollen]"
   },
   "ui_music": {
    "kind": "music",
@@ -47911,7 +47935,7 @@
    "kind": "sfx",
    "duration": 2.188,
    "loop": false,
-   "text": "[propeller engine]"
+   "text": "[Wasserfall rauscht]"
   },
   "win01": {
    "kind": "music",
@@ -47989,109 +48013,487 @@
    "kind": "sfx",
    "duration": 1.625,
    "loop": false,
-   "text": "[crate breaks]"
+   "text": "[Holz splittert]"
   },
   "woodbreak_!01": {
    "kind": "sfx",
    "duration": 1.489,
    "loop": false,
-   "text": "[crate breaks]"
+   "text": "[Holz splittert]"
   },
   "woodbreak_!02": {
    "kind": "sfx",
    "duration": 4.296,
    "loop": false,
-   "text": "[crate breaks] [debris falls]"
+   "text": "[Holz splittert]"
   },
   "woodbreak_!03": {
    "kind": "sfx",
    "duration": 1.595,
    "loop": false,
-   "text": "[crate breaks]"
+   "text": "[Holz splittert]"
   },
   "woodbreak_!04": {
    "kind": "sfx",
    "duration": 1.936,
    "loop": false,
-   "text": "[crate breaks]"
+   "text": "[Holz splittert]"
   },
   "zap_!00": {
    "kind": "sfx",
    "duration": 0.297,
    "loop": false,
-   "text": "[electric zap]"
+   "text": "[elektrischer Schlag]"
   },
   "zap_!01": {
    "kind": "sfx",
    "duration": 0.234,
    "loop": false,
-   "text": "[electric zap]"
+   "text": "[elektrischer Schlag]"
   },
   "zap_!02": {
    "kind": "sfx",
    "duration": 0.662,
    "loop": false,
-   "text": "[electric zap]"
+   "text": "[elektrischer Schlag]"
   },
   "zap_!03": {
    "kind": "sfx",
    "duration": 0.307,
    "loop": false,
-   "text": "[propeller engine]"
+   "text": "[elektrischer Schlag]"
   },
   "zap_!04": {
    "kind": "sfx",
    "duration": 0.305,
    "loop": false,
-   "text": "[electric zap]"
+   "text": "[elektrischer Schlag]"
   },
   "zap_!05": {
    "kind": "sfx",
    "duration": 0.207,
    "loop": false,
-   "text": "[gunshot]"
+   "text": "[elektrischer Schlag]"
   },
   "zap_!06": {
    "kind": "sfx",
    "duration": 0.272,
    "loop": false,
-   "text": "[electric zap]"
+   "text": "[elektrischer Schlag]"
   },
   "zap_!07": {
    "kind": "sfx",
    "duration": 0.315,
    "loop": false,
-   "text": "[electric zap]"
+   "text": "[elektrischer Schlag]"
   },
   "zap_!08": {
    "kind": "sfx",
    "duration": 0.317,
    "loop": false,
-   "text": "[electric zap]"
+   "text": "[elektrischer Schlag]"
   },
   "zap_!09": {
    "kind": "sfx",
    "duration": 0.435,
    "loop": false,
-   "text": "[electric zap]"
+   "text": "[elektrischer Schlag]"
   },
   "zap_!10": {
    "kind": "sfx",
    "duration": 0.221,
    "loop": false,
-   "text": "[electric zap]"
+   "text": "[elektrischer Schlag]"
   },
   "zap_!11": {
    "kind": "sfx",
    "duration": 0.971,
    "loop": false,
-   "text": "[electric zap] [tornado roars]"
+   "text": "[elektrischer Schlag]"
   },
   "zap_!12": {
    "kind": "sfx",
    "duration": 0.914,
    "loop": false,
-   "text": "[electric zap]"
+   "text": "[elektrischer Schlag]"
+  },
+  "aagun_2d": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Flak feuert]"
+  },
+  "aagun_3d": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Flak feuert]"
+  },
+  "aamachine_2d": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Flak-MG rattert]"
+  },
+  "aamachine_3d": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Flak-MG rattert]"
+  },
+  "airbrake_loop": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": true,
+   "text": "[Luftbremse]"
+  },
+  "boat_down": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Bootsmotor]"
+  },
+  "boat_up": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Bootsmotor]"
+  },
+  "cannon_2d": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Kanonen feuern]"
+  },
+  "cannon_3d": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Kanonen feuern]"
+  },
+  "cannon_4x": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Kanonen feuern]"
+  },
+  "cannon_6x": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Kanonen feuern]"
+  },
+  "chicken_01": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Huhn gackert]"
+  },
+  "chicken_02": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Huhn gackert]"
+  },
+  "chicken_03": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Huhn gackert]"
+  },
+  "chicken_04": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Huhn gackert]"
+  },
+  "dive_loop": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": true,
+   "text": "[Wind heult im Sturzflug]"
+  },
+  "earthquake": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Erdbeben grollt]"
+  },
+  "electericaura": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[elektrisches Summen]"
+  },
+  "eng_zep": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Luftschiffmotoren dröhnen]"
+  },
+  "exprumbl_!00": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Explosion grollt]"
+  },
+  "exprumbl_!01": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Explosion grollt]"
+  },
+  "exprumbl_!02": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Explosion grollt]"
+  },
+  "exprumbl_!03": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Explosion grollt]"
+  },
+  "exprumbl_!04": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Explosion grollt]"
+  },
+  "exprumbl_!05": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Explosion grollt]"
+  },
+  "exprumbl_!06": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Explosion grollt]"
+  },
+  "exprumbl_!07": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Explosion grollt]"
+  },
+  "exprumbl_!08": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Explosion grollt]"
+  },
+  "fire_loop": {
+   "kind": "ambience",
+   "duration": 0.0,
+   "loop": true,
+   "text": "[Feuer knistert]"
+  },
+  "fireball": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Feuerball faucht]"
+  },
+  "flamethrower_3d": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Flammenwerfer faucht]"
+  },
+  "flyby_gyro": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Tragschrauber fliegt vorbei]"
+  },
+  "flyby_plane": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Flugzeug fliegt vorbei]"
+  },
+  "glassimpct_!00": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Glas zersplittert]"
+  },
+  "glassimpct_!01": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Glas zersplittert]"
+  },
+  "glassimpct_!02": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Glas zersplittert]"
+  },
+  "glassimpct_!03": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Glas zersplittert]"
+  },
+  "gun_2d": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Maschinengewehre feuern]"
+  },
+  "gun_3d": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Maschinengewehre feuern]"
+  },
+  "gun_overheat": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Waffen überhitzen]"
+  },
+  "hardturn": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Rumpf ächzt]"
+  },
+  "lightning_0": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Blitz schlägt ein]"
+  },
+  "lightning_1": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Blitz schlägt ein]"
+  },
+  "lightning_2": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Blitz schlägt ein]"
+  },
+  "lightningstrike": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Blitz schlägt ein]"
+  },
+  "miningmachine": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Bergbaumaschine rattert]"
+  },
+  "minirocket_2d": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Raketen starten]"
+  },
+  "minirocket_3d": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Raketen starten]"
+  },
+  "propboost": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Motor heult auf]"
+  },
+  "rocket_2d": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Rakete startet]"
+  },
+  "rocket_3d": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Rakete startet]"
+  },
+  "rocketloop": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": true,
+   "text": "[Rakete zischt]"
+  },
+  "rumblp": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[tiefes Grollen]"
+  },
+  "scrape": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Metall schrammt]"
+  },
+  "tesla_charge": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Teslawaffe lädt auf]"
+  },
+  "tesla_glow": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[elektrisches Summen]"
+  },
+  "train": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Zug rattert]"
+  },
+  "trainbell": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Zugglocke läutet]"
+  },
+  "truck_down": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Lkw-Motor]"
+  },
+  "truck_up": {
+   "kind": "sfx",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Lkw-Motor]"
+  },
+  "ui_scroll": {
+   "kind": "ui",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Menü-Klick]"
+  },
+  "ui_select": {
+   "kind": "ui",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Menüauswahl]"
+  },
+  "ui_timeclick": {
+   "kind": "ui",
+   "duration": 0.0,
+   "loop": false,
+   "text": "[Uhr tickt]"
   }
  }
 }

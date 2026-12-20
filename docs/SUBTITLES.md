@@ -16,7 +16,15 @@ Copy the output `output\game\subtitles_<lang>.txt` into a `subtitles\` folder be
 key<TAB>start_ms<TAB>end_ms<TAB>speaker<TAB>text
 ```
 
-A speaker of `*` marks a caption; `*music` marks a music caption.
+A speaker of `*` marks a sound effect caption, `*music` a music caption, `*ambience` a place's sound that goes on (a storm, a sandstorm, a fire) and `*ui` a menu, pickup or scoring sound.
+
+## Sound captions
+
+`cs_export.py` takes the caption text from `cs_captions.py`, a table written from the sounds' own names and where the game plays them, in English, German and French: "[plane explodes]", "[heavy door slams shut]", "[token collected]", "[menu selection]". The pipeline's sound classifier guessed from the audio alone and was often wrong for game effects, so its tags are used only for a sound the table does not cover (none at present). The table matches a key exactly, then by its family (`planeexplode_!03` is `planeexplode`, `gun_2d` is `gun`), then by patterns (`landingstrip-*takeoff` is "[plane takes off]").
+
+Besides the archives' sounds, every level bundle (`*.bin`) carries about 65 effects of its own (guns, cannons, rockets, flak, lightning, trains, chickens…) and the menu bundles carry the menu clicks. The table names these too (`BUNDLE_KEYS`).
+
+The runtime shows a looping sound's caption once, and again only after 90 seconds without it; a one-off effect's caption stays up at least 3 seconds. The same words from two sounds at once (every engine on screen is "[engines drone]") are shown once. Captions draw in the menus, loading screens, cutscenes and play alike.
 
 ## Music
 
@@ -28,8 +36,9 @@ The runtime shows a music caption for its first 5 seconds, when the track starts
 
 The game keeps its sounds as stored members of zip archives (`SH_dialog_sound.zip`…). Three steps tie a voice to its line:
 
-1. **Reading:** each guest read of a `*_sound*.zip` (`kernel/files.cpp`) is matched to its member through the archive's central directory (`audio/sound_names.cpp`). The memory it filled is remembered with the member's key: its file name in lower case, without `.wav` and `_DE`/`_FR`.
+1. **Reading:** each guest read of a sound zip (`kernel/files.cpp`) is matched to its member through the archive's central directory (`audio/sound_names.cpp`). The memory it filled is remembered with the member's key: its file name in lower case, without `.wav` and `_DE`/`_FR`.
 2. **Handing to DirectSound** (`xdk/dsound.cpp`): a stream packet is matched to its key when it is queued; a buffer when it is played.
+   Sounds not read that way are found by their bytes: every sound zip and bundle the game opens is indexed once (32-byte block hashes every 512 bytes) on a background thread, and the index is cached in `cache\sound-index\`, so later levels load it at once. A buffer handed to DirectSound in any format (PCM or Xbox ADPCM) is looked up in it, with a bit filter and a small answer cache keeping lookups cheap.
 3. **Timing:** the front packet's offset (or the buffer's), plus the play cursor, gives the exact time into the line.
 
 The voice language comes from the dialogue archive the game reads, and `subtitles_language = "auto"` follows it.
@@ -98,13 +107,14 @@ All glyphs of the four fonts checked decode exactly.
 | `subtitles_language` | `auto` | `auto`, `en`, `de`, `fr` | Which subtitle file to use; `auto` follows the voice language. |
 | `subtitles_positional` | on | on / off | Lines at their source, or on the edge toward it; off puts every line at the bottom. |
 | `subtitle_speaker_names` | on | on / off | The speaker's name over the line. |
-| `closed_captions` | off | on / off | Captions for sound effects. |
+| `closed_captions` | off | on / off | Captions for sound effects, places' sounds and scenes' effects. |
+| `ui_captions` | on | on / off | With `closed_captions`, captions for menu clicks, pickups and scoring. |
 | `music_captions` | on | on / off | A caption as each music track starts. |
 | `subtitle_size` | 100% | 50–300% | Text size. At 100% a line of text is 2.6% of the picture's height (28 px at 1080 lines, 56 px at 2160), with a floor of 15 px at 96 DPI scaled by the monitor's DPI (per-monitor DPI aware). |
 | `subtitle_background` | 55% | 0–100% | Opacity of the box behind a line. |
 
 The log shows:
 
-- the archives indexed (`subtitles: sound archive …`);
+- the archives and bundles indexed (`subtitles: <file> indexed (cached), N sounds…`);
 - the cues loaded;
 - how the first lines were placed (`subtitles: <key> at its source / on the edge / at the bottom (3D…, listener N from the camera)`).

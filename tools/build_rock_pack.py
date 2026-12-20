@@ -1,6 +1,7 @@
 """Build the terrain pack from the local game's model bundles. Requires NumPy."""
 import argparse
 import csv
+import os
 from pathlib import Path
 import re
 import struct
@@ -71,28 +72,32 @@ def sections(data, rocks_only=True, untextured=False):
         yield mat, stream, strip
 
 
+_draw_keys = {}
+
+
 def draw_key(stream, strip):
     # Same hash as meshpack::Original::Identify. Registers v0-v5 contain XYZ,
     # packed normal and four short2 pairs. Per-instance UV data stays out of the key.
-    h = 14695981039346656037
-
-    def mix(x):
-        nonlocal h
-        h = ((h ^ int(x)) * 1099511628211) & 0xffffffffffffffff
-
-    for x in (63, 1, len(strip), len(stream), 6, 32, 0, 42 + (12 << 16), 32, 4):
-        mix(x)
+    # The same section recurs across bundles: each is hashed once.
+    signature = (stream[:, :4].tobytes(), np.asarray(strip).tobytes(), len(stream))
+    key = _draw_keys.get(signature)
+    if key:
+        return key
+    values = [63, 1, len(strip), len(stream), 6, 32, 0, 42 + (12 << 16), 32, 4]
     for offset in (16, 20, 24, 28):
-        for x in (38 + (offset << 16), 32, 2):
-            mix(x)
+        values += (38 + (offset << 16), 32, 2)
+    rows = stream[:, :4].tolist()
     seen = set()
-    for i in strip:
-        mix(i)
+    for i in np.asarray(strip).tolist():
+        values.append(i)
         if i not in seen:
-            for x in stream[i, :4]:
-                mix(x)
+            values += rows[i]
             seen.add(i)
-    return f'{len(strip)}_{h:016x}'
+    h, prime, mask = 14695981039346656037, 1099511628211, 0xffffffffffffffff
+    for x in values:
+        h = ((h ^ x) * prime) & mask
+    key = _draw_keys[signature] = f'{len(strip)}_{h:016x}'
+    return key
 
 
 def unit(a):
@@ -400,6 +405,27 @@ def obj_text(name, p, n, f):
         yield f'f {a}//{a} {b}//{b} {c}//{c}\n'
 
 
+def parallel_map(fn, items, chunksize=2):
+    """fn over items in order, across the CPU's cores (one is left for the game and the system). Each section is
+    built on its own, its randomness seeded from its name: the results are the same as one at a time.
+    REDSKIES_SERIAL=1 builds one at a time."""
+    items = list(items)
+    workers = min(len(items), max(1, (os.cpu_count() or 1) - 1))
+    if workers < 2 or os.environ.get('REDSKIES_SERIAL'):
+        yield from map(fn, items)
+        return
+    from concurrent.futures import ProcessPoolExecutor
+    with ProcessPoolExecutor(workers) as pool:
+        yield from pool.map(fn, items, chunksize=chunksize)
+
+
+def rock_job(job):
+    from mesh_surfaces import finish
+    name, stream, seq, quality, texture, scale = job
+    result = generate(name, stream, seq, quality=quality)
+    return finish(result, stream, seq, 'land', texture, scale, quality, rock=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--assets', type=Path, default=ROOT / 'assets')
@@ -432,11 +458,15 @@ def main():
         options.objects.parent.mkdir(parents=True, exist_ok=True)
         archive = zipfile.ZipFile(options.objects, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=3)
     try:
-        for key, (name, mat, stream, seq, sources) in sorted(entries.items(), key=lambda x: x[1][0]):
-            result = generate(name, stream, seq, quality=options.quality)
+        order = sorted(entries.items(), key=lambda x: x[1][0])
+        jobs = []
+        for key, (name, mat, stream, seq, sources) in order:
             diffuse,scale,_ = mapping[key] or (mat,0,None)
-            texture = textures.get(diffuse) if scale else None
-            result,method = finish(result,stream,seq,'land',texture,scale,options.quality,rock=True)
+            jobs.append((name, stream, seq, options.quality, textures.get(diffuse) if scale else None, scale))
+        for (key, (name, mat, stream, seq, sources)), job, (result, method) in zip(order, jobs,
+                                                                                  parallel_map(rock_job, jobs)):
+            diffuse,scale,_ = mapping[key] or (mat,0,None)
+            texture = job[4]
             before, p, n, f, blob = result
             folder = options.output / name[:-2]
             folder.mkdir(exist_ok=True)
