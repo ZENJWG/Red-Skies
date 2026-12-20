@@ -7,6 +7,8 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <cmath>
+#include <array>
 
 namespace gpu {
 
@@ -1900,6 +1902,161 @@ void main(point VOut v[1], inout TriangleStream<VOut> strip) {
     }
 }
 )";
+}
+
+ProgramPosition::ProgramPosition(const std::vector<uint32_t>& prog, uint16_t in_regs) : regs(in_regs) {
+    if (!SeparableClipDepth(prog)) return;
+    int captures = 0;
+    for (size_t n = 0; n + 4 <= prog.size(); n += 4) {
+        Tok k{&prog[n]};
+        Op op;
+        op.mac = uint8_t(k.f(1, 21, 4));
+        op.ilu = uint8_t(k.f(1, 25, 3));
+        if (op.mac || op.ilu) {
+            for (int which = 0; which < 3; which++) {
+                Op::Src& o = op.src[which];
+                uint32_t sw[4], reg, mux, neg;
+                if (which == 0) {
+                    neg = k.f(1, 8, 1);
+                    sw[0] = k.f(1, 6, 2), sw[1] = k.f(1, 4, 2), sw[2] = k.f(1, 2, 2), sw[3] = k.f(1, 0, 2);
+                    reg = k.f(2, 28, 4), mux = k.f(2, 26, 2);
+                } else if (which == 1) {
+                    neg = k.f(2, 25, 1);
+                    sw[0] = k.f(2, 23, 2), sw[1] = k.f(2, 21, 2), sw[2] = k.f(2, 19, 2), sw[3] = k.f(2, 17, 2);
+                    reg = k.f(2, 13, 4), mux = k.f(2, 11, 2);
+                } else {
+                    neg = k.f(2, 10, 1);
+                    sw[0] = k.f(2, 8, 2), sw[1] = k.f(2, 6, 2), sw[2] = k.f(2, 4, 2), sw[3] = k.f(2, 2, 2);
+                    reg = k.f(2, 0, 2) << 2 | k.f(3, 30, 2), mux = k.f(3, 28, 2);
+                    if (op.ilu >= 2 && op.ilu <= 6) sw[1] = sw[2] = sw[3] = sw[0];
+                }
+                o.neg = neg;
+                for (int l = 0; l < 4; l++) o.sw[l] = uint8_t(sw[l]);
+                o.mux = uint8_t(mux);
+                o.reg = uint8_t(mux == 2 ? k.f(1, 9, 4) : reg);
+                o.c = uint16_t(k.f(1, 13, 8));
+                o.relative = k.f(3, 1, 1);
+            }
+            uint32_t r = k.f(3, 20, 4), omask = k.f(3, 12, 4);
+            if (op.mac && op.mac != kMacArl) {
+                uint32_t m = k.f(3, 24, 4);
+                if (op.ilu && r == 1) m = 0;
+                if (m && r <= 12) op.mac_dest = uint8_t(r), op.mac_mask = uint8_t(m);
+            }
+            if (op.ilu) {
+                uint32_t m = k.f(3, 16, 4), ir = op.mac ? 1 : r;
+                if (m && ir <= 12) op.ilu_dest = uint8_t(ir), op.ilu_mask = uint8_t(m);
+            }
+            bool use_ilu = k.f(3, 2, 1) == 1;
+            if (omask && k.f(3, 11, 1) && ((use_ilu && op.ilu) || (!use_ilu && op.mac && op.mac != kMacArl)) &&
+                (k.f(3, 3, 8) & 0xF) == 0) {
+                op.out_pos = true;
+                op.out_ilu = use_ilu;
+                op.out_mask = uint8_t(omask);
+            }
+            if (WrittenPosLanes(k).dot & kLaneW) {
+                // the w row must be c3 (hardware 99), read directly: then the vector is in model space
+                const Op::Src& b = op.src[1];
+                if (b.mux != 3 || b.relative || b.c != 99) return;
+                op.capture = true;
+                op.dph = op.mac == kMacDph;
+                captures++;
+            }
+            ops.push_back(op);
+        }
+        if (k.f(3, 0, 1)) break;
+    }
+    ok = captures == 1;
+}
+
+bool ProgramPosition::Eval(const float in[16][4], const std::array<std::array<float, 4>, 192>& c, float out[3]) const {
+    if (!ok) return false;
+    using V = std::array<float, 4>;
+    V R[13] = {};  // R0-R11, R12 oPos
+    int a0 = 0;
+    auto src = [&](const Op::Src& o) {
+        V base;
+        if (o.mux == 1) {
+            base = o.reg <= 12 ? R[o.reg] : V{};
+        } else if (o.mux == 2) {
+            if ((regs >> o.reg) & 1) base = {in[o.reg][0], in[o.reg][1], in[o.reg][2], in[o.reg][3]};
+            else base = o.reg == 3 ? V{1, 1, 1, 1} : V{0, 0, 0, 1};
+        } else {
+            int i = o.relative ? std::clamp(a0 + int(o.c), 0, 191) : int(o.c);
+            base = c[size_t(i)];
+        }
+        V v;
+        for (int l = 0; l < 4; l++) v[l] = o.neg ? -base[o.sw[l]] : base[o.sw[l]];
+        return v;
+    };
+    auto mul = [](float x, float y) { return x == 0 || y == 0 ? 0.0f : x * y; };
+    auto clampmag = [](float v) {
+        float m = std::clamp(std::fabs(v), 5.42101e-20f, 1.84467e+19f);
+        return v < 0 ? -m : m;
+    };
+    auto write = [](V& d, const V& v, uint32_t mask) {
+        for (int l = 0; l < 4; l++)
+            if ((mask >> (3 - l)) & 1) d[l] = v[l];
+    };
+    for (const Op& op : ops) {
+        V a = src(op.src[0]), b = src(op.src[1]), cc = src(op.src[2]), mr{}, ir{};
+        if (op.capture) {
+            out[0] = a[0], out[1] = a[1], out[2] = a[2];
+            float w = op.dph ? 1.0f : a[3];
+            if (w != 1.0f && std::fabs(w) > 1e-20f) out[0] /= w, out[1] /= w, out[2] /= w;
+            if (!std::isfinite(out[0]) || !std::isfinite(out[1]) || !std::isfinite(out[2])) return false;
+        }
+        switch (op.mac) {
+            case 1: mr = a; break;
+            case 2: for (int l = 0; l < 4; l++) mr[l] = mul(a[l], b[l]); break;
+            case 3: for (int l = 0; l < 4; l++) mr[l] = a[l] + cc[l]; break;
+            case 4: for (int l = 0; l < 4; l++) mr[l] = mul(a[l], b[l]) + cc[l]; break;
+            case 5: mr.fill(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]); break;
+            case 6: mr.fill(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + b[3]); break;
+            case 7: mr.fill(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]); break;
+            case 8: mr = {1, a[1] * b[1], a[2], b[3]}; break;
+            case 9: for (int l = 0; l < 4; l++) mr[l] = std::min(a[l], b[l]); break;
+            case 10: for (int l = 0; l < 4; l++) mr[l] = std::max(a[l], b[l]); break;
+            case 11: for (int l = 0; l < 4; l++) mr[l] = a[l] < b[l] ? 1.0f : 0.0f; break;
+            case 12: for (int l = 0; l < 4; l++) mr[l] = a[l] >= b[l] ? 1.0f : 0.0f; break;
+            case 13: a0 = int(std::floor(a[0] + 1e-3f)); break;
+            default: break;
+        }
+        const float x = cc[0];
+        switch (op.ilu) {
+            case 1: ir = cc; break;
+            case 2: ir.fill(1.0f / x); break;
+            case 3: ir.fill(clampmag(1.0f / x)); break;
+            case 4: ir.fill(x == 0 ? INFINITY : 1.0f / std::sqrt(std::fabs(x))); break;
+            case 5: {
+                float whole = std::floor(x);
+                ir = {std::exp2(whole), x - whole, std::exp2(x), 1};
+                break;
+            }
+            case 6: {
+                float mag = std::fabs(x);
+                if (mag == 0) {
+                    ir = {-INFINITY, 1, -INFINITY, 1};
+                } else {
+                    float l2 = std::log2(mag), ex = std::floor(l2);
+                    ir = {ex, mag / std::exp2(ex), l2, 1};
+                }
+                break;
+            }
+            case 7: {
+                const float cap = 127.99609375f;
+                float diffuse = std::max(cc[0], 0.0f);
+                float spec = std::exp2(std::clamp(cc[3], -cap, cap) * std::log2(std::max(cc[1], 0.0f)));
+                ir = {1, diffuse, diffuse > 0 ? spec : 0, 1};
+                break;
+            }
+            default: break;
+        }
+        if (op.mac_mask) write(R[op.mac_dest], mr, op.mac_mask);
+        if (op.ilu_mask) write(R[op.ilu_dest], ir, op.ilu_mask);
+        if (op.out_pos) write(R[12], op.out_ilu ? ir : mr, op.out_mask);
+    }
+    return true;
 }
 
 }  // namespace gpu

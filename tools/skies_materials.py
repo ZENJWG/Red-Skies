@@ -6,6 +6,9 @@ from PIL import Image, ImageFilter
 
 # Specific exclusions precede broad words like gun, rock and wing.
 RULES = [
+    # The front end's one 3D model, the title screen's waving banner (ui_flag.x): printed cloth, not 2D menu art.
+    # Rough, with a faint weave only, so the printed cards and logo are not embossed.
+    ('organic', r'^ui_flag_back$', .88, .035),
     ('skip', r'^ui_|hud|menu|font|lightning|tracer|muzzle|cloud|sky|smoke|glow|flare|_lm$|lightmap|particle|explosion|_mask|pickup|water|fireball', 1., 0.),
     ('print', r'decal|logo|pin_up|sign|poster|paper|stripe|_text|_map$', .62, 0.),
     ('glass', r'glass|canopy|window|_win\d|windscreen', .21, 0.),

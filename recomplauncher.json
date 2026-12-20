@@ -677,6 +677,52 @@
       }
     },
     {
+      "id": "modern_target_markers",
+      "label": "Modern target markers",
+      "group": "Display",
+      "help": "Smooth brackets, pointers and gunsights. Turn off for original or custom sprites.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "modern_target_markers": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "modern_target_markers": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "modern_target_markers": "true"
+      }
+    },
+    {
+      "id": "diagnostics",
+      "label": "Diagnostics and logs",
+      "group": "Display",
+      "help": "All logging and timing diagnostics at once. Off writes no log files and skips the renderer's timers.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "diagnostics": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "diagnostics": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "diagnostics": "true"
+      }
+    },
+    {
       "id": "sharpening",
       "label": "Sharpening",
       "group": "Graphics",
@@ -1739,6 +1785,227 @@
       "defaults": {
         "glossy_planes": "true"
       }
+    },
+    {
+      "id": "lighting_mode",
+      "label": "Lighting",
+      "group": "Ray tracing",
+      "help": "Auto picks DXR on cards with ray queries, else Raster. Restart the game after changing.",
+      "choices": [
+        {
+          "label": "Auto",
+          "set": {
+            "lighting_mode": "\"auto\""
+          }
+        },
+        {
+          "label": "DXR",
+          "set": {
+            "lighting_mode": "\"dxr\""
+          }
+        },
+        {
+          "label": "Raster",
+          "set": {
+            "lighting_mode": "\"raster\""
+          }
+        }
+      ],
+      "defaults": {
+        "lighting_mode": "\"auto\""
+      }
+    },
+    {
+      "id": "raster_ssilvb",
+      "label": "SSILVB color bounce",
+      "group": "Ray tracing",
+      "help": "Raster lighting. Use visible surfaces to add colored bounce light. Requires Indirect lighting.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "raster_ssilvb": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "raster_ssilvb": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "raster_ssilvb": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "raster_probes",
+      "label": "World irradiance probes",
+      "group": "Ray tracing",
+      "help": "Raster lighting. Remember sampled lighting in a moving 3D grid. Requires Indirect lighting.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "raster_probes": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "raster_probes": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "raster_probes": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "raster_sky_ibl",
+      "label": "Dynamic sky IBL",
+      "group": "Ray tracing",
+      "help": "Raster lighting. Light surfaces from the current sky. Requires Indirect lighting and Modern sky.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "raster_sky_ibl": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "raster_sky_ibl": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "raster_sky_ibl": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "raster_bent_normals",
+      "label": "XeGTAO bent normals",
+      "group": "Ray tracing",
+      "help": "Raster lighting. Steer sky and probe samples toward open space. Requires Indirect lighting.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "raster_bent_normals": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "raster_bent_normals": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "raster_bent_normals": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "raster_sssr",
+      "label": "FidelityFX SSSR",
+      "group": "Ray tracing",
+      "help": "Raster lighting. Trace reflections in the screen depth buffer. Requires Water reflections.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "raster_sssr": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "raster_sssr": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "raster_sssr": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "raster_planar",
+      "label": "Planar reflections",
+      "group": "Ray tracing",
+      "help": "Raster lighting. Mirror opaque geometry across the sea, including when SSSR is off. Requires Water reflections.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "raster_planar": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "raster_planar": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "raster_planar": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "raster_hiz",
+      "label": "Shared Hi-Z pyramid",
+      "group": "Ray tracing",
+      "help": "Raster lighting. Build five depth levels for XeGTAO and SSSR. Off uses the original depth buffer only.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "raster_hiz": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "raster_hiz": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "raster_hiz": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "raster_temporal",
+      "label": "Temporal filtering",
+      "group": "Ray tracing",
+      "help": "Raster lighting. Accumulate AO, indirect lighting and water reflections across frames to reduce shimmer.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "raster_temporal": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "raster_temporal": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "raster_temporal": "true"
+      },
+      "advanced": true
     },
     {
       "id": "modern_sky",
@@ -4099,6 +4366,29 @@
       "advanced": true
     },
     {
+      "id": "debris_physics",
+      "label": "Debris physics",
+      "group": "Water and effects",
+      "help": "Fragments and casings bounce off nearby surfaces and each other, drift in wind and aircraft wakes, and splash and sink in the sea.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "debris_physics": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "debris_physics": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "debris_physics": "true"
+      }
+    },
+    {
       "id": "motion_blur",
       "label": "Motion blur",
       "group": "Post-processing",
@@ -5343,6 +5633,544 @@
       ],
       "defaults": {
         "effect_wake": "100"
+      },
+      "advanced": true
+    },
+    {
+      "id": "anisotropic_ggx",
+      "label": "Anisotropic GGX metals",
+      "group": "Surfaces and weather",
+      "help": "Stretch highlights along the grain on mapped metallic surfaces. Requires material maps.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "anisotropic_ggx": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "anisotropic_ggx": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "anisotropic_ggx": "true"
+      }
+    },
+    {
+      "id": "metal_scale",
+      "label": "Metallic scale",
+      "group": "Surfaces and weather",
+      "help": "Adjust how strongly exposed metal reflects. Zero treats surfaces as dielectric.",
+      "choices": [
+        {
+          "label": "0%",
+          "set": {
+            "metal_scale": "0"
+          }
+        },
+        {
+          "label": "10%",
+          "set": {
+            "metal_scale": "10"
+          }
+        },
+        {
+          "label": "20%",
+          "set": {
+            "metal_scale": "20"
+          }
+        },
+        {
+          "label": "30%",
+          "set": {
+            "metal_scale": "30"
+          }
+        },
+        {
+          "label": "40%",
+          "set": {
+            "metal_scale": "40"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "metal_scale": "50"
+          }
+        },
+        {
+          "label": "60%",
+          "set": {
+            "metal_scale": "60"
+          }
+        },
+        {
+          "label": "70%",
+          "set": {
+            "metal_scale": "70"
+          }
+        },
+        {
+          "label": "80%",
+          "set": {
+            "metal_scale": "80"
+          }
+        },
+        {
+          "label": "90%",
+          "set": {
+            "metal_scale": "90"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "metal_scale": "100"
+          }
+        },
+        {
+          "label": "110%",
+          "set": {
+            "metal_scale": "110"
+          }
+        },
+        {
+          "label": "120%",
+          "set": {
+            "metal_scale": "120"
+          }
+        },
+        {
+          "label": "130%",
+          "set": {
+            "metal_scale": "130"
+          }
+        },
+        {
+          "label": "140%",
+          "set": {
+            "metal_scale": "140"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "metal_scale": "150"
+          }
+        },
+        {
+          "label": "160%",
+          "set": {
+            "metal_scale": "160"
+          }
+        },
+        {
+          "label": "170%",
+          "set": {
+            "metal_scale": "170"
+          }
+        },
+        {
+          "label": "180%",
+          "set": {
+            "metal_scale": "180"
+          }
+        },
+        {
+          "label": "190%",
+          "set": {
+            "metal_scale": "190"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "metal_scale": "200"
+          }
+        }
+      ],
+      "defaults": {
+        "metal_scale": "100"
+      },
+      "advanced": true
+    },
+    {
+      "id": "roughness_scale",
+      "label": "Roughness scale",
+      "group": "Surfaces and weather",
+      "help": "Lower for sharper highlights, higher for a matte surface.",
+      "choices": [
+        {
+          "label": "0%",
+          "set": {
+            "roughness_scale": "0"
+          }
+        },
+        {
+          "label": "10%",
+          "set": {
+            "roughness_scale": "10"
+          }
+        },
+        {
+          "label": "20%",
+          "set": {
+            "roughness_scale": "20"
+          }
+        },
+        {
+          "label": "30%",
+          "set": {
+            "roughness_scale": "30"
+          }
+        },
+        {
+          "label": "40%",
+          "set": {
+            "roughness_scale": "40"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "roughness_scale": "50"
+          }
+        },
+        {
+          "label": "60%",
+          "set": {
+            "roughness_scale": "60"
+          }
+        },
+        {
+          "label": "70%",
+          "set": {
+            "roughness_scale": "70"
+          }
+        },
+        {
+          "label": "80%",
+          "set": {
+            "roughness_scale": "80"
+          }
+        },
+        {
+          "label": "90%",
+          "set": {
+            "roughness_scale": "90"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "roughness_scale": "100"
+          }
+        },
+        {
+          "label": "110%",
+          "set": {
+            "roughness_scale": "110"
+          }
+        },
+        {
+          "label": "120%",
+          "set": {
+            "roughness_scale": "120"
+          }
+        },
+        {
+          "label": "130%",
+          "set": {
+            "roughness_scale": "130"
+          }
+        },
+        {
+          "label": "140%",
+          "set": {
+            "roughness_scale": "140"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "roughness_scale": "150"
+          }
+        },
+        {
+          "label": "160%",
+          "set": {
+            "roughness_scale": "160"
+          }
+        },
+        {
+          "label": "170%",
+          "set": {
+            "roughness_scale": "170"
+          }
+        },
+        {
+          "label": "180%",
+          "set": {
+            "roughness_scale": "180"
+          }
+        },
+        {
+          "label": "190%",
+          "set": {
+            "roughness_scale": "190"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "roughness_scale": "200"
+          }
+        }
+      ],
+      "defaults": {
+        "roughness_scale": "100"
+      },
+      "advanced": true
+    },
+    {
+      "id": "pom",
+      "label": "Parallax occlusion mapping",
+      "group": "Surfaces and weather",
+      "help": "Trace relief from the active texture on nearby opaque surfaces. Works without material maps. Can distort painted markings.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "pom": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "pom": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "pom": "false"
+      }
+    },
+    {
+      "id": "pom_depth",
+      "label": "Parallax depth",
+      "group": "Surfaces and weather",
+      "help": "Height as a fraction of a texture repeat. Start low to limit stretching.",
+      "choices": [
+        {
+          "label": "0%",
+          "set": {
+            "pom_depth": "0"
+          }
+        },
+        {
+          "label": "1%",
+          "set": {
+            "pom_depth": "1"
+          }
+        },
+        {
+          "label": "2%",
+          "set": {
+            "pom_depth": "2"
+          }
+        },
+        {
+          "label": "3%",
+          "set": {
+            "pom_depth": "3"
+          }
+        },
+        {
+          "label": "4%",
+          "set": {
+            "pom_depth": "4"
+          }
+        },
+        {
+          "label": "5%",
+          "set": {
+            "pom_depth": "5"
+          }
+        },
+        {
+          "label": "6%",
+          "set": {
+            "pom_depth": "6"
+          }
+        },
+        {
+          "label": "7%",
+          "set": {
+            "pom_depth": "7"
+          }
+        },
+        {
+          "label": "8%",
+          "set": {
+            "pom_depth": "8"
+          }
+        }
+      ],
+      "defaults": {
+        "pom_depth": "2"
+      },
+      "advanced": true
+    },
+    {
+      "id": "pom_steps",
+      "label": "Parallax maximum steps",
+      "group": "Surfaces and weather",
+      "help": "More samples improve grazing angles and cost GPU time.",
+      "choices": [
+        {
+          "label": "8",
+          "set": {
+            "pom_steps": "8"
+          }
+        },
+        {
+          "label": "16",
+          "set": {
+            "pom_steps": "16"
+          }
+        },
+        {
+          "label": "24",
+          "set": {
+            "pom_steps": "24"
+          }
+        },
+        {
+          "label": "32",
+          "set": {
+            "pom_steps": "32"
+          }
+        },
+        {
+          "label": "48",
+          "set": {
+            "pom_steps": "48"
+          }
+        }
+      ],
+      "defaults": {
+        "pom_steps": "16"
+      },
+      "advanced": true
+    },
+    {
+      "id": "pom_invert",
+      "label": "Invert parallax height",
+      "group": "Surfaces and weather",
+      "help": "Treat darker pixels as raised instead of bright pixels.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "pom_invert": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "pom_invert": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "pom_invert": "false"
+      },
+      "advanced": true
+    },
+    {
+      "id": "normal_only",
+      "label": "Normals only",
+      "group": "Surfaces and weather",
+      "help": "Derive normals from original or replacement surface textures in real time. Bypasses PBR maps. Enable Surface detail.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "normal_only": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "normal_only": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "normal_only": "false"
+      },
+      "advanced": true
+    },
+    {
+      "id": "normal_radius",
+      "label": "Normals sample radius",
+      "group": "Surfaces and weather",
+      "help": "Normals only. Larger radii emphasize broader features.",
+      "choices": [
+        {
+          "label": "1 px",
+          "set": {
+            "normal_radius": "1"
+          }
+        },
+        {
+          "label": "2 px",
+          "set": {
+            "normal_radius": "2"
+          }
+        },
+        {
+          "label": "3 px",
+          "set": {
+            "normal_radius": "3"
+          }
+        },
+        {
+          "label": "4 px",
+          "set": {
+            "normal_radius": "4"
+          }
+        }
+      ],
+      "defaults": {
+        "normal_radius": "1"
+      },
+      "advanced": true
+    },
+    {
+      "id": "normal_invert",
+      "label": "Invert normals height",
+      "group": "Surfaces and weather",
+      "help": "Normals only. Treat dark areas as raised.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "normal_invert": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "normal_invert": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "normal_invert": "false"
       },
       "advanced": true
     },
@@ -7839,6 +8667,29 @@
       }
     },
     {
+      "id": "ui_captions",
+      "label": "Interface sound captions",
+      "group": "Subtitles",
+      "help": "Captions for the menus' own sounds and for pickups: [menu selection]. Needs Sound captions.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "ui_captions": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "ui_captions": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "ui_captions": "true"
+      }
+    },
+    {
       "id": "mesh_pack",
       "label": "Mesh pack",
       "group": "Asset tools",
@@ -8010,6 +8861,872 @@
       ],
       "defaults": {
         "texture_dump_format": "0"
+      },
+      "advanced": true
+    },
+    {
+      "id": "local_meshes",
+      "label": "Use refined meshes",
+      "group": "Asset tools",
+      "help": "Use the refined mesh presets built under Asset packs: aircraft, airships, boats, buildings, terrain and the title screen banner. Needs Mesh pack.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "local_meshes": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "local_meshes": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "local_meshes": "false"
+      }
+    },
+    {
+      "id": "mesh_quality",
+      "label": "Refined mesh preset",
+      "group": "Asset tools",
+      "help": "The preset for normal models. Build it first under Asset packs.",
+      "choices": [
+        {
+          "label": "Low",
+          "set": {
+            "mesh_quality": "0"
+          }
+        },
+        {
+          "label": "Medium",
+          "set": {
+            "mesh_quality": "1"
+          }
+        },
+        {
+          "label": "High",
+          "set": {
+            "mesh_quality": "2"
+          }
+        }
+      ],
+      "defaults": {
+        "mesh_quality": "1"
+      }
+    },
+    {
+      "id": "mesh_lod_quality",
+      "label": "Distant mesh preset",
+      "group": "Asset tools",
+      "help": "A lower preset for distant models, or Off for no distance switching.",
+      "choices": [
+        {
+          "label": "Low",
+          "set": {
+            "mesh_lod_quality": "0"
+          }
+        },
+        {
+          "label": "Medium",
+          "set": {
+            "mesh_lod_quality": "1"
+          }
+        },
+        {
+          "label": "High",
+          "set": {
+            "mesh_lod_quality": "2"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "mesh_lod_quality": "3"
+          }
+        }
+      ],
+      "defaults": {
+        "mesh_lod_quality": "3"
+      },
+      "advanced": true
+    },
+    {
+      "id": "mesh_lod_distance",
+      "label": "Distant mesh switch distance",
+      "group": "Asset tools",
+      "help": "Game units from the nearest model bound where the distant preset takes over.",
+      "choices": [
+        {
+          "label": "50",
+          "set": {
+            "mesh_lod_distance": "50"
+          }
+        },
+        {
+          "label": "100",
+          "set": {
+            "mesh_lod_distance": "100"
+          }
+        },
+        {
+          "label": "150",
+          "set": {
+            "mesh_lod_distance": "150"
+          }
+        },
+        {
+          "label": "200",
+          "set": {
+            "mesh_lod_distance": "200"
+          }
+        },
+        {
+          "label": "250",
+          "set": {
+            "mesh_lod_distance": "250"
+          }
+        },
+        {
+          "label": "300",
+          "set": {
+            "mesh_lod_distance": "300"
+          }
+        },
+        {
+          "label": "350",
+          "set": {
+            "mesh_lod_distance": "350"
+          }
+        },
+        {
+          "label": "400",
+          "set": {
+            "mesh_lod_distance": "400"
+          }
+        },
+        {
+          "label": "450",
+          "set": {
+            "mesh_lod_distance": "450"
+          }
+        },
+        {
+          "label": "500",
+          "set": {
+            "mesh_lod_distance": "500"
+          }
+        },
+        {
+          "label": "550",
+          "set": {
+            "mesh_lod_distance": "550"
+          }
+        },
+        {
+          "label": "600",
+          "set": {
+            "mesh_lod_distance": "600"
+          }
+        },
+        {
+          "label": "650",
+          "set": {
+            "mesh_lod_distance": "650"
+          }
+        },
+        {
+          "label": "700",
+          "set": {
+            "mesh_lod_distance": "700"
+          }
+        },
+        {
+          "label": "750",
+          "set": {
+            "mesh_lod_distance": "750"
+          }
+        },
+        {
+          "label": "800",
+          "set": {
+            "mesh_lod_distance": "800"
+          }
+        },
+        {
+          "label": "850",
+          "set": {
+            "mesh_lod_distance": "850"
+          }
+        },
+        {
+          "label": "900",
+          "set": {
+            "mesh_lod_distance": "900"
+          }
+        },
+        {
+          "label": "950",
+          "set": {
+            "mesh_lod_distance": "950"
+          }
+        },
+        {
+          "label": "1000",
+          "set": {
+            "mesh_lod_distance": "1000"
+          }
+        },
+        {
+          "label": "1050",
+          "set": {
+            "mesh_lod_distance": "1050"
+          }
+        },
+        {
+          "label": "1100",
+          "set": {
+            "mesh_lod_distance": "1100"
+          }
+        },
+        {
+          "label": "1150",
+          "set": {
+            "mesh_lod_distance": "1150"
+          }
+        },
+        {
+          "label": "1200",
+          "set": {
+            "mesh_lod_distance": "1200"
+          }
+        },
+        {
+          "label": "1250",
+          "set": {
+            "mesh_lod_distance": "1250"
+          }
+        },
+        {
+          "label": "1300",
+          "set": {
+            "mesh_lod_distance": "1300"
+          }
+        },
+        {
+          "label": "1350",
+          "set": {
+            "mesh_lod_distance": "1350"
+          }
+        },
+        {
+          "label": "1400",
+          "set": {
+            "mesh_lod_distance": "1400"
+          }
+        },
+        {
+          "label": "1450",
+          "set": {
+            "mesh_lod_distance": "1450"
+          }
+        },
+        {
+          "label": "1500",
+          "set": {
+            "mesh_lod_distance": "1500"
+          }
+        },
+        {
+          "label": "1550",
+          "set": {
+            "mesh_lod_distance": "1550"
+          }
+        },
+        {
+          "label": "1600",
+          "set": {
+            "mesh_lod_distance": "1600"
+          }
+        },
+        {
+          "label": "1650",
+          "set": {
+            "mesh_lod_distance": "1650"
+          }
+        },
+        {
+          "label": "1700",
+          "set": {
+            "mesh_lod_distance": "1700"
+          }
+        },
+        {
+          "label": "1750",
+          "set": {
+            "mesh_lod_distance": "1750"
+          }
+        },
+        {
+          "label": "1800",
+          "set": {
+            "mesh_lod_distance": "1800"
+          }
+        },
+        {
+          "label": "1850",
+          "set": {
+            "mesh_lod_distance": "1850"
+          }
+        },
+        {
+          "label": "1900",
+          "set": {
+            "mesh_lod_distance": "1900"
+          }
+        },
+        {
+          "label": "1950",
+          "set": {
+            "mesh_lod_distance": "1950"
+          }
+        },
+        {
+          "label": "2000",
+          "set": {
+            "mesh_lod_distance": "2000"
+          }
+        },
+        {
+          "label": "2250",
+          "set": {
+            "mesh_lod_distance": "2250"
+          }
+        },
+        {
+          "label": "2500",
+          "set": {
+            "mesh_lod_distance": "2500"
+          }
+        },
+        {
+          "label": "2750",
+          "set": {
+            "mesh_lod_distance": "2750"
+          }
+        },
+        {
+          "label": "3000",
+          "set": {
+            "mesh_lod_distance": "3000"
+          }
+        },
+        {
+          "label": "3250",
+          "set": {
+            "mesh_lod_distance": "3250"
+          }
+        },
+        {
+          "label": "3500",
+          "set": {
+            "mesh_lod_distance": "3500"
+          }
+        },
+        {
+          "label": "3750",
+          "set": {
+            "mesh_lod_distance": "3750"
+          }
+        },
+        {
+          "label": "4000",
+          "set": {
+            "mesh_lod_distance": "4000"
+          }
+        },
+        {
+          "label": "4250",
+          "set": {
+            "mesh_lod_distance": "4250"
+          }
+        },
+        {
+          "label": "4500",
+          "set": {
+            "mesh_lod_distance": "4500"
+          }
+        },
+        {
+          "label": "4750",
+          "set": {
+            "mesh_lod_distance": "4750"
+          }
+        },
+        {
+          "label": "5000",
+          "set": {
+            "mesh_lod_distance": "5000"
+          }
+        },
+        {
+          "label": "5250",
+          "set": {
+            "mesh_lod_distance": "5250"
+          }
+        },
+        {
+          "label": "5500",
+          "set": {
+            "mesh_lod_distance": "5500"
+          }
+        },
+        {
+          "label": "5750",
+          "set": {
+            "mesh_lod_distance": "5750"
+          }
+        },
+        {
+          "label": "6000",
+          "set": {
+            "mesh_lod_distance": "6000"
+          }
+        },
+        {
+          "label": "6250",
+          "set": {
+            "mesh_lod_distance": "6250"
+          }
+        },
+        {
+          "label": "6500",
+          "set": {
+            "mesh_lod_distance": "6500"
+          }
+        },
+        {
+          "label": "6750",
+          "set": {
+            "mesh_lod_distance": "6750"
+          }
+        },
+        {
+          "label": "7000",
+          "set": {
+            "mesh_lod_distance": "7000"
+          }
+        },
+        {
+          "label": "7250",
+          "set": {
+            "mesh_lod_distance": "7250"
+          }
+        },
+        {
+          "label": "7500",
+          "set": {
+            "mesh_lod_distance": "7500"
+          }
+        },
+        {
+          "label": "7750",
+          "set": {
+            "mesh_lod_distance": "7750"
+          }
+        },
+        {
+          "label": "8000",
+          "set": {
+            "mesh_lod_distance": "8000"
+          }
+        },
+        {
+          "label": "8250",
+          "set": {
+            "mesh_lod_distance": "8250"
+          }
+        },
+        {
+          "label": "8500",
+          "set": {
+            "mesh_lod_distance": "8500"
+          }
+        },
+        {
+          "label": "8750",
+          "set": {
+            "mesh_lod_distance": "8750"
+          }
+        },
+        {
+          "label": "9000",
+          "set": {
+            "mesh_lod_distance": "9000"
+          }
+        },
+        {
+          "label": "9250",
+          "set": {
+            "mesh_lod_distance": "9250"
+          }
+        },
+        {
+          "label": "9500",
+          "set": {
+            "mesh_lod_distance": "9500"
+          }
+        },
+        {
+          "label": "9750",
+          "set": {
+            "mesh_lod_distance": "9750"
+          }
+        },
+        {
+          "label": "10000",
+          "set": {
+            "mesh_lod_distance": "10000"
+          }
+        },
+        {
+          "label": "10250",
+          "set": {
+            "mesh_lod_distance": "10250"
+          }
+        },
+        {
+          "label": "10500",
+          "set": {
+            "mesh_lod_distance": "10500"
+          }
+        },
+        {
+          "label": "10750",
+          "set": {
+            "mesh_lod_distance": "10750"
+          }
+        },
+        {
+          "label": "11000",
+          "set": {
+            "mesh_lod_distance": "11000"
+          }
+        },
+        {
+          "label": "11250",
+          "set": {
+            "mesh_lod_distance": "11250"
+          }
+        },
+        {
+          "label": "11500",
+          "set": {
+            "mesh_lod_distance": "11500"
+          }
+        },
+        {
+          "label": "11750",
+          "set": {
+            "mesh_lod_distance": "11750"
+          }
+        },
+        {
+          "label": "12000",
+          "set": {
+            "mesh_lod_distance": "12000"
+          }
+        },
+        {
+          "label": "12250",
+          "set": {
+            "mesh_lod_distance": "12250"
+          }
+        },
+        {
+          "label": "12500",
+          "set": {
+            "mesh_lod_distance": "12500"
+          }
+        },
+        {
+          "label": "12750",
+          "set": {
+            "mesh_lod_distance": "12750"
+          }
+        },
+        {
+          "label": "13000",
+          "set": {
+            "mesh_lod_distance": "13000"
+          }
+        },
+        {
+          "label": "13250",
+          "set": {
+            "mesh_lod_distance": "13250"
+          }
+        },
+        {
+          "label": "13500",
+          "set": {
+            "mesh_lod_distance": "13500"
+          }
+        },
+        {
+          "label": "13750",
+          "set": {
+            "mesh_lod_distance": "13750"
+          }
+        },
+        {
+          "label": "14000",
+          "set": {
+            "mesh_lod_distance": "14000"
+          }
+        },
+        {
+          "label": "14250",
+          "set": {
+            "mesh_lod_distance": "14250"
+          }
+        },
+        {
+          "label": "14500",
+          "set": {
+            "mesh_lod_distance": "14500"
+          }
+        },
+        {
+          "label": "14750",
+          "set": {
+            "mesh_lod_distance": "14750"
+          }
+        },
+        {
+          "label": "15000",
+          "set": {
+            "mesh_lod_distance": "15000"
+          }
+        },
+        {
+          "label": "15250",
+          "set": {
+            "mesh_lod_distance": "15250"
+          }
+        },
+        {
+          "label": "15500",
+          "set": {
+            "mesh_lod_distance": "15500"
+          }
+        },
+        {
+          "label": "15750",
+          "set": {
+            "mesh_lod_distance": "15750"
+          }
+        },
+        {
+          "label": "16000",
+          "set": {
+            "mesh_lod_distance": "16000"
+          }
+        },
+        {
+          "label": "16250",
+          "set": {
+            "mesh_lod_distance": "16250"
+          }
+        },
+        {
+          "label": "16500",
+          "set": {
+            "mesh_lod_distance": "16500"
+          }
+        },
+        {
+          "label": "16750",
+          "set": {
+            "mesh_lod_distance": "16750"
+          }
+        },
+        {
+          "label": "17000",
+          "set": {
+            "mesh_lod_distance": "17000"
+          }
+        },
+        {
+          "label": "17250",
+          "set": {
+            "mesh_lod_distance": "17250"
+          }
+        },
+        {
+          "label": "17500",
+          "set": {
+            "mesh_lod_distance": "17500"
+          }
+        },
+        {
+          "label": "17750",
+          "set": {
+            "mesh_lod_distance": "17750"
+          }
+        },
+        {
+          "label": "18000",
+          "set": {
+            "mesh_lod_distance": "18000"
+          }
+        },
+        {
+          "label": "18250",
+          "set": {
+            "mesh_lod_distance": "18250"
+          }
+        },
+        {
+          "label": "18500",
+          "set": {
+            "mesh_lod_distance": "18500"
+          }
+        },
+        {
+          "label": "18750",
+          "set": {
+            "mesh_lod_distance": "18750"
+          }
+        },
+        {
+          "label": "19000",
+          "set": {
+            "mesh_lod_distance": "19000"
+          }
+        },
+        {
+          "label": "19250",
+          "set": {
+            "mesh_lod_distance": "19250"
+          }
+        },
+        {
+          "label": "19500",
+          "set": {
+            "mesh_lod_distance": "19500"
+          }
+        },
+        {
+          "label": "19750",
+          "set": {
+            "mesh_lod_distance": "19750"
+          }
+        },
+        {
+          "label": "20000",
+          "set": {
+            "mesh_lod_distance": "20000"
+          }
+        }
+      ],
+      "defaults": {
+        "mesh_lod_distance": "1500"
+      },
+      "advanced": true
+    },
+    {
+      "id": "local_textures",
+      "label": "Use processed textures",
+      "group": "Asset tools",
+      "help": "Prefer generated images for matching keys. Off uses manual replacements only.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "local_textures": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "local_textures": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "local_textures": "false"
+      }
+    },
+    {
+      "id": "delete_source_pngs",
+      "label": "Delete source PNGs",
+      "group": "Asset tools",
+      "help": "After conversion, permanently delete each PNG once its DDS is verified. Includes replacement PNGs loaded during play. Turn off to keep originals.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "delete_source_pngs": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "delete_source_pngs": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "delete_source_pngs": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "local_materials",
+      "label": "Use local materials",
+      "group": "Asset tools",
+      "help": "Prefer generated material maps over manual maps. Requires Material lighting and Normals only off.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "local_materials": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "local_materials": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "local_materials": "false"
+      }
+    },
+    {
+      "id": "material_replacements",
+      "label": "Build materials from replacements",
+      "group": "Asset tools",
+      "help": "When building material maps, use matching replacement PNG or DDS files. Rebuild after changing.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "material_replacements": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "material_replacements": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "material_replacements": "false"
       },
       "advanced": true
     },

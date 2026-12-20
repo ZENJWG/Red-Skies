@@ -43,7 +43,11 @@ Rendering and performance
   Raster. The waving title banner's ray traced copy stayed flat, and the cloth
   dipped behind it in rows. Menu shadows now follow the scene as drawn, from a
   lamp just off the top right of the screen, so the banner's folds shade each
-  other softly.
+  other softly. Ray traced ambient occlusion and bounce light now also work in
+  menus.
+- Ray traced shadows, occlusion and bounce light follow meshes that the game
+  animates in its vertex shaders, such as the waving title banner, instead of
+  their unmoved shape. This applies in DXR and Raster, in menus and missions.
 
 Debris physics
 - Fragments, shell casings and sparks bounce off rocks, beaches, buildings,
@@ -106,6 +110,11 @@ Graphics > Local refinement
   uses every core. Videos encode on NVIDIA NVENC when present.
 - Mesh refinement smooths the title screen's waving banner: 4x the
   triangles on Low, 16x on Medium and High.
+- Material maps now include the title banner as printed cloth. Other menu
+  art remains 2D and is skipped.
+- Refinement removes its work folders when it finishes, fails or is
+  stopped, including folders older versions left behind (often several GB).
+  Progress and extracted sources are cleared once results are in place.
 - Convert custom PNGs to mipmapped BC7 DDS without Python or AI models.
   Standalone conversion preserves conflicts. BC7 is lossy. Delete source
   PNGs defaults to On, including automatic conversions during play.

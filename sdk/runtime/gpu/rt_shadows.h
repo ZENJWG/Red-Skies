@@ -84,8 +84,10 @@ public:
     // Returns false when its positions are in a format not read here
     // mask: an alpha tested draw's texture, whose cut out texels let the sun through (null: opaque). Such a draw
     // needs a texture coordinate the scene can read (uv; null: the first 2 component register), else it is left out
+    // moved: the draw's model space positions after its vertex program moved them (3 floats a vertex), else null
     bool AddDraw(const Assembled& a, const float world[12], std::shared_ptr<const CutoutMask> mask = nullptr,
-                 const UvMap* uv = nullptr, bool static_only = false);
+                 const UvMap* uv = nullptr, bool static_only = false,
+                 const std::vector<float>* moved = nullptr);
     // triangles drawn this frame, the kept ones not yet counted
     size_t Triangles() const { return frame_tris_; }
     bool ShadowDrawn() const { return shadow_drawn_; }

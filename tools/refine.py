@@ -473,6 +473,49 @@ def videos(args):
 
 
 PRESETS = ('low', 'medium', 'high')
+WORK_PREFIX = 'refine-work-'
+# what a work folder holds: one left by an older version (tempfile's tmp*) is recognised by these alone
+WORK_PARTS = {'assets', 'aircraft', 'disc', 'output'}
+
+
+def remove_tree(path):
+    """a folder deleted, retried while antivirus or the indexer holds a file in it; True when it is gone"""
+    import time
+    for attempt in range(20):
+        shutil.rmtree(path, ignore_errors=True)
+        if not Path(path).exists():
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def clean_leftovers():
+    """work folders a stopped or failed run left (several GB each), removed before anything else; only while this
+    run holds refine.lock, so no other build is using them"""
+    for root in (Path('meshes'), Path('textures'), Path('movies')):
+        if not root.is_dir():
+            continue
+        for path in root.iterdir():
+            if not path.is_dir():
+                continue
+            name = path.name
+            old = name.startswith('tmp') and len(name) == 11 and {p.name for p in path.iterdir()} <= WORK_PARTS
+            if name.startswith(WORK_PREFIX) or old:
+                status(f'Removing an earlier run\'s work folder {path}')
+                remove_tree(path)
+
+
+def clean_caches(kind):
+    """after the results are in place: the resumable progress and the extracted sources, which a new build makes
+    again (the original textures in a few seconds, the lossless videos from the disc)"""
+    caches = {'textures': ['textures/refine-progress', 'textures/local-source'],
+              'materials': ['textures/local-source'],
+              'meshes': ['textures/local-source'],
+              'videos': ['movies/refine-progress', 'movies/local-source']}
+    for folder in caches.get(kind, []):
+        if Path(folder).is_dir():
+            status(f'Removing {folder}')
+            remove_tree(folder)
 
 
 def publish(args):
@@ -491,8 +534,8 @@ def publish(args):
             raise ValueError(f'Move the unrecognized folder {path} before building')
     if backup.exists() and not live.exists():
         backup.rename(live)
-    with tempfile.TemporaryDirectory(dir=root) as temp:
-        work = Path(temp)
+    work = Path(tempfile.mkdtemp(prefix=WORK_PREFIX, dir=root))
+    try:
         if args.kind != 'meshes':
             output = textures(args, work)
         else:
@@ -513,6 +556,9 @@ def publish(args):
             raise
         if backup.exists():
             shutil.rmtree(backup)
+    finally:
+        if not remove_tree(work):
+            status(f'Could not remove {work}; it goes at the next build')
 
 
 def main():
@@ -528,6 +574,7 @@ def main():
     import msvcrt
     with open('refine.lock', 'a+b') as lock:
         msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        clean_leftovers()
         if args.kind == 'videos':
             videos(args)
         elif args.kind == 'meshes':
@@ -545,6 +592,7 @@ def main():
                 publish(args)
         else:
             publish(args)
+        clean_caches(args.kind)
         status('Ready')
 
 

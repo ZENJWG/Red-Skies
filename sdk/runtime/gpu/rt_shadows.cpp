@@ -712,7 +712,16 @@ uint64_t Mix(uint64_t h, uint64_t v) {
 }  // namespace
 
 bool RtShadows::AddDraw(const Assembled& a, const float world[12], std::shared_ptr<const CutoutMask> mask,
-                         const UvMap* uv_map, bool static_only) {
+                         const UvMap* uv_map, bool static_only, const std::vector<float>* moved) {
+    if (moved && moved->size() < size_t(a.vertex_count) * 3) moved = nullptr;
+    auto position = [&](uint32_t v, float o[3]) {
+        if (moved) {
+            if (v >= a.vertex_count) return false;
+            std::memcpy(o, moved->data() + size_t(v) * 3, 12);
+            return true;
+        }
+        return ReadPosition(a, v, o);
+    };
     if (a.topology != Topology::Triangles || !a.buffer_count) return false;
     UvMap uv;
     if (mask) {
@@ -755,12 +764,12 @@ bool RtShadows::AddDraw(const Assembled& a, const float world[12], std::shared_p
     // The generated source key covers every referenced position and index; a
     // replacement revision covers its immutable expanded geometry. Avoid scanning
     // the high-poly terrain again (dynamic lighting channels are irrelevant).
-    if (!a.mesh_source_key || mask) for (uint32_t k = 0, step = std::max(n / 16, 1u); k < n; k += step) {
+    if (!a.mesh_source_key || mask || moved) for (uint32_t k = 0, step = std::max(n / 16, 1u); k < n; k += step) {
         int64_t v = index(k);
         key = Mix(key, uint64_t(v));
         shape = Mix(shape, uint64_t(v));
         float o[3];
-        if (v >= 0 && ReadPosition(a, uint32_t(v), o)) {
+        if (v >= 0 && position(uint32_t(v), o)) {
             uint64_t xy, z = 0;
             std::memcpy(&xy, o, 8);
             std::memcpy(&z, o + 2, 4);
@@ -854,7 +863,7 @@ bool RtShadows::AddDraw(const Assembled& a, const float world[12], std::shared_p
         }
         if (added) {
             float o[3], t[4];
-            if (!ReadPosition(a, uint32_t(v), o)) return false;
+            if (!position(uint32_t(v), o)) return false;
             if (e.mask) {
                 if (!ReadVertexElement(a, uv.reg, uint32_t(v), t)) {
                     bad_uv = true;

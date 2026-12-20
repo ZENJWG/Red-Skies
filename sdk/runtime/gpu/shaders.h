@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -112,6 +113,28 @@ struct TexcoordSource {
     bool b_neg = false, c_neg = false;
 };
 bool FindTexcoordSource(const std::vector<uint32_t>& program, TexcoordSource& out);
+// A vertex program run on the CPU as far as its position: the vector its clip w dp4 (or dph) takes with World x
+// View x Projection's w row (c3), which is the vertex's final position in model space after whatever the program
+// moved it by (the title screen's banner waves in its program). Decoded once; Eval is thread safe.
+struct ProgramPosition {
+    struct Op {
+        uint8_t mac = 0, ilu = 0, mac_dest = 0, mac_mask = 0, ilu_dest = 0, ilu_mask = 0;
+        bool out_pos = false, out_ilu = false;  // also written to oPos (lanes in out_mask)
+        uint8_t out_mask = 0;
+        bool capture = false, dph = false;
+        struct Src {
+            uint8_t mux = 0, reg = 0, sw[4] = {0, 1, 2, 3};
+            bool neg = false, relative = false;
+            uint16_t c = 0;
+        } src[3];
+    };
+    std::vector<Op> ops;
+    uint16_t regs = 0;
+    bool ok = false;  // one clip w dot with c3: a position can be found
+    explicit ProgramPosition(const std::vector<uint32_t>& program, uint16_t regs);
+    // in: v0-v15 (registers the draw lacks as the hardware fills them); c: the 192 constants. out: x y z
+    bool Eval(const float in[16][4], const std::array<std::array<float, 4>, 192>& c, float out[3]) const;
+};
 // fixed function vertex state a shader is built for
 struct FixedKey {
     uint32_t light = 0;    // bit 0 lighting, 1 specular, 2 local viewer, 3 normalize, then D3DMCS 2 bits each from bit 8:

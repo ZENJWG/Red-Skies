@@ -2182,6 +2182,17 @@ private:
                    const DrawTextures& stages);
     void RtApply();
     void MenuLight();  // the front end's backdrops: shadows from a lamp past the screen's top right
+    // a draw whose vertex program moves its vertices (a waving banner or flag): their model space positions as drawn,
+    // for the ray traced scene; null for a program that only transforms them (nearly all)
+    const std::vector<float>* MovedPositions(const State& s, const Assembled& a);
+    struct MovedProgram {
+        std::unique_ptr<ProgramPosition> eval;
+        bool moves = false;
+        uint64_t checked = 0;  // the present it was last tested at
+    };
+    std::unordered_map<uint64_t, MovedProgram> moved_programs_;
+    std::vector<float> moved_;
+    uint32_t moved_draws_ = 0;
     std::unordered_map<uint64_t, uint32_t> census_dumped_;  // vertex program to draws written to logs\census
     void CensusDump(const State& s, const Assembled& a, uint32_t count);
     void CensusCamera(const State& s, const Assembled& a);
@@ -6215,7 +6226,87 @@ void D3D12Backend::RtCollect(const State& s, const Assembled& a, const Assembled
             if (!std::isfinite(uv.scale[l]) || !std::isfinite(uv.offset[l])) uv.reg = -1;
         }
     }
-    rts_->AddDraw(a, world, std::move(mask), &uv);
+    rts_->AddDraw(a, world, std::move(mask), &uv, false, MovedPositions(s, a));
+}
+
+namespace {
+// a vertex register as the input assembler gives it to the program: the decodes VsInputs applies
+bool ProgramInput(const Assembled& a, int reg, uint32_t v, float out[4]) {
+    const uint32_t d = uint32_t(a.decode >> (reg * 4)) & 15;
+    if (d == kDecodePacked) {
+        const VertexElement& e = a.elements[size_t(reg)];
+        if (e.buffer >= a.buffer_count) return false;
+        const VertexBuffer& b = a.buffers[e.buffer];
+        const uint64_t at = uint64_t(v) * b.stride + e.offset;
+        if (!b.src || at + 4 > b.bytes) return false;
+        uint32_t u;
+        std::memcpy(&u, b.src + at, 4);
+        const int x = int32_t(u << 21) >> 21, y = int32_t(u << 10) >> 21, z = int32_t(u) >> 22;
+        out[0] = std::max(float(x) / 1023.0f, -1.0f);
+        out[1] = std::max(float(y) / 1023.0f, -1.0f);
+        out[2] = std::max(float(z) / 511.0f, -1.0f);
+        out[3] = 1;
+        return true;
+    }
+    if (!ReadVertexElement(a, reg, v, out)) return false;
+    if (d == kDecodeW1 || d == kDecodeIntW1) out[3] = 1;
+    if (d == kDecodeFloat2H) out[3] = out[2], out[2] = 0;
+    return true;
+}
+}  // namespace
+
+const std::vector<float>* D3D12Backend::MovedPositions(const State& s, const Assembled& a) {
+    if (!s.vs || s.vs->program.empty() || !a.vertex_count || a.vertex_count > 131072 || a.pretransformed) return nullptr;
+    MovedProgram& m = moved_programs_[s.vs->hash ^ (uint64_t(a.regs) << 48) ^ (a.decode * 0x9E3779B97F4A7C15ull)];
+    if (!m.eval) m.eval = std::make_unique<ProgramPosition>(s.vs->program, a.regs);
+    if (!m.eval->ok) return nullptr;
+    auto eval = [&](uint32_t v, float out[3]) {
+        float in[16][4] = {};
+        for (int r = 0; r < 16; r++) {
+            in[r][3] = 1;
+            if (((a.regs >> r) & 1) && !ProgramInput(a, r, v, in[r])) return false;
+        }
+        return m.eval->Eval(in, s.vsc, out);
+    };
+    // whether it moves them: a few vertices against their stored positions, again every few seconds (a wave's
+    // strength can come and go)
+    if (!m.checked || presents_ - m.checked >= 240) {
+        m.checked = presents_;
+        m.moves = false;
+        for (uint32_t k = 0, step = std::max(a.vertex_count / 8, 1u); k < a.vertex_count && !m.moves; k += step) {
+            float p[3], q[3];
+            if (!ReadVertexPosition(a, k, p) || !eval(k, q)) return nullptr;
+            for (int c = 0; c < 3; c++)
+                if (std::fabs(q[c] - p[c]) > 1e-4f * (1.0f + std::fabs(p[c]))) m.moves = true;
+        }
+        static uint32_t told = 0;
+        if (m.moves && told++ < 8)
+            LOGR("rt scene: vertex program %016llX moves its %u vertices: the scene follows them",
+                 (unsigned long long)s.vs->hash, a.vertex_count);
+    }
+    if (!m.moves) return nullptr;
+    moved_.resize(size_t(a.vertex_count) * 3);
+    std::atomic<bool> failed{false};
+    auto run = [&](uint32_t from, uint32_t to) {
+        for (uint32_t v = from; v < to && !failed.load(std::memory_order_relaxed); v++)
+            if (!eval(v, &moved_[size_t(v) * 3]) && !ReadVertexPosition(a, v, &moved_[size_t(v) * 3])) failed = true;
+    };
+    // a refined banner has some 40 000 vertices: across the CPU's cores
+    const uint32_t chunk = 4096;
+    if (a.vertex_count <= chunk) {
+        run(0, a.vertex_count);
+    } else {
+        std::vector<std::thread> workers;
+        const uint32_t threads = std::clamp(std::thread::hardware_concurrency(), 1u, 16u);
+        const uint32_t per = std::max(chunk, (a.vertex_count + threads - 1) / threads);
+        for (uint32_t from = per; from < a.vertex_count; from += per)
+            workers.emplace_back(run, from, std::min(a.vertex_count, from + per));
+        run(0, std::min(a.vertex_count, per));
+        for (auto& w : workers) w.join();
+    }
+    if (failed) return nullptr;
+    moved_draws_++;
+    return &moved_;
 }
 
 CloudConstants D3D12Backend::SkyClouds() const {
@@ -7343,8 +7434,9 @@ void D3D12Backend::RtApply() {
                 Cpu(srv_heap_.Get(), slot + 3, srv_inc_), rt->w, rt->h, rts_frame_.p, clouds, rts_on_);
     rt_timer_.End(cl_.Get());
     rts_frame_.failure = rts_->Failure();
-    // the front end: no ray traced occlusion or bounce light, whose rays would meet its backdrops' unmoved vertices
-    if (RtGiOn() && g_mission.load(std::memory_order_relaxed)) RtGiApply(rt, ds);
+    // occlusion and bounce light in the menus too: their backdrops are in the scene where they are drawn
+    // (MovedPositions follows a program that waves its vertices)
+    if (RtGiOn()) RtGiApply(rt, ds);
     // the console path binds everything again
     cl_->SetGraphicsRootSignature(root_.Get());
     binds_ = {};
