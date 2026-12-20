@@ -59,7 +59,8 @@ const Folder kFolders[] = {{"bink1", ".bik"}, {"bink2", ".bik"}};
 
 
 fs::path TexOut() { return app::ExeDir() / "textures" / (std::wcsstr(GetCommandLineW(), L"--dump-local-textures") ? "local-source" : "dumps"); }
-fs::path MovieOut() { return app::ExeDir() / "movies" / "dumps"; }
+// --dump-local-videos (the video upscaling build, tools/refine.py): lossless copies the build reads, apart from dumps
+fs::path MovieOut() { return app::ExeDir() / "movies" / (std::wcsstr(GetCommandLineW(), L"--dump-local-videos") ? "local-source" : "dumps"); }
 fs::path Work() { return app::ExeDir() / "movies" / ("dump-work-" + std::to_string(GetCurrentProcessId())); }
 fs::path Tools() { return app::ExeDir() / "tools"; }
 fs::path DoneFile() { return TexOut() / "game-dump.txt"; }
@@ -676,7 +677,7 @@ void InstallTextureReader() {
 bool Wanted() {
     const wchar_t* cmd = GetCommandLineW();
     return std::wcsstr(cmd, L"--dump-game") || std::wcsstr(cmd, L"--prepare") ||
-           std::wcsstr(cmd, L"--dump-local-textures");
+           std::wcsstr(cmd, L"--dump-local-textures") || std::wcsstr(cmd, L"--dump-local-videos");
 }
 
 bool Done() {
@@ -696,6 +697,7 @@ int Run() {
         if (SUCCEEDED(co)) CoUninitialize();
         return result;
     }
+    if (std::wcsstr(cmd, L"--dump-local-videos")) return DumpMoviesMp4();  // FFmpeg fetched once, then each cutscene
     if (!std::wcsstr(cmd, L"--dump-game")) {
         SayProgress(1, "Nothing to prepare");
         return 0;

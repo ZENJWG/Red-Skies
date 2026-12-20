@@ -486,8 +486,10 @@ void Opened(uint32_t bink, const char* path, uint32_t voices) {
     uint32_t rate = kernel::R32(bink + 0x14), div = kernel::R32(bink + 0x18);
     if (rate && div && double(rate) / div > 5 && double(rate) / div < 120) p.fps = double(rate) / div;
     if (app::Get().replace_movies && !name.empty()) {
+        // a file of your own first, then one the video upscaling build made (Insert > Asset packs)
         fs::path file = app::ExeDir() / "movies" / "replacement" / (name + ".mp4");
         std::error_code ec;
+        if (!fs::exists(file, ec)) file = app::ExeDir() / "movies" / "replacement" / "_local" / (name + ".mp4");
         if (fs::exists(file, ec)) {
             auto d = std::make_shared<Decoder>();
             if (d->Open(file, p.width, p.height, frames / p.fps, p.fps)) p.decoder = std::move(d);

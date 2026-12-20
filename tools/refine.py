@@ -229,6 +229,137 @@ def textures(args, work):
     return output
 
 
+# Cutscenes: the game writes each as lossless MP4 (RedSkies.exe --dump-local-videos, FFmpeg fetched once), every
+# frame goes through the models, and the result is H.264 in movies/replacement/_local/<name>.mp4 at the same frame
+# rate and frame count, which the game plays in place of the Bink picture (its sound stays the game's). Frames are
+# encoded in segments as they are made: a stopped build resumes at the last finished segment.
+FFMPEG = Path('tools/ffmpeg/ffmpeg-9.1-essentials_build/bin')
+SEGMENT = 240              # frames a resumable piece
+MAX_W, MAX_H = 4096, 2304  # what Windows' H.264 decoder plays
+
+
+def video_progress(clean, upscale):
+    key = hashlib.sha256(b'redskies-videos-v1')
+    for path in (clean, upscale):
+        if path:
+            with path.open('rb') as model_file:
+                key.update(hashlib.file_digest(model_file, 'sha256').digest())
+        else:
+            key.update(bytes(32))
+    return Path('movies/refine-progress') / key.hexdigest()
+
+
+def probe(file):
+    out = subprocess.run([FFMPEG / 'ffprobe.exe', '-v', 'error', '-select_streams', 'v:0', '-count_packets',
+                          '-show_entries', 'stream=width,height,r_frame_rate,nb_read_packets', '-of',
+                          'default=noprint_wrappers=1', file], check=True, capture_output=True, text=True).stdout
+    info = dict(line.split('=', 1) for line in out.splitlines() if '=' in line)
+    return int(info['width']), int(info['height']), info['r_frame_rate'], int(info['nb_read_packets'])
+
+
+def videos(args):
+    import numpy as np
+    from PIL import Image
+    status('Loading selected models')
+    pipeline = []
+    for stage, path in [('Clean', args.clean), ('Upscale', args.upscale)]:
+        if path:
+            status(f'Loading {path.name}')
+            pipeline.append((stage, model(path)))
+    if not pipeline:
+        raise ValueError('Select a model')
+    status('Extracting original videos')
+    subprocess.run([Path.cwd() / 'RedSkies.exe', '--prepare', '--dump-local-videos', '--game=' + str(args.game.resolve())],
+                   check=True, stdout=sys.stdout, stderr=sys.stderr)
+    ffmpeg = FFMPEG / 'ffmpeg.exe'
+    if not ffmpeg.is_file() or not (FFMPEG / 'ffprobe.exe').is_file():
+        raise ValueError('FFmpeg is missing from tools/ffmpeg')
+    files = sorted(Path('movies/local-source').glob('*.mp4'))
+    if not files:
+        raise ValueError('No source videos')
+    output = Path('movies/replacement/_local')
+    output.mkdir(parents=True, exist_ok=True)
+    (output / '.redskies-generated').write_text('videos')
+    progress = video_progress(args.clean, args.upscale)
+    progress.mkdir(parents=True, exist_ok=True)
+    device = pipeline[-1][1].device
+    for i, file in enumerate(files, 1):
+        done = progress / (file.stem + '.done')
+        final = output / (file.stem + '.mp4')
+        if done.is_file() and final.is_file():
+            continue
+        w, h, rate, frames = probe(file)
+        if not frames:
+            continue
+        parts = progress / file.stem
+        parts.mkdir(exist_ok=True)
+        count = (frames + SEGMENT - 1) // SEGMENT
+        size = w * h * 3
+        decoder = subprocess.Popen([ffmpeg, '-v', 'error', '-i', file, '-map', '0:v:0', '-fps_mode', 'passthrough',
+                                    '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], stdout=subprocess.PIPE,
+                                   stderr=sys.stderr)
+        try:
+            n = 0
+            for seg in range(count):
+                piece = parts / f'{seg:05d}.mp4'
+                want = min(SEGMENT, frames - seg * SEGMENT)
+                if piece.is_file():  # made by an earlier run: its frames are read past
+                    for _ in range(want):
+                        if len(decoder.stdout.read(size)) != size:
+                            break
+                    n += want
+                    continue
+                encoder, made = None, 0
+                part = parts / 'current.mp4'
+                for _ in range(want):
+                    raw = decoder.stdout.read(size)
+                    if len(raw) != size:
+                        break
+                    n += 1
+                    status(f'{device} - Video {i}/{len(files)} {file.stem} - frame {n}/{frames}')
+                    image = Image.frombuffer('RGB', (w, h), raw, 'raw', 'RGB', 0, 1)
+                    for stage, run in pipeline:
+                        image = infer(image, run)
+                    # a whole multiple of the original size (its shape exactly), within what Windows decodes
+                    k = max(1, min(image.width // w, MAX_W // w, MAX_H // h))
+                    if (w * k) % 2 or (h * k) % 2:  # 4:2:0 video needs even sizes
+                        k = k - 1 if k > 2 else 2
+                    if image.size != (w * k, h * k):
+                        image = image.resize((w * k, h * k), Image.Resampling.LANCZOS)
+                    if encoder is None:
+                        encoder = subprocess.Popen(
+                            [ffmpeg, '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s',
+                             f'{image.width}x{image.height}', '-framerate', rate, '-i', '-', '-c:v', 'libx264',
+                             '-preset', 'slow', '-crf', '14', '-profile:v', 'high', '-pix_fmt', 'yuv420p',
+                             '-movflags', '+faststart', part], stdin=subprocess.PIPE, stdout=sys.stdout,
+                            stderr=sys.stderr)
+                    encoder.stdin.write(np.asarray(image, dtype=np.uint8).tobytes())
+                    made += 1
+                if encoder is not None:
+                    encoder.stdin.close()
+                    if encoder.wait() != 0:
+                        raise ValueError(f'FFmpeg could not encode {file.stem}')
+                if made != want:
+                    raise ValueError(f'{file.stem}: {n} of {frames} frames could be read')
+                part.replace(piece)
+        finally:
+            decoder.kill()
+            decoder.wait()
+        status(f'Joining {file.stem}')
+        listing = parts / 'list.txt'
+        listing.write_text(''.join(f"file '{p.resolve().as_posix()}'\n" for p in sorted(parts.glob('[0-9]*.mp4'))),
+                           encoding='utf8')
+        joined = parts / 'joined.mp4'
+        subprocess.run([ffmpeg, '-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', listing, '-c', 'copy',
+                        '-movflags', '+faststart', joined], check=True, stdout=sys.stdout, stderr=sys.stderr)
+        _, _, _, made = probe(joined)
+        if made != frames:
+            raise ValueError(f'{file.stem}: joined {made} frames of {frames}')
+        joined.replace(final)
+        done.write_text(str(frames))
+        shutil.rmtree(parts, ignore_errors=True)
+
+
 PRESETS = ('low', 'medium', 'high')
 
 
@@ -274,7 +405,7 @@ def publish(args):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('kind', choices=['meshes', 'textures', 'materials'])
+    parser.add_argument('kind', choices=['meshes', 'textures', 'materials', 'videos'])
     parser.add_argument('game', type=Path)
     parser.add_argument('--quality', type=int, choices=range(3), default=1)
     parser.add_argument('--lod-quality', type=int, choices=range(4), default=3)
@@ -285,7 +416,9 @@ def main():
     import msvcrt
     with open('refine.lock', 'a+b') as lock:
         msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-        if args.kind == 'meshes':
+        if args.kind == 'videos':
+            videos(args)
+        elif args.kind == 'meshes':
             selected = [args.quality]
             if args.lod_quality < args.quality:
                 selected.append(args.lod_quality)

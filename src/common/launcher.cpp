@@ -1585,6 +1585,8 @@ std::vector<PageOpt> PackOptions() {
     stage("2. Upscale", "Browse upscaling models", s.upscale_model);
     o.push_back({nullptr, "Process game textures", "Replaces matching filenames in generated, including subfolders. Keep the menu open. Repeat with the same models to resume.",
                  [] { return std::string("Build"); }, [](int) { asset_packs::Start(false); }, false, true});
+    o.push_back({nullptr, "Process game videos", "Upscale the cutscenes, frame by frame, with the same models into movies\\replacement\\_local; the sound stays the game's. Downloads FFmpeg once and needs several GB of free space. Slow: an NVIDIA card with CUDA PyTorch is strongly recommended. Keep the menu open. Build again to resume.",
+                 [] { return std::string("Build"); }, [](int) { asset_packs::Start(false, false, true); }, false, true});
     o.push_back({ "Materials", "Build local materials", "Build normal, roughness and metal maps. Replaces matching filenames under generated. Enables local materials and turns off Normals only.",
                   [] { return std::string("Build"); }, [](int) { asset_packs::Start(false, true); }, false, true});
     o.push_back(Toggle(nullptr, "Build from replacements", "When building, use matching replacement PNG or DDS files. Missing images use the original game. Rebuild after changing.", s.material_replacements));

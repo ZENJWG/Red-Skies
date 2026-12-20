@@ -79,7 +79,7 @@ void ConvertPngs() {
     if (!process && !converting) Convert("generated");
 }
 
-void Start(bool meshes, bool materials) {
+void Start(bool meshes, bool materials, bool videos) {
     Status();
     if (process || converting) return;
     auto& s = app::Get();
@@ -93,14 +93,15 @@ void Start(bool meshes, bool materials) {
     if (!GetSystemDirectoryW(system, MAX_PATH)) { message = "Windows system directory unavailable"; return; }
     auto shell = fs::path(system) / "WindowsPowerShell" / "v1.0" / "powershell.exe";
     std::wstring cmd = L"powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File \"" +
-                       script.wstring() + (meshes ? L"\" -Kind meshes -Game \"" : materials ? L"\" -Kind materials -Game \"" : L"\" -Kind textures -Game \"");
+                       script.wstring() + (meshes ? L"\" -Kind meshes -Game \"" : materials ? L"\" -Kind materials -Game \""
+                                           : videos ? L"\" -Kind videos -Game \"" : L"\" -Kind textures -Game \"");
     cmd += game.lexically_normal().wstring();
     if (cmd.back() == L'\\') cmd += L"\\";
     cmd += L"\" -Quality " + std::to_wstring(s.mesh_quality);
     if (meshes) cmd += L" -LodQuality " + std::to_wstring(s.mesh_lod_quality);
     if (materials && s.material_replacements)
         cmd += s.local_textures ? L" -SourceMode processed" : L" -SourceMode manual";
-    if (!meshes && !materials) {
+    if (!meshes && !materials) {  // textures and videos: the Clean and Upscale models
         if (s.clean_model.empty() && s.upscale_model.empty()) { message = "Select a model first"; return; }
         for (auto& name : {s.clean_model, s.upscale_model}) {
             if (!name.empty() && (Path(name).filename() != Path(name) || name.find('"') != name.npos)) {
@@ -142,9 +143,10 @@ void Start(bool meshes, bool materials) {
     CloseHandle(pi.hThread);
     job = owner;
     process = pi.hProcess;
-    outputFolder = meshes ? nullptr : materials ? "_materials" : "_local";
-    tex::SetTextureBuildActive(!meshes);
-    if (meshes) s.local_meshes = s.custom_meshes = true;
+    outputFolder = meshes || videos ? nullptr : materials ? "_materials" : "_local";
+    tex::SetTextureBuildActive(!meshes && !videos);
+    if (videos) s.replace_movies = true;  // each finished video plays from movies\replacement\_local
+    else if (meshes) s.local_meshes = s.custom_meshes = true;
     else if (materials) {
         s.local_materials = s.material_maps = true;
         s.normal_only = false;

@@ -33,6 +33,10 @@ Debris physics
 - Turn it off under Advanced graphics > Water and effects > Debris physics.
 
 Launcher and Insert menu
+- Asset packs > Process game videos upscales the cutscenes with the same
+  Clean and Upscale models as the textures. The results play in place of the
+  original videos with the game's own sound, and your own replacement videos
+  still take priority. A stopped build resumes where it left off.
 - Display > Diagnostics and logs turns all logging and timing diagnostics on
   or off at once. On by default. Off writes no log files and skips the
   renderer's timers.

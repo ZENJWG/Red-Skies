@@ -1,6 +1,6 @@
 # Launched only by an explicit refinement action. Nothing is installed globally.
 param(
-    [ValidateSet('meshes','textures','materials')][string]$Kind,
+    [ValidateSet('meshes','textures','materials','videos')][string]$Kind,
     [string]$Game, [int]$Quality, [int]$LodQuality = 3, [string]$Clean, [string]$Upscale,
     [string]$SourceMode = "vanilla"
 )
@@ -58,7 +58,7 @@ try {
             $modules += ',onnxruntime'
             $packages += 'onnxruntime'
         }
-        if ($Kind -eq 'textures' -and ($models -notmatch '\.onnx$')) {
+        if ($Kind -in @('textures','videos') -and ($models -notmatch '\.onnx$')) {
             $modules += ',torch,spandrel,safetensors'
             $packages += @('torch','spandrel','safetensors')
         }
