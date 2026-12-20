@@ -182,6 +182,7 @@ void Load() {
     s.shockwaves = t["shockwaves"].value_or(s.shockwaves);
     s.explosion_debris = t["explosion_debris"].value_or(s.explosion_debris);
     s.debris_physics = t["debris_physics"].value_or(s.debris_physics);
+    s.diagnostics = t["diagnostics"].value_or(s.diagnostics);
     s.debris_lifetime = std::clamp(t["debris_lifetime"].value_or(s.debris_lifetime), 1u, 10u);
     s.debris_amount = std::clamp(t["debris_amount"].value_or(s.debris_amount), 25u, 200u);
     s.light_halos = std::min(t["light_halos"].value_or(s.light_halos), 200u);
@@ -262,6 +263,7 @@ void Load() {
     }
     if (kGame.load) kGame.load(&t);
     audio::SetOutputMode(s.audio_output);
+    logx::SetEnabled(s.diagnostics);
 }
 
 void ResetToDefaults(const std::vector<std::string>& keep) {
@@ -278,6 +280,7 @@ void ResetToDefaults(const std::vector<std::string>& keep) {
         else *o.value = g_defaults.options[i];
     }
     audio::SetOutputMode(s.audio_output);
+    logx::SetEnabled(s.diagnostics);
 }
 
 namespace {
@@ -409,6 +412,7 @@ toml::table Table() {
                   {"shockwaves", s.shockwaves},
                   {"explosion_debris", s.explosion_debris},
                   {"debris_physics", s.debris_physics},
+                  {"diagnostics", s.diagnostics},
                   {"debris_lifetime", int64_t(s.debris_lifetime)},
                   {"debris_amount", int64_t(s.debris_amount)},
                   {"light_halos", int64_t(s.light_halos)},

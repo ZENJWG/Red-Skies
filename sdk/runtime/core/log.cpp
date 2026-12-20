@@ -64,6 +64,11 @@ static int RunNumber(const fs::path& file, const std::string& prefix) {
 void Init(const std::string& dir, const std::string& prefix, bool append) {
     std::lock_guard<std::mutex> lock(g_mutex);
     std::error_code ec;
+    if (!Enabled()) {
+        // logs off: nothing rotated or created; turning them on later appends here
+        g_path = (fs::path(dir) / (prefix + ".log")).string();
+        return;
+    }
     fs::create_directories(dir, ec);
     if (!kVerbose) {
         g_path = (fs::path(dir) / (prefix + ".log")).string();
@@ -92,8 +97,21 @@ void Init(const std::string& dir, const std::string& prefix, bool append) {
 
 const std::string& Path() { return g_path; }
 
+void SetEnabled(bool on) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_enabled.exchange(on) == on) return;
+    if (!on) {
+        if (g_file) std::fclose(g_file);
+        g_file = nullptr;
+    } else if (!g_file && !g_path.empty()) {
+        std::error_code ec;
+        fs::create_directories(fs::path(g_path).parent_path(), ec);
+        g_file = std::fopen(g_path.c_str(), "a");
+    }
+}
+
 void Write(Level lv, const char* fmt, ...) {
-    if (!kVerbose && lv < Level::Error) return;
+    if (!Enabled() || (!kVerbose && lv < Level::Error)) return;
     char msg[4096];
     va_list ap;
     va_start(ap, fmt);

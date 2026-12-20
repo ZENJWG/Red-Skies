@@ -318,8 +318,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     const wchar_t* cmd = GetCommandLineW();
     if (std::wcsstr(cmd, L"--prepare") || std::wcsstr(cmd, L"--dump-game"))
         log += "-setup";
-    logx::Init((app::ExeDir() / "logs").string(), log, relaunched);
+    // settings first: Diagnostics and logs off leaves the log files untouched (neither rotated nor created)
     app::Load();
+    logx::Init((app::ExeDir() / "logs").string(), log, relaunched);
     if (app::kGame.init) app::kGame.init();
     if (relaunched && !logx::kVerbose) LOGR("Relaunched: %s", IMAGE_XBE);
     else app::LogSystem();

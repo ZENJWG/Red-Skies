@@ -138,6 +138,7 @@ struct Settings {
     bool shockwaves = true;             // explosions send a ring of bent light out (with the effect lights)
     bool explosion_debris = true;       // sparks, embers and lingering smoke from explosions and fires (gpu/debris.h)
     bool debris_physics = true;
+    bool diagnostics = true;  // logs\*.log and the renderer's timing diagnostics; off writes no logs and skips the timers
     uint32_t debris_lifetime = 4;       // multiplier for newly spawned fragments, casings and extra effects
     uint32_t debris_amount = 100;       // how many of them, 25 to 200%
     uint32_t light_halos = 100;         // lamps and fires glow through fog and haze, strongest at night, 0 to 200%

@@ -1,5 +1,5 @@
-// On-screen performance panel: F2 steps through full, compact and off; show_fps = true in settings.toml starts with
-// it full. Also the short notes the runtime posts (app::PostNote): a screenshot saved with F12, a restart instead of a
+// On-screen performance panel: F2 steps through full, compact and off for this session; show_fps = true in
+// settings.toml (the menu's FPS counter) starts each level with it full. Also the short notes the runtime posts (app::PostNote): a screenshot saved with F12, a restart instead of a
 // demo program.
 //
 // The full panel: the frame rate (the renderer's count of presented frames) and the frame time; the last second's
@@ -37,6 +37,15 @@ bool g_show = false;
 
 namespace {
 bool g_compact = false;  // F2's second press: the short panel
+// What is on screen this session. F2 changes only this: g_show (show_fps) is the saved choice, and any save (the
+// menu closing, a texture build starting) wrote F2's state into it, so the panel came back by itself on the next
+// level or start. A change to g_show from the menu still takes effect at once.
+bool g_visible = false, g_seen = false, g_last_saved = false;
+void Follow() {
+    if (!g_seen || g_show != g_last_saved) g_visible = g_show, g_compact = false;
+    g_seen = true;
+    g_last_saved = g_show;
+}
 
 float g_worst_ms = 0, g_worst_shown = 0, g_sum_ms = 0, g_avg_shown = 0, g_window_s = 0;
 int g_window_n = 0;
@@ -190,9 +199,10 @@ std::string Gb(uint64_t bytes) {
 
 bool Message(void*, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result) {
     if (msg == WM_KEYDOWN && wp == VK_F2 && !(lp & (1 << 30))) {  // first press, not the key's auto-repeat
-        if (!g_show) g_show = true, g_compact = false;  // off, full, compact, off
+        Follow();
+        if (!g_visible) g_visible = true, g_compact = false;  // off, full, compact, off
         else if (!g_compact) g_compact = true;
-        else g_show = false;
+        else g_visible = false;
         *result = 0;
         return true;
     }
@@ -222,7 +232,8 @@ void Draw(double fps) {
         ImGui::End();
         PopStyle();
     }
-    if (!g_show) return;
+    Follow();
+    if (!g_visible) return;
 
     const app::Settings& st = app::Get();
     gpu::FrameStats gs;

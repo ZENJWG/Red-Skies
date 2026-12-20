@@ -1484,11 +1484,13 @@ private:
     struct SpanScope {
         D3D12Backend* b;
         const char* name;
-        PerfClock::time_point t = PerfClock::now();
+        // Diagnostics off: no clock reads or span bookkeeping (several spans run once per draw).
+        bool on = logx::Enabled();
+        PerfClock::time_point t = on ? PerfClock::now() : PerfClock::time_point{};
         SpanScope(D3D12Backend* backend, const char* pass) : b(backend), name(pass) {
             if (fault::markers && b->cl_) b->cl_->SetMarker(1, pass, UINT(std::strlen(pass) + 1));
         }
-        ~SpanScope() { b->NoteSpan(name, PerfMs(t)); }
+        ~SpanScope() { if (on) b->NoteSpan(name, PerfMs(t)); }
     };
     uint64_t frame_upload_bytes_ = 0;  // every texture upload, the game's own included
     double frame_compile_ms_ = 0;  // shaders compiled and pipelines made here (not on workers)
@@ -11518,6 +11520,13 @@ void D3D12Backend::PublishStats() {
             if (t.res) stats_pack_bytes_ += TextureBytes(t.res->GetDesc()), stats_pack_count_++;
         for (const auto& [key, t] : textures_)
             if (t.res && !t.swap) stats_game_bytes_ += TextureBytes(t.res->GetDesc()), stats_game_count_++;
+        // Whether the pack is matching: its images on the GPU (textures and material maps) against the game's own
+        // textures still drawn as they are. 0 in use while the game draws textures means names that do not match.
+        if (presents_ % 1200 == 2 && texturedumper::Replacing() && texturedumper::PackFiles())
+            LOGR("texture pack: %u images in use (%.0f MB, material maps included) of %zu in the pack, %u of the "
+                 "game's textures drawn without a replacement, %zu decoding",
+                 stats_pack_count_, double(stats_pack_bytes_) / (1024.0 * 1024.0), size_t(texturedumper::PackFiles()),
+                 stats_game_count_, size_t(texturedumper::PackDecoding()));
     }
     const app::Settings& st = app::Get();
     bool up = up_ && up_used_ && stats_up_present_ != UINT64_MAX && presents_ - stats_up_present_ <= 2;

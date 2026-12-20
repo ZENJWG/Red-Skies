@@ -139,7 +139,7 @@ bool Loader(uint32_t caller) {
 }
 
 void OpenVars() {
-    if (g_vars || g_vars_failed) return;
+    if (g_vars || g_vars_failed || !logx::Enabled()) return;  // Diagnostics and logs off: no game_vars.log
     std::error_code ec;
     std::filesystem::path dir = app::ExeDir() / "logs";
     std::filesystem::create_directories(dir, ec);
@@ -441,7 +441,7 @@ void GameVar(const uint8_t* name, const uint8_t* value, uint32_t caller) {
         if (changed || key == "g_unlockdifficulty") Check(key, v, live, hits);
         if (changed && g_lines < kMaxLines) {
             OpenVars();
-            if (g_vars) {
+            if (g_vars && logx::Enabled()) {
                 double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_start).count();
                 std::fprintf(g_vars, "%9.2f %s %08X %s = %s -> %s\n", t, live ? "set " : "load", caller, n.c_str(),
                              old.c_str(), v.c_str());

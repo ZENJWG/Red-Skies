@@ -119,7 +119,7 @@ public:
     bool Init(uint32_t width, uint32_t height) override { return inner_->Init(width, height); }
 
     void Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) override {
-        auto t = Clock::now();
+        const bool timed = logx::Enabled(); auto t = timed ? Clock::now() : Clock::time_point{};
         SendState(s);
         Cmd c{Op::Draw};
         c.a = prim;
@@ -156,11 +156,11 @@ public:
         Use(s.zs.header);
         Written(s.rt);
         if (cur_->cmds.size() >= kBatchCommands) Submit();
-        g_perf_capture_ns += Ns(t);
+        if (timed) g_perf_capture_ns += Ns(t);
     }
 
     void Clear(const State& s, uint32_t count, const uint8_t* rects, uint32_t flags, uint32_t color, float z, uint32_t stencil) override {
-        auto t = Clock::now();
+        const bool timed = logx::Enabled(); auto t = timed ? Clock::now() : Clock::time_point{};
         SendState(s);
         Cmd c{Op::Clear};
         c.a = count;
@@ -176,13 +176,13 @@ public:
         Use(s.rt.header);
         Use(s.zs.header);
         if (flags & kClearTarget) Written(s.rt);
-        g_perf_capture_ns += Ns(t);
+        if (timed) g_perf_capture_ns += Ns(t);
     }
 
     // rects and points are taken now; the copy itself, CPU or GPU, runs in order like the console's
     void Copy(const Surface& src, const Surface& dst, uint32_t count, uint32_t src_rects, uint32_t dst_points,
               float src_kx, float src_ky) override {
-        auto t = Clock::now();
+        const bool timed = logx::Enabled(); auto t = timed ? Clock::now() : Clock::time_point{};
         Cmd c{Op::Copy};
         c.a = count;
         c.f = src_kx;
@@ -197,18 +197,18 @@ public:
         Use(src.header);
         Use(dst.header);
         Written(dst);
-        g_perf_capture_ns += Ns(t);
+        if (timed) g_perf_capture_ns += Ns(t);
     }
 
     void Present(const Surface& front) override {
-        auto t = Clock::now();
+        const bool timed = logx::Enabled(); auto t = timed ? Clock::now() : Clock::time_point{};
         Cmd c{Op::Present};
         c.s1 = front;
         c.s1.header = Header(front.header);
         cur_->cmds.push_back(c);
         Use(front.header);
         uint64_t id = Submit();
-        g_perf_capture_ns += Ns(t);
+        if (timed) g_perf_capture_ns += Ns(t);
         // the title records one frame while the one before it draws, on the GPU too: a GPU bound frame rate then paces
         // the game like a frame rate cap, and the frame times the game measures match the frames shown
         Wait(last_present_, WaitFor::Frame, nullptr);

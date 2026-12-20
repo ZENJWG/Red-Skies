@@ -30,6 +30,12 @@ Debris physics
 - Turn it off under Advanced graphics > Water and effects > Debris physics.
 
 Launcher and Insert menu
+- Display > Diagnostics and logs turns all logging and timing diagnostics on
+  or off at once. On by default. Off writes no log files and skips the
+  renderer's timers.
+- Fixed the FPS counter turning itself on. F2 now lasts for the session only;
+  the FPS counter setting decides how each level and start begins.
+- The log reports how many texture pack images are in use every 20 seconds.
 - Added Debris lifetime under Advanced graphics > Water and effects. New
   fragments, casings and extra explosion particles last 4x as long by default.
   Choose 1x for original timing or up to 10x.

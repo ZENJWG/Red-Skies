@@ -15,6 +15,12 @@ void Write(Level lv, const char* fmt, ...) __attribute__((format(printf, 2, 3)))
 void Flush();
 const std::string& Path();
 
+// Settings > Display > Diagnostics and logs. Off: no lines are written and the log file is closed (reopened,
+// appending, when turned back on); the renderer's CPU timers and pacing records check Enabled() too.
+inline std::atomic<bool> g_enabled{true};
+inline bool Enabled() { return g_enabled.load(std::memory_order_relaxed); }
+void SetEnabled(bool on);
+
 #ifdef NDEBUG
 // a release build logs errors only; XBE_LOG=1 in the environment makes it log every level, as a debug build does
 extern const bool kVerbose;

@@ -369,7 +369,7 @@ enum Row {
     // CONTROLS
     kCrash, kDevice, kBindings, kFreeCamPage, kKeyPlayer, kMouseMode, kMousePitch, kMouse, kTriggers,
     // DISPLAY
-    kAspect, kDisplayMode, kFpsCounter, kFpsScale, kFrameRate, kHud, kHudScale, kTargetMarkers, kShowHud, kRenderRes, kResolution,
+    kAspect, kDisplayMode, kFpsCounter, kFpsScale, kDiagnostics, kFrameRate, kHud, kHudScale, kTargetMarkers, kShowHud, kRenderRes, kResolution,
     kVsync, kAnimationsRow,
     // GRAPHICS
     kDumpGame, kDumpCodec, kAntiAlias, kSway, kAliveCam, kAliveMotion, kAliveShake, kDrawDistance, kFov, kModernPage, kSharpen, kFiltering, kTextures,
@@ -716,7 +716,7 @@ const char* Note(int row) {
         case kHud: return "On wide screens: Fit keeps the HUD and menus in shape, centered. Stretch fills the width.";
         case kTargetMarkers: return "Draw smooth target brackets, pointers and gunsights at screen resolution. Off uses the original sprites or your texture pack.";
         case kShowHud: return "The game's HUD in missions: the radar, gauges, markers and messages. Off hides them for a clean view; the game's menus still show.";
-        case kFpsCounter: return "Frame rate in the corner. F2 shows or hides it in game.";
+        case kFpsCounter: return "Frame rate in the corner. F2 shows or hides it until the next level or start; this setting is what each starts with.";
         case kHudScale:
             return "Makes the HUD bigger or smaller, every part in its own shape. Gauges, the radar and the score grow "
                    "from their own corner or edge and stay on screen; target brackets, the aim and messages grow where "
@@ -1461,7 +1461,7 @@ const std::vector<Tab>& Tabs() {
     static const std::vector<Tab> t = {
         {"Game", {kGame, kAddToSteam, kLauncherAtStart, kReset, kQuit}},
         {"Display", {kDisplayMode, kResolution, kAspect, kShowHud, kHud, kHudScale, kTargetMarkers, kRenderRes, kFrameRate, kVsync,
-                     kFpsCounter, kFpsScale, kAnimationsRow}},
+                     kFpsCounter, kFpsScale, kDiagnostics, kAnimationsRow}},
         {"Graphics", {kModernPage, kAntiAlias, kSharpen, kFiltering, kDrawDistance, kFov, kSway, kAliveCam, kAliveMotion, kAliveShake, kTextures,
                       kMeshes, kPacksPage, kDumpMeshes, kVideoUpscale, kDumpGame, kDumpCodec, kDumpSort}},
         {"Controls", {kDevice, kBindings, kKeyPlayer, kMouseMode, kMouse, kMousePitch, kTriggers, kCrash, kFreeCamPage}},
