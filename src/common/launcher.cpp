@@ -49,6 +49,7 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM,
 #include "cheats.h"
 #include "campaign.h"
 #include "core/input.h"
+#include "core/log.h"
 #include "feedback.h"
 #include "fps_overlay.h"
 #include "gpu/backend.h"
@@ -506,6 +507,7 @@ const char* Label(int row) {
         case kAliveMotion: return "Alive camera motion";
         case kAliveShake: return "Alive camera shake";
         case kFpsCounter: return "FPS counter";
+        case kDiagnostics: return "Diagnostics and logs";
         case kDevice: return "Input device";
         case kKeyPlayer: return "Keyboard player";
         case kBindings: return "Key bindings";
@@ -721,6 +723,7 @@ const char* Note(int row) {
             return "Makes the HUD bigger or smaller, every part in its own shape. Gauges, the radar and the score grow "
                    "from their own corner or edge and stay on screen; target brackets, the aim and messages grow where "
                    "they are; centred titles keep their centre. Full-screen pictures and videos keep their size.";
+        case kDiagnostics: return "Session logs in logs\\ and the renderer's timing diagnostics. Off writes no logs and skips the timers for a little more speed. Turn it on before reporting a problem.";
         case kFpsScale: return "The size of the FPS counter and the on-screen notes (screenshots and the like), on top of your screen's scale.";
         case kDevice: return "Auto: both work, and the controller only vibrates when you used it last.";
         case kKeyPlayer: return "Local multiplayer: Player 2 puts the keyboard and mouse beside controller 1 (player 1).";
@@ -816,6 +819,7 @@ std::string Value(int row) {
             return b;
         case kShowHud: return free_cam::g_show_hud ? "On" : "Off";
         case kFpsCounter: return fps_overlay::g_show ? "On" : "Off";
+        case kDiagnostics: return s.diagnostics ? "On" : "Off";
         case kDevice: return kDevices[IndexOf(kDevices, kbm::g_device)].label;
         case kKeyPlayer: return kKeyPlayers[IndexOf(kKeyPlayers, kbm::g_player)].label;
         case kMouseMode: return kMouseModes[IndexOf(kMouseModes, kbm::g_mouse_mode)].label;
@@ -896,6 +900,10 @@ void Change(int row, int d) {
         case kFpsScale: s.overlay_scale = std::clamp(s.overlay_scale + uint32_t(d * 25), 50u, 300u); break;
         case kShowHud: free_cam::g_show_hud = !free_cam::g_show_hud; break;
         case kFpsCounter: fps_overlay::g_show = !fps_overlay::g_show; break;
+        case kDiagnostics:
+            s.diagnostics = !s.diagnostics;
+            logx::SetEnabled(s.diagnostics);
+            break;
         case kDevice: kbm::g_device = Step(kDevices, kbm::g_device, d); break;
         case kKeyPlayer: kbm::g_player = Step(kKeyPlayers, kbm::g_player, d); break;
         case kMouseMode: kbm::g_mouse_mode = Step(kMouseModes, kbm::g_mouse_mode, d); break;
