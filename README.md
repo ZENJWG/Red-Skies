@@ -2,6 +2,8 @@ Red Skies
 =========
 <img width="3397" height="1898" alt="RedSkies_PE7fwUI4LG" src="https://github.com/user-attachments/assets/735bbe7b-67b8-4b39-880d-152c3a8bab48" />
 
+<img width="3411" height="1634" alt="image" src="https://github.com/user-attachments/assets/8f4a58fc-2623-4ee5-8fc5-8e6932a5b2c5" />
+
 <a href="https://recomplauncher.com/game/red-skies"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
 [Changelog](changelog.txt) · [Ocean](docs/OCEAN.md) · [Mesh packs](docs/MESH_PACKS.md) · [Terrain stability](docs/TERRAIN_STABILITY.md)
