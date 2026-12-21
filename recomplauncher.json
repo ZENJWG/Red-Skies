@@ -354,7 +354,7 @@
         }
       ],
       "defaults": {
-        "game_fps": "240"
+        "game_fps": "165"
       }
     },
     {
@@ -719,7 +719,7 @@
         }
       ],
       "defaults": {
-        "diagnostics": "true"
+        "diagnostics": "false"
       }
     },
     {
@@ -1106,7 +1106,7 @@
         }
       ],
       "defaults": {
-        "upscaler_sharpness": "10"
+        "upscaler_sharpness": "0"
       },
       "advanced": true
     },
@@ -3017,7 +3017,7 @@
         }
       ],
       "defaults": {
-        "horizon_haze": "30"
+        "horizon_haze": "50"
       },
       "advanced": true
     },
@@ -5002,7 +5002,7 @@
         }
       ],
       "defaults": {
-        "lens_softness": "20"
+        "lens_softness": "0"
       },
       "advanced": true
     },
@@ -5566,7 +5566,7 @@
         }
       ],
       "defaults": {
-        "vapour_trails": "false"
+        "vapour_trails": "true"
       },
       "advanced": true
     },
@@ -6793,7 +6793,7 @@
         }
       ],
       "defaults": {
-        "effects_profile": "0"
+        "effects_profile": "1"
       },
       "advanced": true
     },
@@ -8017,6 +8017,12 @@
           }
         },
         {
+          "label": "79",
+          "set": {
+            "free_cam_speed": "79"
+          }
+        },
+        {
           "label": "80",
           "set": {
             "free_cam_speed": "80"
@@ -8042,7 +8048,7 @@
         }
       ],
       "defaults": {
-        "free_cam_speed": "40"
+        "free_cam_speed": "79"
       },
       "advanced": true
     },
@@ -8706,7 +8712,7 @@
         }
       ],
       "defaults": {
-        "closed_captions": "true"
+        "closed_captions": "false"
       }
     },
     {
@@ -8729,7 +8735,7 @@
         }
       ],
       "defaults": {
-        "music_captions": "true"
+        "music_captions": "false"
       }
     },
     {
@@ -8752,7 +8758,7 @@
         }
       ],
       "defaults": {
-        "ui_captions": "true"
+        "ui_captions": "false"
       }
     },
     {
@@ -8950,7 +8956,7 @@
         }
       ],
       "defaults": {
-        "local_meshes": "false"
+        "local_meshes": "true"
       }
     },
     {
@@ -8979,7 +8985,7 @@
         }
       ],
       "defaults": {
-        "mesh_quality": "1"
+        "mesh_quality": "2"
       }
     },
     {
@@ -9014,7 +9020,7 @@
         }
       ],
       "defaults": {
-        "mesh_lod_quality": "3"
+        "mesh_lod_quality": "1"
       },
       "advanced": true
     },
@@ -9698,7 +9704,7 @@
         }
       ],
       "defaults": {
-        "mesh_lod_distance": "1500"
+        "mesh_lod_distance": "1400"
       },
       "advanced": true
     },
@@ -9722,7 +9728,7 @@
         }
       ],
       "defaults": {
-        "local_textures": "false"
+        "local_textures": "true"
       }
     },
     {
@@ -9792,7 +9798,7 @@
         }
       ],
       "defaults": {
-        "material_replacements": "false"
+        "material_replacements": "true"
       },
       "advanced": true
     },

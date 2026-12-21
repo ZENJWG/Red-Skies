@@ -1,141 +1,50 @@
+Red Skies 1.25.1
+================
+
+- Tweaked default settings in the launcher, Insert menu and RecompLauncher.
+
 Red Skies 1.25.0
 ================
 
-Rendering and performance
-- Raster shadows now skip geometry outside each cascade. Shadows and planar
-  water reflections share GPU-cached geometry and reuse transformed vertices
-  within each draw. Soft shadow setup starts during loading.
-- Reduced vertex buffer waits and texture loading work. DXR reuses static
-  scenery. Close clouds use a lower tracing resolution.
-- Modern sky follows mission colors and fog. Restored coastal water and
-  fixed water appearing over the Arixo desert.
-- Improved terrain shadows, ambient occlusion and distant cutouts. Press F4
-  to toggle sun shadows in Raster or DXR.
-- Refined aircraft, boats, vehicles and props are built once and stay on the
-  GPU instead of being rebuilt and uploaded every frame. Medium and High
-  presets no longer drag the frame rate down.
-- Ray traced scenes reuse moving models' shapes and copy only changed world
-  geometry. Large refined levels rebuild their static scenery less often.
-  Fewer stutters in dogfights and while flying over new ground.
-- Light from rockets, gunfire, explosions and hangar lamps falls off more
-  naturally. Rocks, sand and hangar walls no longer show bright rims at their
-  edges, and sunlit sand no longer blows out.
-- Fixed striped shadows on the title screen and menu backgrounds in DXR and
-  Raster. The waving title banner's ray traced copy stayed flat, and the cloth
-  dipped behind it in rows. Menu shadows now follow the scene as drawn, from a
-  lamp just off the top right of the screen, so the banner's folds shade each
-  other softly. Ray traced ambient occlusion and bounce light now also work in
-  menus.
-- Ray traced shadows, occlusion and bounce light follow meshes that the game
-  animates in its vertex shaders, such as the waving title banner, instead of
-  their unmoved shape. This applies in DXR and Raster, in menus and missions.
+Upgrade notes
+- Rebuild older mesh presets for this release.
+- To keep editable originals, turn off Delete source PNGs before loading
+  replacements. Lossy BC7 conversion deletes PNGs by default, even in play.
 
-Debris physics
-- Fragments, shell casings and sparks bounce off rocks, beaches, buildings,
-  aircraft, boats and vehicles, and off each other.
-- Casings carry the plane's speed, then trail behind it in the wind and in
-  aircraft wakes.
-- Debris splashes into the sea and sinks slowly. Sparks go out.
-- Turn it off under Advanced graphics > Water and effects > Debris physics.
+Rendering and effects
+- GPU caching and fewer scene rebuilds reduce stutter in flight, especially
+  with Medium and High refinement. Optimized clouds and texture loading.
+- Fixed striped menu shadows and lighting on animated meshes in Raster
+  and DXR. Press F4 to toggle sun shadows.
+- Improved terrain shadows, weapon lighting and sky colors. Restored
+  coastal water and removed stray water over the Arixo desert.
+- Debris bounces off scenery, vehicles and other debris. Casings drift in
+  aircraft wakes. Debris sinks in water and sparks go out.
+- Advanced graphics > Water and effects controls debris physics and
+  lifetime (4x default, 1x original, up to 10x). Optional grass and moss
+  are off by default. Grass bends in wind and aircraft wakes.
 
-Materials (PBR)
-- Smooth paint, glass and bare metal now show the sun's highlight and the
-  sky across their whole surface, not only on their bumps. Painted wings and
-  metal panels finally show their roughness and metal. Rough rock and
-  masonry are unchanged, so low-poly terrain stays free of facets. Tune it
-  with Packs > Materials > Gloss; 0% restores the old look.
-- Dark paint and dark metal keep their highlights. Before, any dark pixel
-  was taken for a baked shadow.
-- Metal shows less of its own diffuse colour and more of what it reflects.
-- Material maps saved as sRGB DDS are read as data, so their normals no
-  longer lean and their roughness and metal no longer darken.
-- Build local materials recognizes the game's textures far better: rockets
-  are no longer rock, Hollywood zeppelins no longer wood, streets no longer
-  trees. Zeppelins, facades, signs, girders, cables, gold, cars and running
-  gear now have their own materials. Effects, lights and flipbooks get no
-  map. Unclassified textures dropped from 372 to 48.
-- New AI materials option: Standard (PBRify normals and roughness, CLIP
-  material detection), High (adds Marigold per-pixel metal and roughness)
-  and Ultra (adds SigLIP 2 and CLIPSeg, so each region of an atlas or
-  aircraft sheet gets its own material). Models download once into
-  models\materials, pinned and SHA-256 checked. All are open downloads; no
-  Hugging Face account is needed. Builds run on the GPU in half precision and
-  write materials_report.csv. If the AI tools cannot load, the build falls
-  back to the rules.
-- skies_materials.py also runs on its own on any folder of keyed textures.
+Local refinement and asset packs
+- Graphics > Local refinement lets you switch between two mesh presets
+  by distance. Mesh builds are about 5x faster, texture upscaling 2.5x.
+- Improved aircraft, terrain, buildings, ships and the title banner.
+  Refinement installs its tools locally and clears temporary files.
+- Improved reflections on paint, glass and metal. Fixed sRGB material maps
+  and inconsistent aircraft shine. Set Packs > Materials > Gloss to 0%
+  for the previous look.
+- Local material detection cut unclassified textures from 372 to 48.
+  AI materials offers Standard, High and Ultra with rule-based fallback.
+- Asset packs > Process game videos upscales cutscenes and keeps original
+  audio. Builds resume after stops. Custom videos take priority.
 
 Launcher and Insert menu
-- Launcher and in-game menu text is 10% larger.
-- Asset packs > Process game videos upscales the cutscenes with the same
-  Clean and Upscale models as the textures. The results play in place of the
-  original videos with the game's own sound, and your own replacement videos
-  still take priority. A stopped build resumes where it left off.
-- Closed captions cover sound effects, places and scenes, not only
-  dialogue and music: gunfire, explosions, engines, landings, doors, storms,
-  pickups and menu clicks, in English, German and French. They appear in the
-  menus, loading screens, cutscenes and play. Turn on Subtitles > Sound
-  captions; Interface sound captions hides the menu and pickup ones.
-- Sound captions stay up at least 3 seconds, longer for longer captions,
-  even for a short click or shot.
-- Captions now come from a written table instead of an automatic sound
-  classifier that often named the wrong sound. The level and menu files' own
-  effects are now recognized too, in every audio format. Their index is
-  cached, so later levels load it at once.
-- Display > Diagnostics and logs turns all logging and timing diagnostics on
-  or off at once. On by default. Off writes no log files and skips the
-  renderer's timers.
-- Fixed the FPS counter turning itself on. F2 now lasts for the session only;
-  the FPS counter setting decides how each level and start begins.
-- The log reports how many texture pack images are in use every 20 seconds.
-- Logging no longer slows the game. Log lines are written in the background,
-  in batches, instead of being saved to disk one at a time. Errors are still
-  written immediately, so a crash keeps them. The two most frequent periodic
-  reports now come every 10 seconds. A log stops at 64 MB per session apart
-  from errors, and console output can no longer stall the game.
-- Added Debris lifetime under Advanced graphics > Water and effects. New
-  fragments, casings and extra explosion particles last 4x as long by default.
-  Choose 1x for original timing or up to 10x.
-- Advanced graphics > Grass and moss adds terrain detail that fades with
-  distance. Grass bends in wind and aircraft wakes. Off by default.
-- Display > Modern target markers smooths brackets, pointers and gunsights.
-  Turn it off for original or custom sprites. Improved scaled HUD tracking.
-- Display > Interface animations offers Full (default), Reduced and Off.
-
-Graphics > Local refinement
-- Keep Low, Medium and High presets together. Choose normal and distant
-  models and set one switch distance. Rebuild older presets for this update.
-- Refine terrain, buildings, boats, airships and player or AI aircraft.
-  Improved rounding on Medium and High. Props, trees and animals retain
-  their original meshes.
-- Upscale textures and generate material maps locally. Rebuilds replace
-  matching filenames throughout generated/. Fixed intermittent changes in
-  aircraft shine when automatic materials selected the wrong map.
-- Refinement downloads and uses its own Python, packages and models in the
-  game folder. Nothing on the system is needed or changed. NVIDIA cards run
-  the models on CUDA in half precision. Other cards use DirectML.
-- Faster refinement on multi-core CPUs and modern GPUs. Mesh presets build
-  about 5x faster. Texture upscaling is about 2.5x faster. BC7 compression
-  uses every core. Videos encode on NVIDIA NVENC when present.
-- Mesh refinement smooths the title screen's waving banner: 4x the
-  triangles on Low, 16x on Medium and High.
-- Material maps now include the title banner as printed cloth. Other menu
-  art remains 2D and is skipped.
-- Refinement removes its work folders when it finishes, fails or is
-  stopped, including folders older versions left behind (often several GB).
-  Progress and extracted sources are cleared once results are in place.
-- Convert custom PNGs to mipmapped BC7 DDS without Python or AI models.
-  Standalone conversion preserves conflicts. BC7 is lossy. Delete source
-  PNGs defaults to On, including automatic conversions during play.
-  Turn it off before loading replacements to keep editable originals.
-
-Repository
-- recomplauncher.json lists the settings added since 1.24: lighting mode,
-  raster lighting options, parallax, normals, metal and roughness scales,
-  refined mesh presets, processed textures and materials, debris physics,
-  diagnostics, target markers, interface sound captions, material gloss and
-  AI materials.
-- Removed the top-level readme.txt. README.md is the project page and
-  release/README.txt remains the player guide in each release.
+- Text is 10% larger. Subtitles > Sound captions covers effects and scenes
+  in English, German and French. Captions stay up at least 3 seconds.
+- Display adds smoother target markers and Full, Reduced or Off interface
+  animations. Fixed HUD tracking and the FPS counter turning itself on. F2
+  toggles the counter for the session only.
+- Display > Diagnostics and logs controls logging and timers (on by
+  default). Background logging caps non-error output at 64 MB per session.
 
 Earlier releases
 ----------------
