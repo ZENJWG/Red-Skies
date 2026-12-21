@@ -254,6 +254,15 @@ void Load() {
     s.frame_generator = t["frame_generator"].value_or(s.frame_generator);
     if (s.frame_generator != "dlss" && s.frame_generator != "fsr" && s.frame_generator != "xess")
         s.frame_generator = "auto";
+    s.low_latency = t["low_latency"].value_or(s.low_latency);
+    if (s.low_latency != "off" && s.low_latency != "boost") s.low_latency = "on";
+    s.frame_limiter = t["frame_limiter"].value_or(s.frame_limiter);
+    if (s.frame_limiter != "precise") s.frame_limiter = "auto";
+    s.vrr_cap = t["vrr_cap"].value_or(s.vrr_cap);
+    s.max_frame_latency = std::clamp(t["max_frame_latency"].value_or(s.max_frame_latency), 1u, 3u);
+    s.timer_resolution = t["timer_resolution"].value_or(s.timer_resolution);
+    s.mmcss = t["mmcss"].value_or(s.mmcss);
+    s.high_priority = t["high_priority"].value_or(s.high_priority);
     if (s.shader_compiler != "fxc") s.shader_compiler = "auto";
     s.join_ip = t["join_ip"].value_or(s.join_ip);
     s.game_path = t["game_path"].value_or(s.game_path);
@@ -466,6 +475,13 @@ toml::table Table() {
                   {"upscaler_sharpness", int64_t(s.upscaler_sharpness)},
                   {"frame_generation", s.frame_generation},
                   {"frame_generator", s.frame_generator},
+                  {"low_latency", s.low_latency},
+                  {"frame_limiter", s.frame_limiter},
+                  {"vrr_cap", s.vrr_cap},
+                  {"max_frame_latency", int64_t(s.max_frame_latency)},
+                  {"timer_resolution", s.timer_resolution},
+                  {"mmcss", s.mmcss},
+                  {"high_priority", s.high_priority},
                   {"join_ip", s.join_ip},
                   {"game_path", s.game_path},
                   {"accepted_release", s.accepted_release},

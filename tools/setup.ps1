@@ -69,15 +69,17 @@ try {
         }
         # AI materials (skies_ai): PyTorch as for the image models, and CLIP (Transformers), Marigold (Diffusers) at
         # the versions they were checked with. Their model weights come later, from material_models.py
-        $materialAi = $Kind -eq 'materials' -and $MaterialAi -gt 0
-        if ($materialAi) {
+        # (not $materialAi: PowerShell names ignore case, so that would be the [int] parameter, and $true would
+        # turn it into 1 - Standard's packages only, while the worker still runs the tier it was asked for)
+        $useMaterialAi = $Kind -eq 'materials' -and $MaterialAi -gt 0
+        if ($useMaterialAi) {
             $imports += @('transformers','tokenizers')
             $aiPackages = @('transformers==5.21.0','tokenizers==0.23.3','huggingface_hub==2.3.0')
             if ($MaterialAi -ge 2) { $imports += 'diffusers'; $aiPackages += 'diffusers==0.43.0' }
             # Ultra: SigLIP 2's Gemma tokenizer (its fast tokenizer.json is used; sentencepiece is the fallback)
             if ($MaterialAi -ge 3) { $imports += 'sentencepiece'; $aiPackages += 'sentencepiece' }
         }
-        if (($Kind -in @('textures','videos') -and ($models -notmatch '\.onnx$')) -or $materialAi) {
+        if (($Kind -in @('textures','videos') -and ($models -notmatch '\.onnx$')) -or $useMaterialAi) {
             $imports += @('cuda_dlls','torch','spandrel','safetensors')
             if ($nvidia) { $checks += 'import torch; assert torch.cuda.is_available()' }
             $packages += @('spandrel','safetensors','einops','typing_extensions')

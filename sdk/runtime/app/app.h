@@ -208,6 +208,14 @@ struct Settings {
     std::string frame_generation = "auto";
     // whose: "auto" DLSS-G when available on NVIDIA, XeSS-FG on Intel, else FSR; or "dlss", "fsr", "xess"
     std::string frame_generator = "auto";
+    // frame pacing and latency (the Frame pacing page)
+    std::string low_latency = "on";      // off, on, boost: NVIDIA Reflex, AMD Anti-Lag 2 or Intel XeLL (gpu/low_latency.h)
+    std::string frame_limiter = "auto";  // auto: the low latency driver holds the fps cap when it runs; precise: Pace's timer
+    bool vrr_cap = false;                // with VSync, cap at refresh - refresh^2/3600 (G-SYNC / FreeSync displays)
+    uint32_t max_frame_latency = 2;      // frames the CPU may queue (1-3), waitable swap chain without a proxy swap chain
+    bool timer_resolution = true;        // the finest Windows timer (0.5 ms) and no power throttling (EcoQoS)
+    bool mmcss = true;                   // the game's and the renderer's threads in MMCSS's "Games" task
+    bool high_priority = true;           // above normal CPU priority, a high priority GPU queue (read at start)
     std::string shader_compiler = "auto";  // "auto": DXC (Shader Model 6) where it and the GPU can; "fxc": SM 5.0
     uint32_t language = 1;             // the console's language (XC_LANGUAGE): 1 English, 2 Japanese, 3 German,
                                        // 4 French, 5 Spanish, 6 Italian, 7 Korean, 8 Chinese (traditional)
@@ -314,6 +322,15 @@ void Pace();
 // the rendered frames at 95% of the display's refresh over the frames shown for each, so the generated ones never
 // outrun the display and queue up (input lag, uneven motion)
 void SetGeneratedFrames(uint32_t n);
+// the low latency driver holds that cap itself (Reflex's, Anti-Lag 2's or XeLL's frame limiter at the frame's start):
+// Pace then leaves it alone, as two pacers on two threads made the frames' times on screen drift from the times the
+// game moved by (uneven motion)
+void SetDriverLimits(bool on);
+// the calling thread into MMCSS's "Games" task (or out again) as the mmcss setting says; cheap when nothing changed
+void BoostThread();
+// the Frame pacing page's status line, set by the renderer
+void SetLatencyStatus(const std::string& s);
+std::string LatencyStatus();
 // the game window's monitor's refresh rate (0 unreadable), and the rendered frame rate Pace holds to (0 none): the
 // fps cap, or with frame generation 95% of the refresh over the frames shown for each rendered one
 uint32_t DisplayRefresh();

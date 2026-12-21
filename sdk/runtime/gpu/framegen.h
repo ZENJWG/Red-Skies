@@ -31,6 +31,12 @@ public:
     // latency markers and the frame's start (Reflex, XeLL), frame being the present count
     virtual void Marker(FrameMarker, uint32_t) {}
     virtual void Sleep(uint32_t) {}
+    // the maker runs its own low latency (DLSS-G Reflex, XeSS-FG XeLL): Sleep and Marker are then the frame's, and
+    // SetLatency sets it; the others leave it to gpu/low_latency.h
+    virtual const char* LatencyName() const { return nullptr; }
+    // this frame's low latency mode (0 off, 1 on, 2 with Boost; a generator may keep it on) and the rendered frame rate
+    // cap for its limiter at that wait (0 none): true when its limiter holds the cap, in place of app::Pace
+    virtual bool SetLatency(uint32_t, uint32_t) { return false; }
     // before the frame's commands are submitted: on with this frame's inputs, or off (null) for a frame without a world;
     // false when it is off after the call
     // Only providers that keep their allocations when disabled can benefit.

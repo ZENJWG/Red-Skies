@@ -250,6 +250,12 @@ texture filtering, texture packs, video upscaling, vsync, frame rate, FPS counte
 | `free_cam_speed`, `free_cam_look`, `free_cam_invert`, `free_cam_pad`, `free_cam_mouse_always` | the free camera: speed in m/s (40), look sensitivity in percent (100), inverted look, the controller's sticks swapped (0 or 1), and the mouse looking without a key held while the menu is minimized. Its keys are in `[free_camera]`. Use **Minimize** at the top right during a mission. Only the Red Skies badge remains in the lower left. **Insert**, Enter, Start or clicking the badge restores the menu and holds the current view. Minimize again to keep exploring, or press **Insert** again to return to your plane. |
 | `modern_water` | Enable the [FFT ocean and shoreline simulation](docs/OCEAN.md). Tune `water_wind`, `water_choppiness`, `water_foam`, `water_spray` and `water_caustics`. |
 | `frame_generation`, `frame_generator` | Request Off or 2x through 6x and choose Auto or a provider. Restart after changing either option. |
+| `fps_cap` | Display > Frame pacing and latency > FPS cap: 0 unlimited, 1 the display's refresh, or a number (240 by default). A number below `game_fps` is raised to it at start. |
+| `low_latency` | Display > Frame pacing and latency > Low latency: `off`, `on` (default) or `boost`. Runs the graphics card's own technology: NVIDIA Reflex (Boost keeps the clocks up), AMD Anti-Lag 2 (RX 5000 and newer, Adrenalin 24.7.1 or later) or Intel XeLL. Frame generation keeps it on. |
+| `frame_limiter` | `auto` (default): when low latency runs, its driver holds the FPS cap at the frame's start, one pacer for the game and the renderer. `precise`: Red Skies' own limiter, a high resolution timer that sleeps, then spins the last moment, on absolute deadlines that skip missed slots instead of rushing. |
+| `vrr_cap` | With VSync on, caps a few frames under the refresh (refresh - refresh²/3600: 157 at 165 Hz) so frames never queue behind VSync. For G-SYNC / FreeSync displays only (off by default); it judders on a fixed refresh display. |
+| `max_frame_latency` | 1 to 3 (2 by default): frames the CPU may queue with DXGI's own waitable swap chain, used on AMD and Intel cards without frame generation. |
+| `timer_resolution`, `mmcss`, `high_priority` | On by default: the finest Windows timer (0.5 ms) with power throttling off; the game's and renderer's threads in MMCSS's Games task; above normal CPU priority and a high priority GPU queue (the queue at the next start). |
 | `show_fps` | performance panel in the corner: frame rate and time, average, worst frame and 1% low, a frame time graph, fps cap / VSync / HDR, output and upscaled resolution, frame generation, draws per frame, GPU and its memory, the process's CPU and memory. **F2** in game steps through full, compact and off for that session only; each level and start begins with this setting |
 | `diagnostics` | Display > Diagnostics and logs (on by default). Writes the session logs and `game_vars.log` in `logs\` and runs the renderer's timing diagnostics (pass and draw timers, frame pacing, hitch reports). Off writes no logs, leaves existing ones untouched and skips the timers for a little more speed; the performance panel's CPU timings then read 0. Turn it on before reporting a problem |
 | `overlay_scale` | the size of the performance panel and the on-screen notes in percent (50 to 300, 100 by default), on top of the screen's own scale |
@@ -314,7 +320,7 @@ Credits
 -------
 - Crimson Skies High Road To Revenge Repo, the recompilation Red Skies is forked from: nacholuver1, with Claude
   (Anthropic) via Claude Code.
-  MIT License, Copyright (c) 2026 nacholuver1 (see LICENSE, which this fork keeps).
+  MIT License, Copyright (c) 2026 nacholuver1 (see LICENSE-MIT).
 - Xbox XBE Recomp, the recompiler and runtime: TGP482, with fixes from pull requests by maxscipio,
   paulohenriquesn and yacineolivier-maker.
 - crazyriddler's frame rate patches (xbased), which the frame rate unlock follows.
@@ -336,6 +342,13 @@ Microsoft. Neither project is affiliated with or endorsed by Microsoft.
 
 ## Legal
 
-This project's own code is MIT licensed ([LICENSE](LICENSE)). Crimson Skies and its code, assets and trademarks
+Red Skies is copyright (c) 2026 Zeneric and licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE):
+free to use, share and change for any noncommercial purpose (personal play, hobby projects, study, research,
+nonprofit and educational use), not for commercial use. For a commercial license, contact Zeneric. Releases
+published before this change stay under the MIT License they shipped with.
+
+Code that Red Skies is built on keeps its own license: the Crimson Skies High Road To Revenge Repo by nacholuver1
+([LICENSE-MIT](LICENSE-MIT)), Xbox XBE Recomp by TGP482 in `sdk/` ([sdk/LICENSE](sdk/LICENSE)), and the libraries and
+SDKs listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Crimson Skies and its code, assets and trademarks
 belong to Microsoft; this project is not affiliated with or endorsed by Microsoft. Use it only with a copy of the
 game you own.

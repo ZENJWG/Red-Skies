@@ -69,6 +69,11 @@ struct SlApi {
     PFun_slReflexSleep* reflex_sleep = nullptr;
     PFun_slPCLSetMarker* marker = nullptr;
     bool fg_on = false;
+    // Reflex on its own (any GeForce from the 900 series), DLSS-G or not
+    bool reflex = false;
+    bool reflex_set_once = false;
+    sl::ReflexMode reflex_mode = sl::ReflexMode::eOff;
+    uint32_t reflex_limit_us = 0;  // Reflex's frame limiter as last set (0 none)
     sl::DLSSGOptions fg_opt{};
     uint32_t fg_max = 1;
     bool fg_vsync = false;
@@ -125,8 +130,8 @@ void StreamlineBeforeDevice(uint32_t vendor, const std::string& /*want*/, bool f
         LOGW("streamline: sl.interposer.dll lacks the functions this build calls");
         return;
     }
-    // DLSS-G wants Reflex and its latency markers (PCL) running with it
-    static const sl::Feature features[] = {sl::kFeatureDLSS, sl::kFeatureDLSS_G, sl::kFeatureReflex, sl::kFeaturePCL};
+    // Reflex and its latency markers (PCL) always, for the low latency setting on their own; DLSS-G wants them too
+    static const sl::Feature features[] = {sl::kFeatureDLSS, sl::kFeatureReflex, sl::kFeaturePCL, sl::kFeatureDLSS_G};
     static std::wstring plugins = ExeDir().wstring();
     static const wchar_t* paths[] = {plugins.c_str()};
     sl::Preferences pref{};
@@ -139,7 +144,7 @@ void StreamlineBeforeDevice(uint32_t vendor, const std::string& /*want*/, bool f
     pref.flags = sl::PreferenceFlags::eDisableCLStateTracking | sl::PreferenceFlags::eUseManualHooking |
                  sl::PreferenceFlags::eUseFrameBasedResourceTagging | sl::PreferenceFlags::eDisableDebugText;
     pref.featuresToLoad = features;
-    pref.numFeaturesToLoad = frame_gen ? 4 : 1;
+    pref.numFeaturesToLoad = frame_gen ? 4 : 3;
     pref.engine = sl::EngineType::eCustom;
     pref.engineVersion = "xboxrecomp";
     pref.projectId = "6f2c0a43-8d1e-4b7a-9c55-3e1f2b8a7d10";
@@ -161,37 +166,44 @@ void StreamlineSetDevice(ID3D12Device* device, IDXGIAdapter1* adapter) {
         return;
     }
     g_sl.device = true;
-    if (!g_sl.fg_requested) return;
-    bool loaded = false;
-    if (!g_sl.loaded || g_sl.loaded(sl::kFeatureDLSS_G, loaded) != sl::Result::eOk || !loaded) {
-        LOGR("DLSS frame generation: plugin unavailable, trying another generator");
-        return;
-    }
     LUID luid{};
     DXGI_ADAPTER_DESC1 ad{};
     if (adapter && SUCCEEDED(adapter->GetDesc1(&ad))) luid = ad.AdapterLuid;
     sl::AdapterInfo ai{};
     ai.deviceLUID = reinterpret_cast<uint8_t*>(&luid);
     ai.deviceLUIDSizeInBytes = sizeof(luid);
-    r = g_sl.supported(sl::kFeatureDLSS_G, ai);
-    if (r != sl::Result::eOk) {
-        LOGR("DLSS frame generation: not supported on this GPU or driver (%d)", int(r));
-        return;
-    }
     auto fn = [](sl::Feature f, const char* name, auto*& out) {
         void* p = nullptr;
         if (g_sl.function(f, name, p) == sl::Result::eOk) out = reinterpret_cast<std::remove_reference_t<decltype(out)>>(p);
         return out != nullptr;
     };
-    if (!fn(sl::kFeatureDLSS_G, "slDLSSGSetOptions", g_sl.fg_set) || !fn(sl::kFeatureDLSS_G, "slDLSSGGetState", g_sl.fg_get) ||
-        !fn(sl::kFeatureReflex, "slReflexSetOptions", g_sl.reflex_set) ||
-        !fn(sl::kFeatureReflex, "slReflexSleep", g_sl.reflex_sleep) || !fn(sl::kFeaturePCL, "slPCLSetMarker", g_sl.marker)) {
-        LOGW("DLSS frame generation: Streamline lacks its functions");
+    // Reflex first: the low latency setting runs it with or without frame generation, off until asked
+    bool loaded = false;
+    if (g_sl.loaded && g_sl.loaded(sl::kFeatureReflex, loaded) == sl::Result::eOk && loaded &&
+        g_sl.supported(sl::kFeatureReflex, ai) == sl::Result::eOk && fn(sl::kFeatureReflex, "slReflexSetOptions", g_sl.reflex_set) &&
+        fn(sl::kFeatureReflex, "slReflexSleep", g_sl.reflex_sleep) && fn(sl::kFeaturePCL, "slPCLSetMarker", g_sl.marker)) {
+        g_sl.reflex = true;
+        LOGR("NVIDIA Reflex: available");
+    } else {
+        LOGR("NVIDIA Reflex: unavailable on this GPU or driver");
+    }
+    if (!g_sl.fg_requested) return;
+    loaded = false;
+    if (!g_sl.loaded || g_sl.loaded(sl::kFeatureDLSS_G, loaded) != sl::Result::eOk || !loaded) {
+        LOGR("DLSS frame generation: plugin unavailable, trying another generator");
         return;
     }
-    sl::ReflexOptions ro{};
-    ro.mode = sl::ReflexMode::eLowLatency;
-    if (g_sl.reflex_set(ro) != sl::Result::eOk) {
+    r = g_sl.supported(sl::kFeatureDLSS_G, ai);
+    if (r != sl::Result::eOk) {
+        LOGR("DLSS frame generation: not supported on this GPU or driver (%d)", int(r));
+        return;
+    }
+    if (!g_sl.reflex || !fn(sl::kFeatureDLSS_G, "slDLSSGSetOptions", g_sl.fg_set) ||
+        !fn(sl::kFeatureDLSS_G, "slDLSSGGetState", g_sl.fg_get)) {
+        LOGW("DLSS frame generation: Streamline lacks its functions (or Reflex, which it needs)");
+        return;
+    }
+    if (!ReflexApply(1, 0)) {
         LOGW("DLSS frame generation: Reflex won't start, frame generation stays off");
         return;
     }
@@ -434,8 +446,31 @@ uint32_t DlssgFrames(const std::string& setting) {
     return RequestedFrames(setting, g_sl.fg_max);
 }
 
-void DlssgMarker(FrameMarker m, uint32_t frame) {
-    if (!g_sl.fg) return;
+bool ReflexAvailable() { return g_sl.reflex; }
+
+bool ReflexApply(uint32_t mode, uint32_t fps) {
+    if (!g_sl.reflex || !g_sl.reflex_set) return false;
+    sl::ReflexMode m = mode >= 2 ? sl::ReflexMode::eLowLatencyWithBoost
+                     : mode == 1 ? sl::ReflexMode::eLowLatency : sl::ReflexMode::eOff;
+    uint32_t us = mode && fps ? 1000000u / fps : 0;
+    if (g_sl.reflex_set_once && m == g_sl.reflex_mode && us == g_sl.reflex_limit_us) return true;
+    // set only on a change, like the Anti-Lag 2 SDK asks of its state: Streamline passes each call to the driver
+    sl::ReflexOptions ro{};
+    ro.mode = m;
+    ro.frameLimitUs = us;
+    if (g_sl.reflex_set(ro) != sl::Result::eOk) {
+        LOG_FIRST(4, "NVIDIA Reflex: mode %u, limit %u fps refused", mode, fps);
+        return false;
+    }
+    g_sl.reflex_set_once = true;
+    g_sl.reflex_mode = m;
+    g_sl.reflex_limit_us = us;
+    LOGI("NVIDIA Reflex: %s%s, frame limiter %u fps", mode ? "on" : "off", mode >= 2 ? " + Boost" : "", us ? fps : 0);
+    return true;
+}
+
+void ReflexMarker(FrameMarker m, uint32_t frame) {
+    if (!g_sl.reflex) return;
     sl::FrameToken* t = Token(frame);
     if (!t) return;
     static const sl::PCLMarker kMarker[] = {sl::PCLMarker::eSimulationStart,   sl::PCLMarker::eSimulationEnd,
@@ -444,10 +479,12 @@ void DlssgMarker(FrameMarker m, uint32_t frame) {
     g_sl.marker(kMarker[int(m)], *t);
 }
 
-void DlssgSleep(uint32_t frame) {
-    if (!g_sl.fg) return;
-    if (sl::FrameToken* t = Token(frame)) g_sl.reflex_sleep(*t);
-    DlssgMarker(FrameMarker::SimulationStart, frame);
+void ReflexSleep(uint32_t frame) {
+    if (!g_sl.reflex) return;
+    // off, Reflex's sleep does nothing; the markers still feed the PC latency statistics
+    if (g_sl.reflex_mode != sl::ReflexMode::eOff)
+        if (sl::FrameToken* t = Token(frame)) g_sl.reflex_sleep(*t);
+    ReflexMarker(FrameMarker::SimulationStart, frame);
 }
 
 
@@ -539,8 +576,10 @@ bool StreamlineUpgrade(void**) { return false; }
 bool DlssRenderSize(IDXGIAdapter1*, const std::string&, uint32_t, uint32_t, uint32_t&, uint32_t&) { return false; }
 bool DlssgAvailable() { return false; }
 uint32_t DlssgFrames(const std::string&) { return 0; }
-void DlssgMarker(FrameMarker, uint32_t) {}
-void DlssgSleep(uint32_t) {}
+bool ReflexAvailable() { return false; }
+bool ReflexApply(uint32_t, uint32_t) { return false; }
+void ReflexMarker(FrameMarker, uint32_t) {}
+void ReflexSleep(uint32_t) {}
 bool DlssgFrame(const FrameGenInputs*) { return false; }
 bool DlssgVsyncOk() { return false; }
 void DlssgState(uint32_t& p, uint32_t& s, uint32_t& m) { p = s = m = 0; }

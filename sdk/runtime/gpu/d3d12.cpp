@@ -50,6 +50,7 @@
 #include "gpu/modern_sky.h"
 #include "gpu/modern_water.h"
 #include "gpu/framegen.h"
+#include "gpu/low_latency.h"
 #include "gpu/spray.h"
 #include "gpu/aircraft_water_wake.h"
 #include "gpu/debris.h"
@@ -1517,6 +1518,11 @@ private:
     } pacing_;
     void HarvestWorkers();
     void LogFrameTime(double ms);
+    // frame generation's frames per rendered one, for the fps cap (app::PacedFps; 0 off)
+    void SetGenerated(uint32_t n);
+    // the frame's start: the low latency mode and who holds the fps cap (gpu/low_latency.h, or the generator's own)
+    void ApplyLatency();
+    bool LatencyOwned() const { return fg_ && fg_->LatencyName(); }
     void BuildPipelineKey(const State& s, const Assembled& a, uint64_t vh, uint64_t ph, PsoKey& k);
     void KeyDepthStencil(const State& s, const Assembled& a, PsoKey& k);
     ID3D12PipelineState* EnsurePipeline(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps, bool may_wait = false);
@@ -1942,7 +1948,8 @@ private:
     std::unique_ptr<FrameGen> fg_;
     UpscaleInputs fg_cam_{};              // the frame's camera, as the upscaler had it
     void FgMarker(FrameMarker m) {
-        if (fg_) fg_->Marker(m, uint32_t(presents_));
+        if (LatencyOwned()) fg_->Marker(m, uint32_t(presents_));
+        else low_latency::Marker(m, uint32_t(presents_));
     }
     bool FrameGenWanted() const {
         return app::Get().frame_generation != "off" && fg_ && up_ && up_used_ && !up_failed_;
@@ -2456,6 +2463,10 @@ private:
     std::vector<Query> counted_;  // since the last ClearReport
     std::deque<Report> reports_;
     bool tearing_ = false;
+    // a waitable swap chain (DXGI's own, no proxy): the frame's start waits until DXGI takes another frame
+    HANDLE latency_wait_ = nullptr;
+    uint32_t frame_latency_ = 0;
+    std::string latency_status_key_;
     uint64_t presents_ = 0;
     double fps_ = 0;
     std::chrono::steady_clock::time_point fps_t_ = std::chrono::steady_clock::now();
@@ -2647,10 +2658,16 @@ bool D3D12Backend::CreateDevice() {
     adapter_ = adapter;
     if (!adapter) vendor_ = 0;
     StreamlineSetDevice(dev_.Get(), adapter.Get());
+    low_latency::Init(dev_.Get(), vendor_);
     QueryCaps(adapter.Get());
     D3D12_COMMAND_QUEUE_DESC qd{};
     qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-    dev_->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue_));
+    // high_priority: the GPU's scheduler runs the game's work ahead of other programs' (read at start)
+    if (app::Get().high_priority) qd.Priority = D3D12_COMMAND_QUEUE_PRIORITY_HIGH;
+    if (FAILED(dev_->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue_))) && qd.Priority) {
+        qd.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
+        dev_->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue_));
+    }
     ComPtr<IDXGIFactory5> f5;
     BOOL tear = FALSE;
     if (SUCCEEDED(factory_.As(&f5))) f5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tear, sizeof(tear));
@@ -2683,6 +2700,10 @@ bool D3D12Backend::CreateSwapChain(HWND hwnd) {
         sc1.As(&swap_);
         return swap_ != nullptr;
     }
+    // DXGI's own swap chain (no Streamline or frame generation proxy in between): waitable, so the frame's start waits
+    // for DXGI to take another frame and no more than max_frame_latency queue up (input lag)
+    const bool waitable = !StreamlineActive();
+    if (waitable) sd.Flags |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
     // DLSS: through Streamline's proxy factory, so the swap chain is its proxy and it sees every present
     ComPtr<IDXGIFactory2> make = factory_;
     if (StreamlineActive()) {
@@ -2701,6 +2722,12 @@ bool D3D12Backend::CreateSwapChain(HWND hwnd) {
     }
     factory_->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
     sc1.As(&swap_);
+    if (waitable && swap_) {
+        frame_latency_ = app::Get().max_frame_latency;
+        swap_->SetMaximumFrameLatency(frame_latency_);
+        latency_wait_ = swap_->GetFrameLatencyWaitableObject();
+        LOGR("d3d12: waitable swap chain, %u frames queued at most", frame_latency_);
+    }
     return true;
 }
 
@@ -11037,13 +11064,14 @@ void D3D12Backend::ResizeSwap() {
     if (want != hdr_ || size_changed || !hdr_color_valid_) {
         if (fg_) fg_->BeforeResize();
         fg_on_ = false;
-        app::SetGeneratedFrames(0);
+        SetGenerated(0);
         Flush();
         for (auto& f : frames_) if (f.fence) WaitFence(f.fence);
         for (auto& b : bb_) b.Reset();
         const bool old_hdr = hdr_;
         const bool old_valid = hdr_color_valid_;
-        const UINT flags = tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+        const UINT flags = (tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0) |
+                           (latency_wait_ ? DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT : 0);
         auto resize = [&](bool on) {
             return swap_->ResizeBuffers(kFrames, w, h, on ? kHdrFormat : kBgra, flags);
         };
@@ -11435,7 +11463,7 @@ void D3D12Backend::FrameGenPresent() {
     if (kernel::g_relaunching.load()) {
         if (fg_on_) LOGR("%s: off for the handover to the next process", fg_->Name());
         fg_on_ = fg_->Frame(nullptr);
-        app::SetGeneratedFrames(0);
+        SetGenerated(0);
         return;
     }
     fg_stats_.layers += fg_layers_;
@@ -11443,7 +11471,7 @@ void D3D12Backend::FrameGenPresent() {
     if (!fg_hudless_ || (!fg_loading_ && !FrameGenWanted()) || !up_depth_.res || !up_motion_.res) {
         if (FrameGenWanted()) (fg_hudless_ ? fg_stats_.no_inputs : fg_stats_.no_hudless)++;
         fg_on_ = fg_->Frame(nullptr);
-        app::SetGeneratedFrames(0);
+        SetGenerated(0);
         if (FrameGenWanted()) {
             count(false);
             report();
@@ -11472,7 +11500,7 @@ void D3D12Backend::FrameGenPresent() {
         return;
     }
     if (fg_on_) hdr_fg_reset_pending_ = false;
-    app::SetGeneratedFrames(fg_on_ ? std::max(in.frames, 1u) : 0);
+    SetGenerated(fg_on_ ? std::max(in.frames, 1u) : 0);
     if (!fg_on_) {
         fg_->Frame(nullptr);  // never reuse the previous frame's inputs after a refused update
         fg_stats_.refused++;
@@ -11937,6 +11965,11 @@ void D3D12Backend::Present(const Surface& front) {
     UpscaleRestore();
     Submit(false);
     FgMarker(FrameMarker::RenderSubmitEnd);
+    // FSR frame generation with Anti-Lag 2: the frame's rendering is in, and FSR's swap chain marks generated frames
+    if (fg_on_ && fg_ && !LatencyOwned()) {
+        low_latency::EndOfFrameRendering();
+        low_latency::TagSwapChain(swap_.Get());
+    }
     present_fence_[presents_ % (kFrames + 1)].store(fence_value_);
     DeliverReports();
     // a frame generator without VSync support presents its frames at once
@@ -12170,10 +12203,16 @@ void D3D12Backend::Present(const Surface& front) {
         frame_compile_ms_ = frame_swap_ms_ = frame_sleep_ms_ = frame_gpu_wait_ms_ = 0;
         frame_fallbacks_ = 0;
     }
-    // Reflex: the CPU waits here so the GPU's queue stays short, then the next frame's simulation starts
-    if (fg_) {
+    // the renderer's thread in MMCSS like the game's (Pace), then the low latency mode and the fps cap's holder
+    app::BoostThread();
+    ApplyLatency();
+    // Reflex, Anti-Lag 2 or XeLL: the CPU waits here so the GPU's queue stays short, then the next frame's simulation
+    // starts; with DXGI's own swap chain, first until it takes another frame
+    {
         MsScope sleep_ms{frame_sleep_ms_};
-        fg_->Sleep(uint32_t(presents_));
+        if (latency_wait_) WaitForSingleObjectEx(latency_wait_, 100, TRUE);
+        if (LatencyOwned()) fg_->Sleep(uint32_t(presents_));
+        else low_latency::Sleep(uint32_t(presents_));
     }
 }
 
@@ -12207,6 +12246,41 @@ void D3D12Backend::HarvestWorkers() {
         pacing_.harvested++;
         p = pending_psos_.erase(p);
     }
+}
+
+void D3D12Backend::SetGenerated(uint32_t n) { app::SetGeneratedFrames(n); }
+
+void D3D12Backend::ApplyLatency() {
+    const app::Settings& st = app::Get();
+    const low_latency::Mode mode = low_latency::ParseMode(st.low_latency);
+    // the cap Pace would hold (frame generation's share of the refresh, the variable refresh cap, fps_cap); with
+    // frame_limiter "auto" the low latency driver holds it at the frame's start instead, one pacer for both threads
+    const uint32_t cap = app::PacedFps();
+    const uint32_t offer = st.frame_limiter == "precise" ? 0 : cap;
+    const bool owned = LatencyOwned();
+    const bool held = owned ? fg_->SetLatency(uint32_t(mode), offer) : low_latency::Apply(mode, offer);
+    app::SetDriverLimits(held);
+    if (latency_wait_ && frame_latency_ != st.max_frame_latency) {
+        frame_latency_ = st.max_frame_latency;
+        swap_->SetMaximumFrameLatency(frame_latency_);
+    }
+    // the Frame pacing page's status, rebuilt when something in it changed
+    const char* tech = owned ? fg_->LatencyName() : low_latency::Name();
+    const bool forced_on = owned && mode == low_latency::Mode::Off;  // a generator keeps its own on
+    char key[160];
+    std::snprintf(key, sizeof key, "%s|%u|%u|%d|%u|%d", tech, uint32_t(mode), cap, int(held), frame_latency_,
+                  int(forced_on));
+    if (latency_status_key_ == key) return;
+    latency_status_key_ = key;
+    std::string s = *tech ? tech : "No low latency driver";
+    if (*tech) {
+        s += mode == low_latency::Mode::Off && !forced_on ? " off" : forced_on ? " on (frame generation)" : " on";
+        if (mode == low_latency::Mode::Boost && std::strcmp(tech, "NVIDIA Reflex") == 0) s += " + Boost";
+    }
+    s += cap ? (held ? ", driver limiter " : ", precise timer ") + std::to_string(cap) + " fps" : ", no fps cap";
+    if (latency_wait_) s += ", " + std::to_string(frame_latency_) + " queued";
+    app::SetLatencyStatus(s);
+    LOGR("frame pacing: %s", s.c_str());
 }
 
 // a frame's time on the render thread (present to present), split by where it went; a hitch (well over the usual)

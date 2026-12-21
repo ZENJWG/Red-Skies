@@ -92,10 +92,15 @@ bool DlssgAvailable();
 uint32_t DlssgFrames(const std::string& setting);
 
 enum class FrameMarker { SimulationStart, SimulationEnd, RenderSubmitStart, RenderSubmitEnd, PresentStart, PresentEnd };
-// Reflex's latency markers for the frame; a no-op without DLSS-G
-void DlssgMarker(FrameMarker m, uint32_t frame);
+// NVIDIA Reflex through Streamline, with DLSS-G or on its own (the low latency setting, gpu/low_latency.h)
+bool ReflexAvailable();
+// mode 0 off, 1 on, 2 on with Boost (the GPU's clocks kept up); fps a cap on Reflex's own frame limiter (0 none),
+// held at the frame's start where Reflex already waits. Set only when it changes; true when Reflex took it
+bool ReflexApply(uint32_t mode, uint32_t fps);
+// Reflex's latency markers for the frame (PC latency statistics)
+void ReflexMarker(FrameMarker m, uint32_t frame);
 // at the start of a frame: Reflex holds the CPU so that the GPU's queue stays short, then the simulation starts
-void DlssgSleep(uint32_t frame);
+void ReflexSleep(uint32_t frame);
 
 struct FrameGenInputs {
     ID3D12GraphicsCommandList* cl;

@@ -92,7 +92,8 @@ Set-Content -Path (Join-Path $stage "assets\PUT YOUR GAME HERE.txt") -Encoding a
 # licenses: this project, the SDK, its libraries, LLVM (Clang, LLD) and the notices
 $lic = Join-Path $stage "licenses"
 New-Item -ItemType Directory -Force $lic | Out-Null
-Copy-Item (Join-Path $root "LICENSE") (Join-Path $lic "crimson-skies-recomp.txt")
+Copy-Item (Join-Path $root "LICENSE") (Join-Path $lic "red-skies.txt")
+Copy-Item (Join-Path $root "LICENSE-MIT") (Join-Path $lic "crimson-skies-recomp.txt")
 Copy-Item (Join-Path $root "THIRD_PARTY_NOTICES.md") $lic
 Copy-Item (Join-Path $root "vendor\lighting\XeGTAO-LICENSE.txt") $lic
 Copy-Item (Join-Path $root "vendor\lighting\SSSR-LICENSE.txt") $lic
@@ -105,6 +106,7 @@ foreach ($v in @(@("vendor\streamline\sdk\license.txt", "nvidia-streamline-dlss.
                  @("vendor\fidelityfx\src\Kits\FidelityFX\docs\license.md", "amd-fidelityfx.md"),
                  @("vendor\fidelityfx\src\3rdpartynotice.md", "amd-fidelityfx-third-party.md"),
                  @("vendor\xess\sdk\LICENSE.txt", "intel-xess.txt"),
+                 @("vendor\antilag2\LICENSE.txt", "amd-antilag2.txt"),
                  @("vendor\xess\sdk\third-party-programs.txt", "intel-xess-third-party.txt"),
                  @("vendor\rl_achievements\LICENSE", "recomp-achievements.txt"),
                  @("vendor\rl_achievements\sdk\third_party\rcheevos\LICENSE", "rcheevos.txt"),

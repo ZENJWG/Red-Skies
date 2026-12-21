@@ -144,14 +144,21 @@ def ensure(name, status=print):
     missing = [f for f in files if not _verified(folder / f[0], f[2], f[3])]
     total = sum(f[2] for f in missing)
     done_before = 0
+    shown = [-1]  # the last percentage reported: a stalled or slow download repeats nothing into refine.log
+
+    def show(done):
+        percent = 100 * done // max(total, 1)
+        if percent != shown[0]:
+            shown[0] = percent
+            status(f'Downloading {label} model - {percent}%')
     for path, url, size, digest in missing:
         dest = folder / path
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.with_name(dest.name + '.ok').unlink(missing_ok=True)
 
         def report(done, _size, base=done_before):
-            status(f'Downloading {label} model - {100 * (base + done) // max(total, 1)}%')
-        status(f'Downloading {label} model - {100 * done_before // max(total, 1)}%')
+            show(base + done)
+        show(done_before)
         _fetch(url, dest, size, digest, report)
         _verified(dest, size, digest)
         done_before += size

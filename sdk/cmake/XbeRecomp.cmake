@@ -163,6 +163,13 @@ function(add_xbe_image target xbe config partitions game_dir)
         endforeach()
     endif()
 
+    # AMD Anti-Lag 2 (runtime/gpu/low_latency.cpp): the SDK is one header that calls into AMD's driver, no DLL to copy
+    set(al2_dir "${XBE_VENDOR_DIR}/antilag2")
+    if(EXISTS "${al2_dir}/ffx_antilag2_dx12.h")
+        target_include_directories(${target} SYSTEM PRIVATE "${al2_dir}")
+        target_compile_definitions(${target} PRIVATE XBE_HAVE_ANTILAG2=1)
+    endif()
+
     # DXC beside the exe: the renderer compiles its shaders to Shader Model 6 with it (runtime/gpu/dxc.h), else FXC
     set(pf86 "ProgramFiles(x86)")
     set(XBE_DXC_DIR "$ENV{${pf86}}/Windows Kits/10/Redist/D3D/x64")

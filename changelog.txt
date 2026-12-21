@@ -1,3 +1,30 @@
+Red Skies (unreleased)
+======================
+
+License
+- Red Skies is now under the PolyForm Noncommercial License 1.0.0 (no
+  commercial use). Code from the projects it is built on stays MIT
+  (LICENSE-MIT, sdk/LICENSE). Earlier releases keep their MIT license.
+
+Frame pacing and latency
+- New Display > Frame pacing and latency page: FPS cap, G-SYNC / FreeSync cap,
+  frame limiter, low latency, queued frames, timer resolution and priorities.
+- Low latency runs NVIDIA Reflex (with Boost), AMD Anti-Lag 2 or Intel XeLL,
+  with or without frame generation. On by default.
+- The FPS cap is held by the low latency driver at the frame's start, so the
+  game and the renderer follow one pacer. Fixes uneven motion with DLSS frame
+  generation.
+- New precise limiter: high resolution timer, then a short spin, on fixed
+  deadlines. A slow frame no longer lets the next ones through back to back.
+- 0.5 ms Windows timer, no power throttling, MMCSS Games threads, above normal
+  priority and a high priority GPU queue. Each can be turned off.
+
+Local refinement
+- Fixed AI materials falling back to rules only at High and Ultra: the
+  Marigold and SigLIP 2 packages were never installed.
+- refine.log keeps the setup's install steps, and model downloads log each
+  percentage once.
+
 Red Skies 1.25.1
 ================
 

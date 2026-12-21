@@ -598,7 +598,8 @@ def main():
 
 
 if __name__ == '__main__':
-    with open('refine.log', 'w', encoding='utf8', buffering=1) as log:
+    # appended: setup.ps1 starts the log afresh and its install steps come first
+    with open('refine.log', 'a', encoding='utf8', buffering=1) as log:
         sys.stdout = sys.stderr = log
         try:
             main()

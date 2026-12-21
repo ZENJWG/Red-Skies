@@ -243,9 +243,206 @@ uint32_t RefreshRate() {
 
 namespace {
 std::atomic<uint32_t> g_generated{0};
+std::atomic<bool> g_driver_limits{false};
+std::mutex g_latency_status_lock;
+std::string g_latency_status;
 }  // namespace
 
 void SetGeneratedFrames(uint32_t n) { g_generated.store(n, std::memory_order_relaxed); }
+void SetDriverLimits(bool on) { g_driver_limits.store(on, std::memory_order_relaxed); }
+void SetLatencyStatus(const std::string& s) {
+    std::lock_guard<std::mutex> l(g_latency_status_lock);
+    g_latency_status = s;
+}
+std::string LatencyStatus() {
+    std::lock_guard<std::mutex> l(g_latency_status_lock);
+    return g_latency_status;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Frame pacing. The approach follows Special K's frame rate limiter (studied for its technique, no code taken; it is
+// GPL, and Red Skies is under the PolyForm Noncommercial License): the Windows timer at its finest, the process kept out of power throttling, a high
+// resolution waitable timer for most of the wait and a spin for the last moment, and a schedule of absolute deadlines
+// from a fixed start, so a late frame skips the slots it missed instead of rushing the next ones through
+namespace {
+
+using NtQueryTimerResolutionFn = LONG(NTAPI*)(PULONG minimum, PULONG maximum, PULONG current);
+using NtSetTimerResolutionFn = LONG(NTAPI*)(ULONG desired, BOOLEAN set, PULONG current);
+double g_timer_ms = 1.0;  // the Windows timer's period now (timeBeginPeriod(1) at start)
+
+#ifndef PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION
+#define PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION 0x4
+#endif
+
+// the finest timer the system offers (usually 0.5 ms) for the whole process, or back to timeBeginPeriod's 1 ms
+void SetTimerResolution(bool finest) {
+    static auto ntdll = GetModuleHandleW(L"ntdll.dll");
+    static auto query = reinterpret_cast<NtQueryTimerResolutionFn>(GetProcAddress(ntdll, "NtQueryTimerResolution"));
+    static auto set = reinterpret_cast<NtSetTimerResolutionFn>(GetProcAddress(ntdll, "NtSetTimerResolution"));
+    static bool requested = false;
+    if (!query || !set) return;
+    ULONG lo = 0, hi = 0, cur = 0;  // in 100 ns units; "maximum" resolution is the shortest period
+    if (query(&lo, &hi, &cur) < 0) return;
+    if (finest != requested) {
+        set(hi, finest ? TRUE : FALSE, &cur);
+        requested = finest;
+    }
+    if (query(&lo, &hi, &cur) >= 0 && cur) g_timer_ms = double(cur) / 10000.0;
+}
+
+// Windows 11 may run a background or occluded game at reduced speed (EcoQoS) and ignore its timer resolution:
+// both turned off, or handed back to the system
+void SetPowerThrottling(bool off) {
+    PROCESS_POWER_THROTTLING_STATE p{};
+    p.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    p.ControlMask = off ? PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION : 0;
+    p.StateMask = 0;
+    SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &p, sizeof(p));
+}
+
+// the process settings, applied when one changes (the Frame pacing page applies them at once)
+void ApplyProcessSettings() {
+    const Settings& s = Get();
+    static int timer = -1, priority = -1;
+    if (int(s.timer_resolution) != timer) {
+        timer = s.timer_resolution;
+        SetTimerResolution(s.timer_resolution);
+        SetPowerThrottling(s.timer_resolution);
+        LOGR("frame pacing: Windows timer %.2f ms, power throttling %s", g_timer_ms,
+             s.timer_resolution ? "off" : "as Windows decides");
+    }
+    if (int(s.high_priority) != priority) {
+        priority = s.high_priority;
+        SetPriorityClass(GetCurrentProcess(), s.high_priority ? ABOVE_NORMAL_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS);
+    }
+}
+
+LONGLONG Qpc() {
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return t.QuadPart;
+}
+LONGLONG QpcFrequency() {
+    static LONGLONG f = [] {
+        LARGE_INTEGER t;
+        QueryPerformanceFrequency(&t);
+        return t.QuadPart;
+    }();
+    return f;
+}
+
+// waits until the deadline: a high resolution waitable timer (Windows 10 1803 and later; else an ordinary one) for all
+// but the last moment, whose length follows the timer's precision, then a spin
+void WaitUntil(LONGLONG deadline) {
+    static HANDLE timer = [] {
+        HANDLE h = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        return h ? h : CreateWaitableTimerW(nullptr, FALSE, nullptr);
+    }();
+    const double freq = double(QpcFrequency());
+    for (;;) {
+        double ms = double(deadline - Qpc()) * 1000.0 / freq;
+        // sleep only when the wait is well over the timer's period, and wake with a margin of about three periods (or
+        // a third of the wait) to spin out: a timer can wake late, never early enough to matter
+        if (!timer || ms < g_timer_ms * 2.875) break;
+        double sleep_ms = std::min(ms - g_timer_ms * 3.33, ms * 0.66);
+        if (sleep_ms <= 0.0) break;
+        LARGE_INTEGER due;
+        due.QuadPart = -LONGLONG(sleep_ms * 10000.0);  // relative, in 100 ns units
+        if (!SetWaitableTimerEx(timer, &due, 0, nullptr, nullptr, nullptr, 0)) break;
+        WaitForSingleObject(timer, INFINITE);
+    }
+    while (Qpc() < deadline) YieldProcessor();
+}
+
+// the fps cap Pace holds, and the log of its changes
+uint32_t CapNow(bool log) {
+    const Settings& s = Get();
+    uint32_t cap = s.fps_cap;
+    if (cap == kFpsCapRefresh) cap = RefreshRate();
+    const uint32_t r = RefreshRate();
+    if (uint32_t gen = g_generated.load(std::memory_order_relaxed); gen && r) {
+        uint32_t fg_cap = std::max(20u, uint32_t(double(r) * 0.95 / double(gen + 1)));
+        static uint32_t logged = 0;
+        if (log && fg_cap != logged && (!cap || fg_cap < cap)) {
+            logged = fg_cap;
+            LOGR("frame generation: rendered frames capped at %u fps (%u Hz display, %u frames shown for each)",
+                 fg_cap, r, gen + 1);
+        }
+        cap = cap ? std::min(cap, fg_cap) : fg_cap;
+    } else if (s.vrr_cap && s.vsync && r > 60) {
+        // a variable refresh display with VSync: a few frames under the refresh, so frames never queue behind VSync
+        // (the cap NVIDIA Reflex chooses with G-SYNC: 157 at 165 Hz, 138 at 144, 224 at 240)
+        uint32_t vrr = r - r * r / 3600;
+        static uint32_t logged = 0;
+        if (log && vrr != logged && (!cap || vrr < cap)) {
+            logged = vrr;
+            LOGR("frame pacing: variable refresh cap %u fps (%u Hz display)", vrr, r);
+        }
+        cap = cap ? std::min(cap, vrr) : vrr;
+    }
+    return cap;
+}
+
+}  // namespace
+
+void BoostThread() {
+    using AvSetFn = HANDLE(WINAPI*)(LPCWSTR, LPDWORD);
+    using AvRevertFn = BOOL(WINAPI*)(HANDLE);
+    static HMODULE avrt = LoadLibraryExW(L"avrt.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    static auto set = avrt ? reinterpret_cast<AvSetFn>(GetProcAddress(avrt, "AvSetMmThreadCharacteristicsW")) : nullptr;
+    static auto revert = avrt ? reinterpret_cast<AvRevertFn>(GetProcAddress(avrt, "AvRevertMmThreadCharacteristics")) : nullptr;
+    thread_local HANDLE task = nullptr;
+    const bool want = Get().mmcss;
+    if (want == (task != nullptr) || !set || !revert) return;
+    if (want) {
+        DWORD index = 0;
+        task = set(L"Games", &index);
+        if (!task) LOG_FIRST(2, "frame pacing: MMCSS refused the thread (%lu)", GetLastError());
+    } else {
+        revert(task);
+        task = nullptr;
+    }
+}
+
+uint32_t DisplayRefresh() { return RefreshRate(); }
+
+uint32_t PacedFps() { return CapNow(false); }
+
+void Pace() {
+    ApplyProcessSettings();
+    BoostThread();
+    const uint32_t cap = CapNow(true);
+    static LONGLONG start = 0;
+    static int64_t frames = 0;
+    static uint32_t scheduled = 0;  // the cap the schedule was made for
+    const LONGLONG now = Qpc();
+    if (!cap || g_driver_limits.load(std::memory_order_relaxed)) {
+        scheduled = 0;
+        return;
+    }
+    const double period = double(QpcFrequency()) / double(cap);
+    if (cap != scheduled) {  // a new cap (or the first frame): the schedule starts here
+        scheduled = cap;
+        start = now;
+        frames = 0;
+        return;
+    }
+    frames++;
+    LONGLONG deadline = start + LONGLONG(double(frames) * period);
+    if (now >= deadline) {
+        // late: the slots it missed are skipped and the phase is kept, so the next frame waits for its own slot
+        // instead of following at once; over a second behind (a load), the schedule starts afresh
+        double behind = double(now - deadline) / period;
+        if (behind > double(cap)) {
+            start = now;
+            frames = 0;
+        } else {
+            frames += int64_t(behind);
+        }
+        return;
+    }
+    WaitUntil(deadline);
+}
 
 namespace {
 std::mutex g_rt_status_lock;
@@ -260,47 +457,6 @@ std::string RtStatus() {
     return g_rt_status;
 }
 
-uint32_t DisplayRefresh() { return RefreshRate(); }
-
-uint32_t PacedFps() {
-    uint32_t cap = Get().fps_cap;
-    if (cap == kFpsCapRefresh) cap = RefreshRate();
-    if (uint32_t gen = g_generated.load(std::memory_order_relaxed))
-        if (uint32_t r = RefreshRate()) {
-            uint32_t fg_cap = std::max(20u, uint32_t(double(r) * 0.95 / double(gen + 1)));
-            cap = cap ? std::min(cap, fg_cap) : fg_cap;
-        }
-    return cap;
-}
-
-void Pace() {
-    using clock = std::chrono::steady_clock;
-    static clock::time_point next = clock::now();
-    uint32_t cap = Get().fps_cap;
-    if (cap == kFpsCapRefresh) cap = RefreshRate();
-    if (uint32_t gen = g_generated.load(std::memory_order_relaxed)) {
-        if (uint32_t r = RefreshRate()) {
-            uint32_t fg_cap = std::max(20u, uint32_t(double(r) * 0.95 / double(gen + 1)));
-            static uint32_t logged = 0;
-            if (fg_cap != logged && (!cap || fg_cap < cap)) {
-                logged = fg_cap;
-                LOGR("frame generation: rendered frames capped at %u fps (%u Hz display, %u frames shown for each)",
-                     fg_cap, r, gen + 1);
-            }
-            cap = cap ? std::min(cap, fg_cap) : fg_cap;
-        }
-    }
-    auto now = clock::now();
-    if (!cap) {
-        next = now;
-        return;
-    }
-    auto period = std::chrono::nanoseconds(1000000000ull / cap);
-    next += period;
-    if (next < now - period) next = now;
-    while (clock::now() + std::chrono::milliseconds(2) < next) Sleep(1);
-    while (clock::now() < next) std::this_thread::yield();
-}
 
 }  // namespace app
 

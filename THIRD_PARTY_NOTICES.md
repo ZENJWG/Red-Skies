@@ -66,6 +66,13 @@ The SDK's executables include these libraries (their licenses are in the release
 | DirectX Shader Compiler (`dxcompiler.dll`, from the Windows SDK's `Redist\D3D` folder) | University of Illinois/NCSA Open Source License (LLVM), Windows SDK redistributable |
 | DXIL signer (`dxil.dll`, from the Windows SDK's `Redist\D3D` folder) | Windows SDK redistributable |
 
+## AMD Anti-Lag 2 SDK
+
+[AntiLag2-SDK](https://github.com/GPUOpen-LibrariesAndSDKs/AntiLag2-SDK) by Advanced Micro Devices, Inc. (MIT).
+`vendor/antilag2/ffx_antilag2_dx12.h` is included unmodified and calls into AMD's driver for the Low latency
+setting on Radeon cards. Its license is in `vendor/antilag2/LICENSE.txt` and in the player download as
+`licenses/amd-antilag2.txt`.
+
 ## darkuni's recomp menus
 
 The launcher (`src/common/launcher.cpp`) follows the layout and behaviour of the menus in
@@ -112,8 +119,10 @@ Copyright (c) 2014-2024 Omar Cornut; see `licenses/dear-imgui.txt`).
 
 ## Red Skies, the fork (Zeneric)
 
-Red Skies is a fork by Zeneric of nacholuver1's Crimson Skies High Road To Revenge Repo (MIT, see `LICENSE`, kept as
-it is), renamed Red Skies. It includes, unmodified, under each maker's own license:
+Red Skies is a fork by Zeneric of nacholuver1's Crimson Skies High Road To Revenge Repo (MIT, see `LICENSE-MIT`),
+renamed Red Skies. Zeneric's work in Red Skies is under the PolyForm Noncommercial License 1.0.0 (`LICENSE`); the
+code taken from nacholuver1's repository and from Xbox XBE Recomp stays under the MIT License, whose notices are kept
+in `LICENSE-MIT` and `sdk/LICENSE`. It includes, unmodified, under each maker's own license:
 
 - **NVIDIA Streamline** (DLSS, DLSS-G and Reflex), the **AMD FidelityFX SDK** (FSR, FSR frame generation) and the
   **Intel XeSS SDK** (XeSS, XeSS-FG, XeLL): their headers and DLLs in `vendor/`, with their licenses beside them
@@ -139,6 +148,11 @@ The [0.4.3-bugfix2 package](https://github.com/sdli1995/dlssg_for_sm86/releases/
 ## Projects studied (no code taken)
 
 - [Gasgiant FFT Ocean](https://github.com/gasgiant/FFT-Ocean) and [Crest](https://github.com/wave-harmonic/crest) informed the ocean spectrum and shoreline interaction.
+- [Special K](https://github.com/SpecialKO/SpecialK) (GPL-3.0; read only) informed the frame pacing in
+  `sdk/runtime/app/main.cpp` and `sdk/runtime/gpu/low_latency.cpp`: a high resolution waitable timer with a spin
+  for the last moment, absolute frame deadlines that skip missed slots, the finest timer resolution with power
+  throttling off, and the order of the Reflex calls. The code here is written separately, against Microsoft's,
+  NVIDIA's, AMD's and Intel's documentation and SDKs.
 
 These informed the work; nothing was copied from them unless listed above.
 

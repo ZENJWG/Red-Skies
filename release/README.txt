@@ -287,4 +287,7 @@ Credits and licenses
   Ripalda's Recomp Achievements, with rcheevos and cJSON. See the licenses folder. The Steam Deck steps follow StealthRook's and ROCraiderny's notes in issue #2.
   Videos are dumped with FFmpeg (https://ffmpeg.org, Gyan Doshi's Windows build), downloaded on your request and not
   part of this release.
+  Red Skies is copyright (c) 2026 Zeneric under the PolyForm Noncommercial License 1.0.0
+  (licenses\red-skies.txt): free for noncommercial use, sharing and changes; no commercial use. The code it is
+  built on keeps its own licenses (licenses folder).
   Crimson Skies is a trademark of Microsoft; this project is not affiliated with or endorsed by Microsoft.

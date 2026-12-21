@@ -372,7 +372,7 @@ enum Row {
     kCrash, kDevice, kBindings, kFreeCamPage, kKeyPlayer, kMouseMode, kMousePitch, kMouse, kTriggers,
     // DISPLAY
     kAspect, kDisplayMode, kFpsCounter, kFpsScale, kDiagnostics, kFrameRate, kHud, kHudScale, kTargetMarkers, kShowHud, kRenderRes, kResolution,
-    kVsync, kAnimationsRow,
+    kVsync, kAnimationsRow, kPacingPage,
     // GRAPHICS
     kDumpGame, kDumpCodec, kAntiAlias, kSway, kAliveCam, kAliveMotion, kAliveShake, kDrawDistance, kFov, kModernPage, kSharpen, kFiltering, kTextures,
     kMeshes, kDumpMeshes, kVideoUpscale, kDumpSort, kPacksPage,
@@ -493,6 +493,7 @@ const char* Label(int row) {
         case kDumpCodec: return "Dump videos as";
         case kDrawDistance: return "Draw distance";
         case kModernPage: return "Advanced graphics";
+        case kPacingPage: return "Frame pacing and latency";
         case kSubsPage: return "Subtitles and captions";
         case kAnimationsRow: return "Interface animations";
         case kVsync: return "VSync";
@@ -707,6 +708,7 @@ const char* Note(int row) {
         }
         case kDrawDistance: return "Extends world visibility, fog and detail on transparent surfaces such as railings and foliage. 100% uses the original range. Higher settings can reduce performance.";
         case kModernPage: return "Lighting, XeGTAO, reflections, shadows, upscaling, sky, water and HDR.";
+        case kPacingPage: return "FPS cap, NVIDIA Reflex, AMD Anti-Lag 2 or Intel XeLL, the frame limiter, timer and thread priority.";
         case kSubsPage: return "Subtitles under the speaker's plane or on the screen's edge toward them, captions for sounds and music.";
         case kAnimationsRow: return "Full adds moving skies, aircraft and sliding panels. Reduced keeps short fades and control feedback. Off makes changes instant.";
         case kVsync: return "Wait for the monitor's refresh. Off can tear.";
@@ -800,6 +802,7 @@ std::string Value(int row) {
         }
         case kDrawDistance: return kDraws[IndexOf(kDraws, s.draw_distance)].label;
         case kModernPage:
+        case kPacingPage:
         case kPacksPage:
         case kSubsPage: return ">";
         case kAnimationsRow: return kAnimations[IndexOf(kAnimations, s.interface_animations)].label;
@@ -938,7 +941,7 @@ void DumpAction() {
 
 bool HasOption(int row) {
     return row != kStart && row != kGame && row != kQuit && row != kBindings && row != kFreeCamPage && row != kReset &&
-           row != kModernPage && row != kPacksPage &&
+           row != kModernPage && row != kPacingPage && row != kPacksPage &&
            row != kSubsPage && row != kDumpGame && row != kAddToSteam;
 }
 
@@ -1522,7 +1525,7 @@ std::vector<PageOpt> SubtitleOptions() {
     return o;
 }
 
-enum class Page { None, Modern, Subs, Game, FreeCam, Campaign, Packs };
+enum class Page { None, Modern, Subs, Game, FreeCam, Campaign, Packs, Pacing };
 Page g_page = Page::None;
 Page g_parent = Page::None;  // where Esc / Back goes: the launcher's panel, or in game the Settings page
 // the page's place: its tab, the row in the tab (-1: the button at the bottom right), the first row shown
@@ -1548,6 +1551,35 @@ void ClosePage() {
 
 bool g_minimized = false;  // in game: the menu folded into its button in the corner, the game in view
 ImVec2 g_panel0, g_panel1;  // page bounds for the minimize button
+
+// Frame pacing and latency: the fps cap and who holds it, the GPU maker's low latency driver technology, and the
+// Windows timer and priorities (app::Pace, gpu/low_latency.h); everything but the GPU queue's priority applies at once
+std::vector<PageOpt> PacingOptions() {
+    app::Settings& s = app::Get();
+    std::vector<PageOpt> o;
+    o.push_back(Steps("Frame rate", "FPS cap", "The most frames rendered each second. A cap below Frame rate is raised to it at start. With frame generation the rendered frames are also kept under the display's refresh.",
+                      s.fps_cap, {0, 1, 30, 60, 90, 120, 144, 165, 240}, "%u fps", {{0, "Unlimited"}, {1, "Display refresh"}}));
+    o.push_back(Toggle(nullptr, "G-SYNC / FreeSync cap", "With VSync on, caps a few frames under the refresh (157 at 165 Hz) so frames never queue behind VSync: the lowest latency on a variable refresh display. On a fixed refresh display it judders; leave it off.",
+                       s.vrr_cap));
+    o.push_back(Pick(nullptr, "Frame limiter", "Auto lets NVIDIA Reflex, AMD Anti-Lag 2 or Intel XeLL hold the FPS cap at the frame's start where it already waits: one pacer, the smoothest with low latency on. Precise uses Red Skies' own high resolution timer, which sleeps, then spins the last moment.",
+                     s.frame_limiter, {{"auto", "Auto"}, {"precise", "Precise timer"}}));
+    o.push_back(Pick("Latency", "Low latency", "Your graphics card's own: NVIDIA Reflex, AMD Anti-Lag 2 (RX 5000 and newer, Adrenalin 24.7.1+) or Intel XeLL. The CPU waits at the start of each frame so the GPU's queue stays short: less input lag. Boost keeps an NVIDIA card's clocks up. Frame generation keeps it on.",
+                     s.low_latency, {{"off", "Off"}, {"on", "On"}, {"boost", "On + Boost"}}));
+    o.push_back(Steps(nullptr, "Queued frames", "How far the CPU may get ahead of the screen with DXGI's own swap chain (AMD and Intel cards without frame generation). 1 is the lowest latency; 2 can be smoother when the CPU's frame times vary.",
+                      s.max_frame_latency, {1, 2, 3}, "%u"));
+    o.push_back({nullptr, "Status", "What runs now: the low latency technology, who holds the FPS cap, and the queue.",
+                 [] {
+                     auto status = app::LatencyStatus();
+                     return status.empty() ? std::string(g_in_game ? "Waiting for the first frame" : "Shown in game") : status;
+                 }, {}, false, true});
+    o.push_back(Toggle("Windows", "Timer resolution", "The finest Windows timer (0.5 ms) and no power throttling (EcoQoS) for the game, so frame waits end on time.",
+                       s.timer_resolution));
+    o.push_back(Toggle(nullptr, "Thread priority (MMCSS)", "The game's and the renderer's threads in Windows' multimedia scheduler as Games, so background programs do not delay a frame.",
+                       s.mmcss));
+    o.push_back(Toggle(nullptr, "High priority", "Above normal CPU priority for the game, and a high priority queue on the GPU (the GPU queue at the next start).",
+                       s.high_priority));
+    return o;
+}
 
 std::vector<PageOpt> FreeCamOptions() {
     std::vector<PageOpt> o;
@@ -1579,7 +1611,7 @@ struct Tab {
 const std::vector<Tab>& Tabs() {
     static const std::vector<Tab> t = {
         {"Game", {kGame, kAudioOut, kLanguage, kSubsPage, kAddToSteam, kLauncherAtStart, kReset, kQuit}},
-        {"Display", {kDisplayMode, kResolution, kAspect, kFrameRate, kVsync, kDiagnostics}},
+        {"Display", {kDisplayMode, kResolution, kAspect, kFrameRate, kVsync, kPacingPage, kDiagnostics}},
         {"Graphics", {kRenderRes, kModernPage, kAntiAlias, kSharpen, kFiltering, kDrawDistance, kVideoUpscale}},
         {"HUD", {kShowHud, kHud, kHudScale, kTargetMarkers, kFpsCounter, kFpsScale, kAnimationsRow}},
         {"Camera", {kFov, kSway, kAliveCam, kAliveMotion, kAliveShake, kFreeCamPage}},
@@ -1751,6 +1783,7 @@ std::vector<PageOpt> GameOptions() {
                 case kFreeCamPage: opt = {section, Label(r), Note(r), [] { return std::string(">"); }, [](int) { OpenPage(Page::FreeCam); }}; break;
                 case kPacksPage: opt = {section, Label(r), Note(r), [] { return std::string(">"); }, [](int) { OpenPage(Page::Packs); }}; break;
                 case kModernPage: opt = {section, Label(r), Note(r), [] { return std::string(">"); }, [](int) { OpenPage(Page::Modern); }}; break;
+                case kPacingPage: opt = {section, Label(r), Note(r), [] { return std::string(">"); }, [](int) { OpenPage(Page::Pacing); }}; break;
                 case kSubsPage: opt = {section, Label(r), Note(r), [] { return std::string(">"); }, [](int) { OpenPage(Page::Subs); }}; break;
                 case kBindings: opt = {section, Label(r), Note(r), [] { return std::string(">"); }, [](int) { OpenBindings(); }}; break;
                 default:
@@ -1796,6 +1829,7 @@ Kind KindOf(int row) {
         case kTextures:
         case kAnimationsRow: return Kind::Choice;
         case kModernPage:
+        case kPacingPage:
         case kPacksPage:
         case kSubsPage:
         case kBindings:
@@ -1940,6 +1974,7 @@ const BuiltPage& CurrentPage() {
     g_page_dirty = false;
     g_built = {};
     g_built.opts = g_page == Page::Modern    ? ModernOptions()
+                   : g_page == Page::Pacing  ? PacingOptions()
                    : g_page == Page::Game    ? GameOptions()
                    : g_page == Page::Campaign ? CampaignOptions()
                    : g_page == Page::Packs ? PackOptions()
@@ -2032,6 +2067,7 @@ void DrawTabbedPage(float scale) {
     g_panel0 = p0, g_panel1 = p1;
     DrawPanel(dl, p0, p1, fs, scale);
     const char* sub = g_page == Page::Modern    ? "ADVANCED GRAPHICS"
+                      : g_page == Page::Pacing  ? "FRAME PACING AND LATENCY"
                       : g_page == Page::Game    ? (free_cam::Paused() ? "SETTINGS  -  PAUSED" : "SETTINGS")
                       : g_page == Page::FreeCam ? "FREE CAMERA"
                       : g_page == Page::Campaign ? "CAMPAIGN MISSIONS"
@@ -2421,6 +2457,7 @@ Result Draw(int& sel, float scale) {
         else if (sel == kBindings) OpenBindings();
         else if (sel == kFreeCamPage) OpenPage(Page::FreeCam);
         else if (sel == kModernPage) OpenPage(Page::Modern);
+        else if (sel == kPacingPage) OpenPage(Page::Pacing);
         else if (sel == kPacksPage) OpenPage(Page::Packs);
         else if (sel == kSubsPage) OpenPage(Page::Subs);
         else if (sel == kDumpGame) DumpAction();

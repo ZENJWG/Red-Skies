@@ -44,8 +44,11 @@ public:
     }
     const char* Name() const override { return "DLSS frame generation"; }
     uint32_t Frames(const std::string& s) const override { return DlssgFrames(s); }
-    void Marker(FrameMarker m, uint32_t f) override { DlssgMarker(m, f); }
-    void Sleep(uint32_t f) override { DlssgSleep(f); }
+    void Marker(FrameMarker m, uint32_t f) override { ReflexMarker(m, f); }
+    void Sleep(uint32_t f) override { ReflexSleep(f); }
+    const char* LatencyName() const override { return "NVIDIA Reflex"; }
+    // DLSS-G needs Reflex on: off becomes on
+    bool SetLatency(uint32_t mode, uint32_t fps) override { return ReflexApply(mode ? mode : 1, fps) && fps; }
     bool RetainsResources() const override { return true; }
     bool Frame(const FrameGenInputs* in) override { return DlssgFrame(in); }
     void BeforeResize() override { DlssgFrame(nullptr); }
@@ -353,6 +356,20 @@ public:
         xellSleep_(xell_, frame);
         Marker(FrameMarker::SimulationStart, frame);
     }
+    const char* LatencyName() const override { return "Intel XeLL"; }
+    // XeSS-FG needs XeLL on; XeLL has no Boost. Its minimum interval is the cap
+    bool SetLatency(uint32_t, uint32_t fps) override {
+        uint32_t us = fps ? 1000000u / fps : 0;
+        if (us != latency_us_ || !latency_set_) {
+            xell_sleep_params_t sp{};
+            sp.bLowLatencyMode = 1;
+            sp.minimumIntervalUs = us;
+            if (xellSetSleepMode_(xell_, &sp) != XELL_RESULT_SUCCESS) return false;
+            latency_us_ = us;
+            latency_set_ = true;
+        }
+        return fps != 0;
+    }
     bool Frame(const FrameGenInputs* in) override {
         if (!in) {
             if (on_) xefgSwapChainSetEnabled_(ctx_, 0);
@@ -459,8 +476,8 @@ private:
 #undef XDECL
     xefg_swapchain_handle_t ctx_ = nullptr;
     xell_context_handle_t xell_ = nullptr;
-    uint32_t max_ = 1, frames_ = 0, fails_ = 0;
-    bool on_ = false, made_ = false;
+    uint32_t max_ = 1, frames_ = 0, fails_ = 0, latency_us_ = 0;
+    bool on_ = false, made_ = false, latency_set_ = false;
     std::string name_ = "XeSS-FG";
 };
 #endif

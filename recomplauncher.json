@@ -470,6 +470,83 @@
       "advanced": true
     },
     {
+      "id": "low_latency",
+      "label": "Low latency",
+      "group": "Display",
+      "help": "NVIDIA Reflex, AMD Anti-Lag 2 or Intel XeLL, whichever your graphics card has: less input lag. Boost keeps an NVIDIA card's clocks up. Frame generation keeps it on.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "low_latency": "off"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "low_latency": "on"
+          }
+        },
+        {
+          "label": "On + Boost",
+          "set": {
+            "low_latency": "boost"
+          }
+        }
+      ],
+      "defaults": {
+        "low_latency": "on"
+      }
+    },
+    {
+      "id": "frame_limiter",
+      "label": "Frame limiter",
+      "group": "Display",
+      "help": "Auto lets the low latency driver hold the FPS cap at the frame's start (one pacer). Precise uses Red Skies' own high resolution timer.",
+      "choices": [
+        {
+          "label": "Auto",
+          "set": {
+            "frame_limiter": "auto"
+          }
+        },
+        {
+          "label": "Precise timer",
+          "set": {
+            "frame_limiter": "precise"
+          }
+        }
+      ],
+      "defaults": {
+        "frame_limiter": "auto"
+      },
+      "advanced": true
+    },
+    {
+      "id": "vrr_cap",
+      "label": "G-SYNC / FreeSync cap",
+      "group": "Display",
+      "help": "With V-Sync on, caps a few FPS under the refresh (157 at 165 Hz) for the lowest latency on a variable refresh display. Judders on a fixed refresh display.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "vrr_cap": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "vrr_cap": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "vrr_cap": "false"
+      },
+      "advanced": true
+    },
+    {
       "id": "show_hud",
       "label": "Show HUD",
       "group": "Display",
