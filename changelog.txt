@@ -7,6 +7,8 @@ License
   notices (LICENSE-MIT, sdk/LICENSE). Earlier releases keep their MIT license.
 
 Graphics
+- New defaults: draw distance 300%, the Balanced effects preset, and the
+  cutscene dump keeps the original Bink files (MP4 still a choice).
 - 3D particles are held back for now: off, and not offered in the launcher
   or the menus, while their look is reworked. The game's own particle
   sprites are drawn as before. The notes below describe the work so far.

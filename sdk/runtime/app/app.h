@@ -32,7 +32,7 @@ struct Settings {
     bool hud_texture_override = false;  // a texture pack's HUD images replace the high quality HUD's drawings
     bool fit_hud = true;             // wider than 4:3: 2D (HUD, menus) keeps its shape and 4:3 layout, centered
     bool upscale_videos = true;      // video frames and stills: bicubic and deinterlaced instead of bilinear
-    uint32_t dump_video_format = 1;  // the launcher's dump writes the cutscenes as 0 their Bink files as they are, 1 MP4 (lossless)
+    uint32_t dump_video_format = 0;  // the launcher's dump writes the cutscenes as 0 their Bink files as they are, 1 MP4 (lossless)
     uint32_t dump_video_codec = 1;   // the launcher's dump writes the cutscenes as 0 H.264, 1 HEVC (H.265), 2 AV1
     bool replace_movies = true;      // movies\replacement\<movie>.mp4 beside the exe played in place of the movie (gpu/movies.h)
     bool skip_intro = true;          // the game's intro movies (GameInfo::intro_movies) are not played at startup
@@ -46,7 +46,7 @@ struct Settings {
     uint32_t post_divisor = 2;
     uint32_t effect_light_budget = 48;
     uint32_t reflection_quality = 2;
-    uint32_t effects_profile = 2; // manual, balanced, performance
+    uint32_t effects_profile = 1; // manual, balanced, performance
     bool adaptive_effects = false;
     uint32_t effects_gpu_budget = 6;
     uint32_t mesh_quality = 2;        // normal model, low/medium/high
@@ -209,7 +209,7 @@ struct Settings {
                                         // (times draw_distance)
     uint32_t horizon_haze = 50;         // modern fog: how far up the sky the haze reaches over the horizon, 0 (none) to
                                         // 100%; the sky at the horizon is the fog's, so the far sea's edge never shows
-    uint32_t draw_distance = 200;       // the game's draw distance (its camera's far value), 100 (original) to 500%;
+    uint32_t draw_distance = 300;       // the game's draw distance (its camera's far value), 100 (original) to 500%;
                                         // its fog reaches as far (src/common/draw_distance.cpp)
     bool rt_reflections = true;         // ray traced reflections on the modern water and in place of the game's env maps (DXR 1.1)
     bool modern_water = true;          // a simulated (FFT) ocean in place of the game's sea; F11

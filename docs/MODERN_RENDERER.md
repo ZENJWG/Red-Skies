@@ -836,7 +836,7 @@ Set on the Advanced graphics page's **Surfaces and weather** and **Look** sectio
 
 ## Draw distance
 
-`draw_distance` (100 to 500%, default 250%) scales the camera's far value, `[[camera+0xE3C]+0x50]`, at 0x2D53C
+`draw_distance` (100 to 500%, default 300%) scales the camera's far value, `[[camera+0xE3C]+0x50]`, at 0x2D53C
 before the camera builds its projection (`src/common/draw_distance.cpp`). The game's distance checks read the same
 value. The game's fog (start, end and density), the modern fog's default distance and the modern water's fog scale by
 the same factor, so the extra distance is not hidden in fog.

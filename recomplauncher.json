@@ -889,7 +889,7 @@
         }
       ],
       "defaults": {
-        "draw_distance": "200"
+        "draw_distance": "300"
       }
     },
     {
@@ -7111,7 +7111,7 @@
         }
       ],
       "defaults": {
-        "effects_profile": "2"
+        "effects_profile": "1"
       },
       "advanced": true
     },
@@ -9207,7 +9207,7 @@
         }
       ],
       "defaults": {
-        "dump_video_format": "1"
+        "dump_video_format": "0"
       },
       "advanced": true
     },
