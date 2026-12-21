@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 
+#include "app/app.h"
 #include "audio/sound_names.h"
 #include "core/log.h"
 #include "kernel/crypto.h"
@@ -271,6 +272,16 @@ Target Resolve(const std::string& xbox_path, uint32_t root_handle) {
     // no Xbox name holds ':', and fs::path would take "D:" as a host drive
     for (auto& part : parts)
         if (part.find(':') != std::string::npos) return {};
+    // The guest and subtitle decoder must see the same font archive, even on ISO installs.
+    if (best->first == kCdRom && parts.size() == 1 && Upper(parts.front()) == "FONTS.ZIP" &&
+        app::Get().custom_textures) {
+        const auto fonts = app::ExeDir() / "textures" / "replacement" / "modern_hud" / "fonts.zip";
+        std::error_code ec;
+        if (fs::is_regular_file(fonts, ec)) {
+            LOG_FIRST(2, "modern HUD: using replacement fonts.zip for %s", xbox_path.c_str());
+            return {fonts.string()};
+        }
+    }
     if (best->first == kCdRom)
         if (const Disc* disc = MountedDisc()) return {{}, true, disc->Find(parts)};
     return {MatchCase(best->second, parts).string()};

@@ -75,6 +75,7 @@ struct PixelKey {
     uint32_t haze = 0;  // second output for translucent coverage and depth
     uint32_t cloud = 0;  // 1-3 local cloud banks, 4 storm sheet
     uint32_t airflow = 0; // local wake pixel variant, only for blended world effects
+    uint32_t text_stages = 0;  // bit per linear text texture
     uint32_t ground_cover = 0; // terrain albedo stage + 1, zero outside eligible draws
     // surface detail: an opaque world draw given relief from stage 0's texture, its brightness read as height and
     // lit from the sun's side on screen

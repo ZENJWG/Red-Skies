@@ -2,7 +2,7 @@
 param(
     [ValidateSet('meshes','textures','materials','videos')][string]$Kind,
     [string]$Game, [int]$Quality, [int]$LodQuality = 3, [string]$Clean, [string]$Upscale,
-    [string]$SourceMode = "vanilla", [switch]$SetupOnly
+    [string]$SourceMode = "vanilla", [ValidateRange(0,3)][int]$MaterialAi = 0, [switch]$SetupOnly
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -50,7 +50,7 @@ try {
     $checks = @()
     $packages = @('pillow')
     $arguments = @($worker, $Kind, $Game, '--quality', "$Quality", '--lod-quality', "$LodQuality")
-    if ($Kind -eq 'materials') { $arguments += @('--source-mode', $SourceMode) }
+    if ($Kind -eq 'materials') { $arguments += @('--source-mode', $SourceMode, '--material-ai', "$MaterialAi") }
     if ($Clean) { $arguments += @('--clean', $Clean) }
     if ($Upscale) { $arguments += @('--upscale', $Upscale) }
     # Everything runs on the private Python below, never one installed on the system: its packages go into
@@ -59,6 +59,7 @@ try {
     $nvidia = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'NVIDIA' }).Count -gt 0
     $torchIndex = $null
     $onnx = $false
+    $aiPackages = @()
     if ($Kind -ne 'meshes') {
         $models = @($Clean, $Upscale) | Where-Object { $_ }
         if ($models -match '\.onnx$') {
@@ -66,7 +67,17 @@ try {
             $checks += 'import onnxruntime as o; assert ''DmlExecutionProvider'' in o.get_available_providers()'
             $onnx = $true
         }
-        if ($Kind -in @('textures','videos') -and ($models -notmatch '\.onnx$')) {
+        # AI materials (skies_ai): PyTorch as for the image models, and CLIP (Transformers), Marigold (Diffusers) at
+        # the versions they were checked with. Their model weights come later, from material_models.py
+        $materialAi = $Kind -eq 'materials' -and $MaterialAi -gt 0
+        if ($materialAi) {
+            $imports += @('transformers','tokenizers')
+            $aiPackages = @('transformers==5.21.0','tokenizers==0.23.3','huggingface_hub==2.3.0')
+            if ($MaterialAi -ge 2) { $imports += 'diffusers'; $aiPackages += 'diffusers==0.43.0' }
+            # Ultra: SigLIP 2's Gemma tokenizer (its fast tokenizer.json is used; sentencepiece is the fallback)
+            if ($MaterialAi -ge 3) { $imports += 'sentencepiece'; $aiPackages += 'sentencepiece' }
+        }
+        if (($Kind -in @('textures','videos') -and ($models -notmatch '\.onnx$')) -or $materialAi) {
             $imports += @('cuda_dlls','torch','spandrel','safetensors')
             if ($nvidia) { $checks += 'import torch; assert torch.cuda.is_available()' }
             $packages += @('spandrel','safetensors','einops','typing_extensions')
@@ -110,35 +121,52 @@ try {
         }
         $ai = Join-Path $runtime 'ai'
         function Install-Packages([string[]]$PipArgs) {
-            $ErrorActionPreference = 'Continue'
             $package = "packages"
-            & $python -B -m pip --isolated --disable-pip-version-check install --progress-bar raw --no-input --no-cache-dir --only-binary=:all: --target $ai --upgrade @PipArgs 2>&1 | ForEach-Object {
-                $line = "$_"
-                if ($line -match '^Downloading ([^- ]+)') {
-                    $package = $Matches[1]
-                    Show-RefineStatus "Downloading $package..."
-                } elseif ($line -match '^Progress (\d+) of (\d+)' -and [double]$Matches[2] -gt 0) {
-                    $percent = [int](100 * [double]$Matches[1] / [double]$Matches[2])
-                    [IO.File]::WriteAllText($status, "Downloading $package - $percent%")
-                } elseif ($line -like 'Installing collected packages*') {
-                    Show-RefineStatus 'Unpacking local AI tools...'
+            # pip unpacks wheels before moving them into the private runtime.
+            # Use the game's models folder for that work, even when Windows TEMP is on C:.
+            $modelsDir = Join-Path $root 'models'
+            [void][IO.Directory]::CreateDirectory($modelsDir)
+            $oldTempDir, $oldTemp, $oldTmp = $env:TMPDIR, $env:TEMP, $env:TMP
+            try {
+                $env:TMPDIR = $env:TEMP = $env:TMP = $modelsDir
+                [IO.File]::AppendAllText($log, "Unpacking packages in $modelsDir" + [Environment]::NewLine)
+                $ErrorActionPreference = 'Continue'
+                & $python -B -m pip --isolated --disable-pip-version-check install --progress-bar raw --no-input --no-cache-dir --only-binary=:all: --target $ai --upgrade @PipArgs 2>&1 | ForEach-Object {
+                    $line = "$_"
+                    if ($line -match '^Downloading ([^- ]+)') {
+                        $package = $Matches[1]
+                        Show-RefineStatus "Downloading $package..."
+                    } elseif ($line -match '^Progress (\d+) of (\d+)' -and [double]$Matches[2] -gt 0) {
+                        $percent = [int](100 * [double]$Matches[1] / [double]$Matches[2])
+                        [IO.File]::WriteAllText($status, "Downloading $package - $percent%")
+                    } elseif ($line -like 'Installing collected packages*') {
+                        Show-RefineStatus 'Unpacking local AI tools...'
+                    }
+                    [IO.File]::AppendAllText($log, $line + [Environment]::NewLine)
                 }
-                [IO.File]::AppendAllText($log, $line + [Environment]::NewLine)
+                $code = $LASTEXITCODE
+            } finally {
+                $env:TMPDIR = $oldTempDir
+                $env:TEMP = $oldTemp
+                $env:TMP = $oldTmp
             }
-            $code = $LASTEXITCODE
             $ErrorActionPreference = 'Stop'
             if ($code -ne 0) { throw 'AI dependency installation failed.' }
         }
         # PyTorch from its own index alone (PyPI's Windows builds are CPU only and may be newer), then the rest from
         # PyPI without their dependencies, so nothing replaces it
         if ($torchIndex) {
-            Install-Packages @('--index-url', $torchIndex, 'torch', 'torchvision')
+            # a PyTorch that already works (an earlier texture build) is kept: only what is missing is fetched
+            $torchCheck = 'cuda_dlls,torch' + $(if ($nvidia) { '; import torch; assert torch.cuda.is_available()' } else { '' })
+            if (!(Test-RefinePython $python $torchCheck)) { Install-Packages @('--index-url', $torchIndex, 'torch', 'torchvision') }
             Install-Packages (@('--index-url', 'https://pypi.org/simple', '--no-deps', 'numpy==2.4.4') + $packages)
         } else {
             Install-Packages (@('--index-url', 'https://pypi.org/simple', 'numpy==2.4.4') + $packages)
         }
         # ONNX models: ONNX Runtime with DirectML, with its own dependencies (none of them PyTorch)
         if ($onnx) { Install-Packages @('--index-url', 'https://pypi.org/simple', 'onnxruntime-directml') }
+        # with their own dependencies (none of them PyTorch), NumPy held at the runtime's version
+        if ($aiPackages) { Install-Packages (@('--index-url', 'https://pypi.org/simple', 'numpy==2.4.4', 'pillow') + $aiPackages) }
         Show-RefineStatus 'Checking local tools...'
         if (!(Test-RefinePython $python $modules)) { throw 'Private runtime incomplete. See refine.log.' }
     }

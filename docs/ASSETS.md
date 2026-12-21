@@ -1,6 +1,6 @@
 # Local assets
 
-In the launcher or **Insert** menu, open **Graphics > Local refinement**. Choose your own game folder or disc image before starting a build. Red Skies no longer downloads prebuilt game assets. Manual replacements remain supported.
+In the launcher or **Insert** menu, open **Packs > Pack settings and tools**. Choose your own game folder or disc image before starting a build. Red Skies no longer downloads prebuilt game assets. Manual replacements remain supported.
 
 ## First build
 
@@ -27,7 +27,7 @@ The builder reads the original textures from the selected game, including aircra
 
 OriginalModels.csv lists excluded model sections. Each preset also contains ModelDetails.csv and RockFormations.csv. These list the model sections, diffuse materials, texture files, refinement methods and triangle counts. Unsupported geometry, sky and effects stay original. Loose model edits and the original collision geometry are unchanged.
 
-With **Graphics > Mesh pack** enabled, loose OBJ edits take priority. **Use refined meshes** prefers generated geometry over matching manual RSM and RSP files. Disable it to use only manual meshes.
+With **Packs > Mesh pack** enabled, loose OBJ edits take priority. **Use refined meshes** prefers generated geometry over matching manual RSM and RSP files. Disable it to use only manual meshes.
 
 ## Textures
 
@@ -41,9 +41,25 @@ Enable **Texture replacements** to load replacement colors. **Use processed text
 
 ## Materials, normals and parallax
 
-**Materials > Build local materials** estimates normals, roughness and exposed metal without AI weights or an external PBR pack. By default it reads the original textures. Enable **Build from replacements** before building to prefer matching PNG or DDS files. The builder falls back to original artwork for missing or unsupported images. Rebuild after changing sources.
+**Materials > Build local materials** estimates normals, roughness and exposed metal. With **AI materials** set to Off it needs no AI weights or external PBR pack. By default it reads the original textures. Enable **Build from replacements** before building to prefer matching PNG or DDS files. The builder falls back to original artwork for missing or unsupported images. Rebuild after changing sources.
 
-The estimates use original texture names, local contrast and color. Painted aircraft, bare metal, glass and terrain use different rules. A mixed atlas can still be misclassified. Tune **Metallic scale**, **Roughness scale**, **Bump strength** and **Shine** live. Higher roughness broadens highlights. Zero metallic scale treats surfaces as dielectric.
+The estimates use original texture names, local contrast and color. Painted aircraft, bare metal, glass and terrain use different rules. A mixed atlas can still be misclassified. Tune **Metallic scale**, **Roughness scale**, **Bump strength**, **Shine** and **Gloss** live. **Gloss** lets smooth paint, glass and bare metal show the sun's highlight and the sky across the whole surface, not only on its bumps. Rough rock and masonry are unaffected, so low-poly terrain stays free of faceting. Higher roughness broadens highlights. Zero metallic scale treats surfaces as dielectric.
+
+**AI materials** (Off, Standard, High, Ultra) improves accuracy when building. Every model is an open download: no Hugging Face account is needed (gated models such as SAM 3 are deliberately not used).
+
+| Level | Models (downloaded once into `models\materials`, SHA-256 checked) | Adds |
+|---|---|---|
+| Standard | PBRify Remix NormalV3 and RoughnessV2 (CC0, 18 MB); CLIP ViT-L/14 (MIT, 1.7 GB) | learned normals and per-pixel roughness; CLIP picks the material where the texture name says little (atlases, unnamed aircraft textures) |
+| High | Marigold IID appearance v1.1 (OpenRAIL++, 2.6 GB) | per-pixel metal and roughness for mixed atlases and coloured metal (needs an NVIDIA card) |
+| Ultra | adds SigLIP 2 So400m (Apache 2.0, 4.6 GB) and CLIPSeg (Apache 2.0, 0.6 GB); SigLIP 2 votes alongside CLIP | a material per region: CLIPSeg finds where each material is, the regions are snapped to the texture's edges and SigLIP 2 checks each one. Canopy glass, engine metal, tyres and logos on an aircraft sheet, and the parts of an atlas, each get their own roughness, metal and relief |
+
+The first AI build also installs PyTorch (CUDA on NVIDIA cards), Transformers and, for High and Ultra, Diffusers into the private runtime under `refine`. On an RTX 4070 SUPER, Standard takes about 0.3 s per texture and High about 1 s. Each build writes `textures\replacement\_materials\materials_report.csv`, which lists each texture's material, whether its name or the image decided it, and (Ultra) the share of each material in its regions. If the AI tools cannot load, the build continues with rules only and says so in `refine.log`.
+
+The builder also runs outside the game on any folder of keyed PNG or DDS textures, using the private runtime:
+
+```bat
+refine\python-3.13.17-numpy-2.4.4\python.exe -B refine\skies_materials.py <images> <output> --names textures\dumps\names.txt --ai 3
+```
 
 Building enables **Material lighting** and **Use local materials** and switches off **Normals only**. Generated maps work with vanilla colors. To use hand-authored `_rs` maps, enable **Texture replacements** and turn off **Use local materials**. For live relief without material lighting, enable **Normals only** and **Surface detail**, then adjust strength, sample radius and height inversion.
 
@@ -76,8 +92,17 @@ python tools/build_model_details.py
 python tools/validate_mesh_packs.py
 ```
 
-The default output is `out/build/release/meshes/replacement/`, with `RockFormations/` and `ModelDetails/` subfolders. Copy both folders into `meshes/replacement/` beside the executable if playing elsewhere. Enable **Graphics > Mesh pack** and keep Dump meshes off. See [Mesh packs](MESH_PACKS.md) for Blender export, optional OBJ archives and how to preserve earlier custom work. The generated meshes incorporate original game geometry and should be generated locally, not committed or bundled with a public release under this project's existing policy.
+The default output is `out/build/release/meshes/replacement/`, with `RockFormations/` and `ModelDetails/` subfolders. Copy both folders into `meshes/replacement/` beside the executable if playing elsewhere. Enable **Packs > Mesh pack** and keep Dump meshes off. See [Mesh packs](MESH_PACKS.md) for Blender export, optional OBJ archives and how to preserve earlier custom work. The generated meshes incorporate original game geometry and should be generated locally, not committed or bundled with a public release under this project's existing policy.
 
 ## GPU vendors
 
 The 14 original vendor DLLs are included byte-for-byte with their SDK headers and accompanying notices: NVIDIA Streamline/DLSS (8), AMD FidelityFX (3) and Intel XeSS (3). See [vendor manifest](VENDOR_SHA256.txt) for integrity checks and [third-party notices](../THIRD_PARTY_NOTICES.md) for the applicable terms. The Windows build/release script handles the separate Microsoft redistributables and compiler toolchain; those are not prebuilt in this source archive. Review the original vendor license terms before public redistribution. No optional SM86 binary package is bundled.
+
+
+## Modern HUD and fonts
+
+Enable **Packs > Texture pack** and restart to load the replacement fonts. **HUD > Modern target markers** controls the seven analytic markers separately. Audio, language, subtitles and captions are under **Game**.
+
+From the project root, run `python tools/build_modern_hud.py` with Pillow and NumPy installed. The generator reads `assets/fonts.zip`, the HUD dumps and `names.txt` under `out/build/release/textures/dumps`, and the Windows Segoe UI fonts. The generated pack lives in `textures/replacement/modern_hud` beside RedSkies.exe. This folder takes priority over automatic upscales and is excluded from automatic PNG cleanup. Move it out of the replacement tree and restart to restore the previous pack.
+
+The charts retain the original coordinates. The renderer filters live text as it changes. Latin letters and numbers use the existing game metrics. Regional glyphs outside the supported range and lettering embedded in illustrations retain their original artwork.

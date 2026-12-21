@@ -101,6 +101,7 @@ void Start(bool meshes, bool materials, bool videos) {
     if (meshes) cmd += L" -LodQuality " + std::to_wstring(s.mesh_lod_quality);
     if (materials && s.material_replacements)
         cmd += s.local_textures ? L" -SourceMode processed" : L" -SourceMode manual";
+    if (materials && s.material_ai) cmd += L" -MaterialAi " + std::to_wstring((std::min)(s.material_ai, 3u));
     if (!meshes && !materials) {  // textures and videos: the Clean and Upscale models
         if (s.clean_model.empty() && s.upscale_model.empty()) { message = "Select a model first"; return; }
         for (auto& name : {s.clean_model, s.upscale_model}) {

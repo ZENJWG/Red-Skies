@@ -55,7 +55,7 @@ Debris physics
 - Casings carry the plane's speed, then trail behind it in the wind and in
   aircraft wakes.
 - Debris splashes into the sea and sinks slowly. Sparks go out.
-- Turn it off under Advanced graphics > Water and effects > Debris physics.
+- Turn it off under Advanced graphics > Effects > Debris physics.
 
 Launcher and Insert menu
 - Asset packs > Process game videos upscales the cutscenes with the same
@@ -89,11 +89,11 @@ Launcher and Insert menu
   Choose 1x for original timing or up to 10x.
 - Advanced graphics > Grass and moss adds terrain detail that fades with
   distance. Grass bends in wind and aircraft wakes. Off by default.
-- Display > Modern target markers smooths brackets, pointers and gunsights.
+- HUD > Modern target markers smooths brackets, pointers and gunsights.
   Turn it off for original or custom sprites. Improved scaled HUD tracking.
-- Display > Interface animations offers Full (default), Reduced and Off.
+- HUD > Interface animations offers Full (default), Reduced and Off.
 
-Graphics > Local refinement
+Packs > Pack settings and tools
 - Keep Low, Medium and High presets together. Choose normal and distant
   models and set one switch distance. Rebuild older presets for this update.
 - Refine terrain, buildings, boats, airships and player or AI aircraft.
@@ -127,7 +127,7 @@ Graphics > Local refinement
    Revenge** disc image (original Xbox, USA retail; `.iso`, a whole dump or an xiso) or the extracted game's
    `default.xbe`, wherever it is. (Or put the `.iso` or the extracted files in the `assets` folder.)
 3. Pick your settings and press **START GAME** (bottom right; F5 or the controller's Start work from anywhere).
-   The settings are in tabs: Game, Display, Graphics, Controls, Sound & language and Cheats (Tab or LB/RB to
+   The settings are in tabs: Game, Display, Graphics, HUD, Camera, Controls, Packs and Cheats (Tab or LB/RB to
    switch). The box under the list explains the selected setting.
 4. The first start translates the game's code for your PC behind a progress window (a few minutes, about 1
    on an 8-core CPU; once). Later starts take a few seconds.
@@ -237,10 +237,10 @@ texture filtering, texture packs, video upscaling, vsync, frame rate, FPS counte
 | `fov` | field of view in percent of the original, 80 to 130 (100 by default). The 3D view fills the window's own shape, whatever it is: wider than 4:3 (16:10, 16:9, 21:9, 32:9) it sees further to the sides (Hor+), narrower (5:4, square, portrait) further up and down (Vert+); nothing stretched, no bars. |
 | `fit_hud` | on any screen shape the HUD and menus keep their 4:3 shape and layout, centered (on by default). Loading screens, menu backdrops and movies are fitted: whole and in their shape, with bars at the sides (above and below on a narrow screen), never cropped. Off stretches them to the screen |
 | `hud_scale` | the HUD's size in percent (50 to 200, 100 by default), each part in its own shape: parts at the screen's edges (gauges, radar, score) grow from their corner or edge, the rest (target brackets, aim, messages) about their own centre, and what is drawn inside a part follows it; whatever crosses the middle (the title logo, centred text) keeps its centre. Everything in screen space over the 3D is sized, the title screen's logo too; full-screen pictures, the cinematic bars and videos keep their size |
-| `debris_lifetime` | Graphics > Advanced graphics > Water and effects > Debris lifetime. New fragments, ejected casings and extra sparks, embers and smoke last 4x longer by default. Choose 1x for original timing or up to 10x. Collisions and particle limits can remove debris earlier. |
-| `debris_physics` | Graphics > Advanced graphics > Water and effects > Debris physics (on by default). Fragments, casings and sparks bounce off nearby surfaces, moving aircraft, boats and vehicles, and each other. Casings carry the plane's speed and drift in wind and wakes. Debris splashes into the sea and sinks slowly. Water spray controls the splash visuals. |
+| `debris_lifetime` | Graphics > Advanced graphics > Effects > Debris lifetime. New fragments, ejected casings and extra sparks, embers and smoke last 4x longer by default. Choose 1x for original timing or up to 10x. Collisions and particle limits can remove debris earlier. |
+| `debris_physics` | Graphics > Advanced graphics > Effects > Debris physics (on by default). Fragments, casings and sparks bounce off nearby surfaces, moving aircraft, boats and vehicles, and each other. Casings carry the plane's speed and drift in wind and wakes. Debris splashes into the sea and sinks slowly. Water spray controls the splash visuals. |
 | `ground_cover` | Advanced graphics > Surfaces and weather > Grass and moss (off by default). Adds shader grass and moss on green parts of recognized terrain. Foliage sway controls wind and flyby motion. Detail fades with model quality and LOD distance. No rebuild needed. |
-| `modern_target_markers` | Display > Modern target markers draws smooth tracking brackets, pointers and gunsights at the HUD resolution. On by default. Turn it off to use the original sprites or custom texture replacements. |
+| `modern_target_markers` | HUD > Modern target markers draws smooth tracking brackets, pointers and gunsights at the HUD resolution. On by default. Turn it off to use the original sprites or custom texture replacements. |
 | `show_hud` | the game's HUD in missions (on by default). Off hides the radar, gauges, markers and messages; the game's menus still show |
 | `pause_in_menu` | the game pauses while the in-game menu (**Insert**) is open or minimized, and carries on when it closes (on by default). Settings changed there show at once on the paused picture |
 | `free_cam_speed`, `free_cam_look`, `free_cam_invert`, `free_cam_pad`, `free_cam_mouse_always` | the free camera: speed in m/s (40), look sensitivity in percent (100), inverted look, the controller's sticks swapped (0 or 1), and the mouse looking without a key held while the menu is minimized. Its keys are in `[free_camera]`. Use **Minimize** at the top right during a mission. Only the Red Skies badge remains in the lower left. **Insert**, Enter, Start or clicking the badge restores the menu and holds the current view. Minimize again to keep exploring, or press **Insert** again to return to your plane. |

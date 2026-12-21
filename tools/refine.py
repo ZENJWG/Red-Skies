@@ -259,7 +259,7 @@ def textures(args, work):
         from skies_materials import generate
         output = work / 'output'
         output.mkdir()
-        generate(files, cache, output, status, args.source_mode)
+        generate(files, cache, output, status, args.source_mode, args.material_ai)
         return output
     output = texture_progress(args.clean, args.upscale, names)
     output.mkdir(parents=True, exist_ok=True)
@@ -570,6 +570,7 @@ def main():
     parser.add_argument('--source-mode', choices=['vanilla', 'manual', 'processed'], default='vanilla')
     parser.add_argument('--clean', type=Path)
     parser.add_argument('--upscale', type=Path)
+    parser.add_argument('--material-ai', type=int, choices=range(4), default=0)
     args = parser.parse_args()
     import msvcrt
     with open('refine.lock', 'a+b') as lock:

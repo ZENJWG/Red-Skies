@@ -38,7 +38,34 @@ Debris physics
 - Debris splashes into the sea and sinks slowly. Sparks go out.
 - Turn it off under Advanced graphics > Water and effects > Debris physics.
 
+Materials (PBR)
+- Smooth paint, glass and bare metal now show the sun's highlight and the
+  sky across their whole surface, not only on their bumps. Painted wings and
+  metal panels finally show their roughness and metal. Rough rock and
+  masonry are unchanged, so low-poly terrain stays free of facets. Tune it
+  with Packs > Materials > Gloss; 0% restores the old look.
+- Dark paint and dark metal keep their highlights. Before, any dark pixel
+  was taken for a baked shadow.
+- Metal shows less of its own diffuse colour and more of what it reflects.
+- Material maps saved as sRGB DDS are read as data, so their normals no
+  longer lean and their roughness and metal no longer darken.
+- Build local materials recognizes the game's textures far better: rockets
+  are no longer rock, Hollywood zeppelins no longer wood, streets no longer
+  trees. Zeppelins, facades, signs, girders, cables, gold, cars and running
+  gear now have their own materials. Effects, lights and flipbooks get no
+  map. Unclassified textures dropped from 372 to 48.
+- New AI materials option: Standard (PBRify normals and roughness, CLIP
+  material detection), High (adds Marigold per-pixel metal and roughness)
+  and Ultra (adds SigLIP 2 and CLIPSeg, so each region of an atlas or
+  aircraft sheet gets its own material). Models download once into
+  models\materials, pinned and SHA-256 checked. All are open downloads; no
+  Hugging Face account is needed. Builds run on the GPU in half precision and
+  write materials_report.csv. If the AI tools cannot load, the build falls
+  back to the rules.
+- skies_materials.py also runs on its own on any folder of keyed textures.
+
 Launcher and Insert menu
+- Launcher and in-game menu text is 10% larger.
 - Asset packs > Process game videos upscales the cutscenes with the same
   Clean and Upscale models as the textures. The results play in place of the
   original videos with the game's own sound, and your own replacement videos
@@ -105,7 +132,8 @@ Repository
 - recomplauncher.json lists the settings added since 1.24: lighting mode,
   raster lighting options, parallax, normals, metal and roughness scales,
   refined mesh presets, processed textures and materials, debris physics,
-  diagnostics, target markers and interface sound captions.
+  diagnostics, target markers, interface sound captions, material gloss and
+  AI materials.
 - Removed the top-level readme.txt. README.md is the project page and
   release/README.txt remains the player guide in each release.
 

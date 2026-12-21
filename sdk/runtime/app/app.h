@@ -55,6 +55,7 @@ struct Settings {
     std::string upscale_model;
     bool local_materials = false;
     bool material_replacements = false;
+    uint32_t material_ai = 0;          // building local materials: 0 rules only, 1 AI (PBRify, CLIP), 2 + Marigold, 3 Ultra (SigLIP 2, CLIPSeg regions)
     bool pom = false;
     bool pom_invert = false;
     uint32_t pom_depth = 2;
@@ -129,6 +130,7 @@ struct Settings {
     bool material_maps = true;
     uint32_t material_bumps = 100;      // the maps' normals, 0 to 200%
     uint32_t material_shine = 100;      // the sun's highlight and the reflections, 0 to 200%
+    uint32_t material_gloss = 100;      // smooth surfaces' own highlight and reflection, 0 to 200%
     std::string film_look = "off";      // colour grading: "off", "technicolor", "newsreel", "noir", "vivid"
     uint32_t film_grain = 0;            // 0 to 100%
     uint32_t vignette = 0;              // darker corners, 0 to 100%

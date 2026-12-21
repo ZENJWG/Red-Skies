@@ -71,7 +71,7 @@ foreach ($item in "xbe_recomp.exe", "clang.exe", "lld-link.exe", "LLVM-LICENSE.t
 }
 New-Item -ItemType Directory -Force (Join-Path $stage "refine"), (Join-Path $stage "models") | Out-Null
 Copy-Item (Join-Path $root "tools\setup.ps1") (Join-Path $stage "refine")
-foreach ($script in "refine", "skies_materials", "mesh_surfaces", "build_model_details", "build_rock_pack", "build_native_lod_aliases", "extract_xiso", "validate_mesh_packs") {
+foreach ($script in "refine", "cuda_dlls", "skies_materials", "skies_ai", "material_models", "mesh_surfaces", "build_model_details", "build_rock_pack", "build_native_lod_aliases", "extract_xiso", "validate_mesh_packs") {
     Copy-Item (Join-Path $root "tools\$script.py") (Join-Path $stage "refine")
 }
 Copy-Item (Join-Path $root "release\README.txt") $stage

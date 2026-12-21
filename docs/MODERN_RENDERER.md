@@ -557,7 +557,7 @@ behind it instead of cutting a hard line into the ground, the sea or a hull (`so
 
 ## Explosion debris and casings
 
-**Graphics > Advanced graphics > Water and effects > Debris lifetime** sets
+**Graphics > Advanced graphics > Effects > Debris lifetime** sets
 `debris_lifetime` from 1x to 10x (default 4x). New debris uses the current setting.
 The game hooks in `src/common/debris_lifetime.cpp` extend the countdown of each
 physical fragment and both lifetime fields of ejected `shell_70mm.tga` particles.

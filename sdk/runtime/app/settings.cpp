@@ -84,6 +84,7 @@ void Load() {
     s.upscale_model = t["upscale_model"].value_or(s.upscale_model);
     s.material_replacements = t["material_replacements"].value_or(s.material_replacements);
     s.local_materials = t["local_materials"].value_or(s.local_materials);
+    s.material_ai = std::min(t["material_ai"].value_or(s.material_ai), 3u);
     s.pom = t["pom"].value_or(s.pom);
     s.pom_invert = t["pom_invert"].value_or(s.pom_invert);
     s.pom_depth = std::clamp(t["pom_depth"].value_or(s.pom_depth), 0u, 8u);
@@ -176,6 +177,7 @@ void Load() {
     s.material_maps = t["material_maps"].value_or(s.material_maps);
     s.material_bumps = std::min(t["material_bumps"].value_or(s.material_bumps), 200u);
     s.material_shine = std::min(t["material_shine"].value_or(s.material_shine), 200u);
+    s.material_gloss = std::min(t["material_gloss"].value_or(s.material_gloss), 200u);
     s.film_look = t["film_look"].value_or(s.film_look);
     s.region_grade = t["region_grade"].value_or(s.region_grade);
     s.region_grade_strength = std::min(t["region_grade_strength"].value_or(s.region_grade_strength), 100u);
@@ -313,6 +315,7 @@ toml::table Table() {
                   {"upscale_model", s.upscale_model},
                   {"material_replacements", s.material_replacements},
                   {"local_materials", s.local_materials},
+                  {"material_ai", s.material_ai},
                   {"pom", s.pom},
                   {"pom_invert", s.pom_invert},
                   {"pom_depth", s.pom_depth},
@@ -405,6 +408,7 @@ toml::table Table() {
                   {"material_maps", s.material_maps},
                   {"material_bumps", s.material_bumps},
                   {"material_shine", s.material_shine},
+                  {"material_gloss", s.material_gloss},
                   {"film_look", s.film_look},
                   {"film_grain", s.film_grain},
                   {"vignette", s.vignette},

@@ -921,6 +921,11 @@ struct Pack {
     Replacement* Find(Key k, bool distant = false) {
         auto own=files.find(k);
         if (own != files.end() && !own->second.is_terrain) return &own->second;
+        // Older packs subdivided the animated menu banner to 201x201.
+        // Keep the native 51x51 grid for its vertex program, including the
+        // shadow pass. Explicit OBJ edits above remain user-controlled.
+        constexpr Key menuBanner = 0xd9ff112219e412e9ull;  // 6198 indices, ui_flag.x
+        if (k == menuBanner) return nullptr;
         if (prefer_local) {
             if (distant) {
                 auto lower = lod.items.find(k);

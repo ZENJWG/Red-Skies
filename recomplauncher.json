@@ -5379,6 +5379,72 @@
       "advanced": true
     },
     {
+      "id": "material_gloss",
+      "label": "Material gloss",
+      "group": "Surfaces and weather",
+      "help": "Highlights and sky reflections across smooth paint, glass and bare metal, not only on their bumps. Zero restores bump-only highlights.",
+      "choices": [
+        {
+          "label": "0%",
+          "set": {
+            "material_gloss": "0"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "material_gloss": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "material_gloss": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "material_gloss": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "material_gloss": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "material_gloss": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "material_gloss": "150"
+          }
+        },
+        {
+          "label": "175%",
+          "set": {
+            "material_gloss": "175"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "material_gloss": "200"
+          }
+        }
+      ],
+      "defaults": {
+        "material_gloss": "100"
+      },
+      "advanced": true
+    },
+    {
       "id": "smoke_lighting",
       "label": "Smoke lighting",
       "group": "Surfaces and weather",
@@ -9727,6 +9793,42 @@
       ],
       "defaults": {
         "material_replacements": "false"
+      },
+      "advanced": true
+    },
+    {
+      "id": "material_ai",
+      "label": "AI materials",
+      "group": "Asset tools",
+      "help": "When building material maps: Off uses rules only. Standard downloads PBRify and CLIP, High adds Marigold, Ultra adds SigLIP 2 and CLIPSeg regions. Open downloads, no account needed.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "material_ai": "0"
+          }
+        },
+        {
+          "label": "Standard",
+          "set": {
+            "material_ai": "1"
+          }
+        },
+        {
+          "label": "High",
+          "set": {
+            "material_ai": "2"
+          }
+        },
+        {
+          "label": "Ultra",
+          "set": {
+            "material_ai": "3"
+          }
+        }
+      ],
+      "defaults": {
+        "material_ai": "0"
       },
       "advanced": true
     },

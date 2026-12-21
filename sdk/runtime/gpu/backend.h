@@ -118,8 +118,22 @@ inline std::atomic<bool> g_flight{true};
 inline std::atomic<bool> g_mission{true};
 
 
-// what the renderer last presented, for the FPS overlay: written at each present, read under g_stats_mutex
+// A snapshot of work submitted in the last frame. A timer alone can still
+// hold a previous measurement after a pass stops running.
+struct RenderedEffects {
+    bool sky = false, clouds = false, mist = false, fog = false, rain = false;
+    bool water = false, reflections = false, raster = false, ao = false, gi = false, hiz = false;
+    bool haze = false, blur = false, focus = false, bloom = false, rays = false;
+    bool flare = false, exposure = false, film = false, boost = false, shockwave = false;
+    uint32_t debris = 0;
+    uint32_t water_wakes = 0, air_wakes = 0, trails = 0, lights = 0;
+    uint32_t meshes = 0, mapped = 0, fallback = 0, relief = 0, parallax = 0, particles = 0;
+};
+
+// Shared by the FPS overlay and settings. Published at present under g_stats_mutex.
 struct FrameStats {
+    RenderedEffects effects;
+    float effects_ms = 0;  // Same set of measured passes as the adaptive budget.
     uint32_t out_w = 0, out_h = 0;          // the swap chain
     uint32_t world_w = 0, world_h = 0;      // the world as the upscaler took it (0: no upscaler ran lately)
     uint32_t up_w = 0, up_h = 0;            // and as it gave it back

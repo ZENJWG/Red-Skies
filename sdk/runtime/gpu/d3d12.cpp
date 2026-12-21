@@ -1170,6 +1170,7 @@ struct DrawTextures {
     ID3D12Resource* res[4];
     bool rt[4] = {};            // stage samples a render target
     float alpha_lod[4] = {};  // extra mip levels retained by Draw distance
+    uint32_t text_stages = 0;
     int8_t cutout[4] = {-1, -1, -1, -1};  // Tex::cutout of the stage's texture
     const std::shared_ptr<const CutoutMask>* mask[4] = {};  // Tex::mask of the stage's texture
     float k[4] = {1, 1, 1, 1};  // Extension::Sample's k
@@ -1401,7 +1402,7 @@ private:
     void Pass(const char* hlsl, const char* entry, DXGI_FORMAT rtv, D3D12_CPU_DESCRIPTOR_HANDLE rh, uint32_t w,
               uint32_t h, ID3D12Resource* const src[3], const DXGI_FORMAT fmt[3], const float p[8],
               float blend) override;
-    void PassN(const char* hlsl, const char* entry, DXGI_FORMAT rtv, D3D12_CPU_DESCRIPTOR_HANDLE rh, uint32_t w,
+    bool PassN(const char* hlsl, const char* entry, DXGI_FORMAT rtv, D3D12_CPU_DESCRIPTOR_HANDLE rh, uint32_t w,
                uint32_t h, ID3D12Resource* const src[3], const DXGI_FORMAT fmt[3], const float* p, uint32_t np,
                float blend, D3D12_GPU_VIRTUAL_ADDRESS tlas = 0);  // Pass with up to 64 constants; tlas: t3, SM 6.5
     ID3D12PipelineState* EnsurePassPipeline(const char* hlsl, const char* entry, DXGI_FORMAT rtv, float blend,
@@ -1597,6 +1598,7 @@ private:
     void ReleaseOldTextures();
     void ResetFrame();
     void CountFps();
+    RenderedEffects rendered_{};
     void PublishStats();
     void PublishRtStatus();  // the menu's ray tracing status (app::SetRtStatus)
     uint64_t stats_pack_bytes_ = 0, stats_game_bytes_ = 0;
@@ -3561,11 +3563,11 @@ void D3D12Backend::Pass(const char* hlsl, const char* entry, DXGI_FORMAT rtv, D3
     PassN(hlsl, entry, rtv, rh, w, h, src, fmt, p, 8, blend);
 }
 
-void D3D12Backend::PassN(const char* hlsl, const char* entry, DXGI_FORMAT rtv, D3D12_CPU_DESCRIPTOR_HANDLE rh,
+bool D3D12Backend::PassN(const char* hlsl, const char* entry, DXGI_FORMAT rtv, D3D12_CPU_DESCRIPTOR_HANDLE rh,
                          uint32_t w, uint32_t h, ID3D12Resource* const src[3], const DXGI_FORMAT fmt[3],
                          const float* p, uint32_t np, float blend, D3D12_GPU_VIRTUAL_ADDRESS tlas) {
     ID3D12PipelineState* pso = EnsurePassPipeline(hlsl, entry, rtv, blend, tlas ? "ps_6_5" : "ps_5_0");
-    if (!pso) return;
+    if (!pso) return false;
     uint32_t slot = AllocSrvSlots(4);
     for (int i = 0; i < 4; i++) {
         if (i == 3 && tlas) {  // the ray traced scene in t3
@@ -3594,6 +3596,7 @@ void D3D12Backend::PassN(const char* hlsl, const char* entry, DXGI_FORMAT rtv, D
     }
     DrawFullScreen(pso, cb.gpu, slot);
     bound_rt_ = bound_ds_ = nullptr;
+    return true;
 }
 
 // a copy of the target to read while drawing to it
@@ -4398,6 +4401,10 @@ ID3D12Resource* D3D12Backend::BindGuestTexture(const State& s, int stage, const 
         }
     }
     const Tex& drawn = movie ? *movie : tx.swap ? *tx.swap : tx;
+    // Live XFONT surfaces change every time a string changes. Never replace a score by a snapshot.
+    if (drawing_2d_ && d.format == 0x1D && d.linear && d.height <= 128 && !tx.swap &&
+        app::Get().custom_textures && !d.cube && d.depth <= 1)
+        stages.text_stages |= 1u << stage;
     stages.cutout[stage] = tx.cutout;
     stages.foliage[stage] = tx.foliage && !tx.cliff;
     stages.mat[stage] = tx.mat;
@@ -6850,7 +6857,11 @@ void D3D12Backend::SkyDraw(const State& s, const Assembled& a) {
     PrepareAirWake(vp, p.eye);
     if (wake_updated_==presents_ && app::Get().effect_wake) p.air = air_volume_;
     if (cinema_sky_camera_.Observe(presents_, p.vp, p.eye)) sky_->ResetHistory();
-    sky_->Draw(cl_.Get(), uint32_t(frame_), View(*rt), rt->fmt, views, rt->w, rt->h, p, SkyClouds());
+    const auto clouds = SkyClouds();
+    sky_->Draw(cl_.Get(), uint32_t(frame_), View(*rt), rt->fmt, views, rt->w, rt->h, p, clouds);
+    rendered_.sky = true;
+    rendered_.clouds = clouds.on != 0;
+    rendered_.mist = clouds.mist[3] > 0 || clouds.mist[7] > 0;
     sky_frame_.have = true;
     sky_frame_.rt = s.rt;
     sky_frame_.zs = s.zs;
@@ -7011,6 +7022,8 @@ bool D3D12Backend::WaterDraw(const State& s, const Assembled& a) {
         drawn_sea_region_ = region;
     }
     water_drawn_ = true;
+    rendered_.water = true;
+    rendered_.water_wakes = p.wake_count;
     std::memcpy(water_frame_.eye, p.eye, sizeof(p.eye));
     water_frame_.have = true;
     water_frame_.rt = s.rt;
@@ -7093,6 +7106,8 @@ void D3D12Backend::WaterReflect() {
     uint32_t slot = AllocSrvSlots(ModernWater::kReflectViews);
     ModernWater::Views views{Cpu(srv_heap_.Get(), slot, srv_inc_), Gpu(srv_heap_.Get(), slot, srv_inc_), srv_inc_};
     const UINT mirrorCount = raster_active_ && app::Get().raster_planar ? rts_->MirrorGeometry(scene) : 0;
+    rendered_.reflections = true;
+    rendered_.hiz |= pyramid != nullptr;
     water_->Reflect(cl_.Get(), uint32_t(frame_), views, View(*rt), rt->fmt, pyramid ? pyramid : ds->res.Get(), rt->w, rt->h, scene.tlas,
                     scene.positions, scene.indices, mirrorCount, rtgi_ && app::Get().raster_probes && app::Get().rt_gi ? rtgi_->Probes(presents_) : nullptr);
     cl_->SetGraphicsRootSignature(root_.Get());
@@ -7332,6 +7347,7 @@ void D3D12Backend::SkyOverlay() {
         return;
     sky_->Overlay(cl_.Get(), uint32_t(frame_), View(*rt), rt->fmt, views, rt->w, rt->h, sky_frame_.vp,
                   shared ? rts_frame_.p.inv_depth_vp : inv, fog);
+    rendered_.fog = fog > 0;
     cl_->SetGraphicsRootSignature(root_.Get());
     binds_ = {};
     bound_rt_ = bound_ds_ = nullptr;
@@ -7471,6 +7487,9 @@ void D3D12Backend::RtGiApply(Target* rt, Target* ds) {
     auto* pyramid = LightingPyramid(ds);
     uint32_t slot = AllocSrvSlots(RtGi::kViews);
     RtGi::Views views{Cpu(srv_heap_.Get(), slot, srv_inc_), Gpu(srv_heap_.Get(), slot, srv_inc_), srv_inc_};
+    rendered_.hiz |= pyramid != nullptr;
+    rendered_.ao = gp.ao > 0;
+    rendered_.gi = gp.gi > 0;
     rtgi_->Apply(cl_.Get(), presents_, views, View(*rt), rt->fmt, pyramid ? pyramid : ds->res.Get(), rt->w, rt->h, scene.tlas,
                  scene.positions, scene.indices, gp);
 }
@@ -8056,8 +8075,9 @@ void D3D12Backend::FxApply() {
         dev_->CreateShaderResourceView(mats ? mat_tex_.Get() : nullptr, &sv, Cpu(srv_heap_.Get(), slot, srv_inc_));
         cl_->SetGraphicsRootDescriptorTable(4, Gpu(srv_heap_.Get(), slot, srv_inc_));
     }
-    if (rt_ok) PassN(kFxLightRtHlsl.c_str(), "psmain", rt->fmt, View(*rt), rt->w, rt->h, srcs, fmts, p, 44, -1, scene.tlas);
-    else PassN(kFxLightHlsl, "psmain", rt->fmt, View(*rt), rt->w, rt->h, srcs, fmts, p, 44, -1);
+    if (PassN(rt_ok ? kFxLightRtHlsl.c_str() : kFxLightHlsl, "psmain", rt->fmt, View(*rt),
+              rt->w, rt->h, srcs, fmts, p, 44, -1, rt_ok ? scene.tlas : 0))
+        rendered_.lights = count;
     fx_occluded_ = rt_ok;
     fx_frames_++;
     if (fx_frames_ > 1 && rt_ok != fx_rt_last_) fx_rt_flips_++;
@@ -8392,6 +8412,7 @@ void D3D12Backend::DebrisApply() {
     cl_->SetGraphicsRootDescriptorTable(3, Gpu(smp_heap_.Get(), EnsureBlitSamplers(), smp_inc_));
     cl_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     cl_->DrawInstanced(6, n, 0, 0);
+    rendered_.debris = n;
     binds_ = {};
     bound_rt_ = bound_ds_ = nullptr;
 }
@@ -8714,6 +8735,7 @@ void D3D12Backend::UpdateWakes(const float eye[3], float dt) {
     std::memcpy(wake_c_[kWakeRows-1],air_volume_.hi,16);
     wake_c_[0][0] = eye[0], wake_c_[0][1] = eye[1], wake_c_[0][2] = eye[2];
     wake_c_[0][3] = float(count);
+    rendered_.air_wakes = uint32_t(count);
     wake_segs_seen_ = std::max(wake_segs_seen_, uint32_t(count));
     wake_frame_ = presents_ + 1;
     if (presents_%600==0) LOGR("airflow field: %zu unit snapshots, %zu moving scenery emitters, %zu active capsules (budget %u)",n,selected.size(),count,budget);
@@ -8789,6 +8811,7 @@ void D3D12Backend::PostFxApply() {
         mat_cam_[3][3] = st.anisotropic_ggx ? 1.0f : 0.0f;
         mat_cam_[1][3] = float(st.material_bumps) / 100.0f;
         mat_cam_[2][3] = float(st.material_shine) / 100.0f;
+        mat_cam_[4][3] = float(st.material_gloss) / 100.0f;
         mat_cam_ok_ = rl > 1e-6f && ul > 1e-6f && fl > 1e-6f;
     }
     if (wake_updated_!=presents_) PrepareAirWake(vp, eye);
@@ -8861,7 +8884,8 @@ void D3D12Backend::PostFxApply() {
                 p[32] = 1.0f / float(rt->w), p[33] = 1.0f / float(rt->h), p[34] = sx, p[35] = sy;
                 ID3D12Resource* srcs[3] = {colour, ds->res.Get(), contrail_tex_.Get()};
                 DXGI_FORMAT fmts[3] = {rt->fmt, kDepthSrv, DXGI_FORMAT_R32G32B32A32_FLOAT};
-                PassN(kPostHlsl, "pscontrail", rt->fmt, View(*rt), rt->w, rt->h, srcs, fmts, p, 36, -1);
+                if (PassN(kPostHlsl, "pscontrail", rt->fmt, View(*rt), rt->w, rt->h, srcs, fmts, p, 36, -1))
+                    rendered_.trails = ns;
             }
         }
     }
@@ -8903,7 +8927,7 @@ void D3D12Backend::PostFxApply() {
                 p[24] = float(std::fmod(anim_seconds_, 1000.0)), p[25] = 0.15f;
                 ID3D12Resource* srcs[3] = {colour, ds->res.Get(), haze_tex_.Get()};
                 DXGI_FORMAT fmts[3] = {rt->fmt, kDepthSrv, DXGI_FORMAT_R32G32B32A32_FLOAT};
-                PassN(kPostHlsl, "pshaze", rt->fmt, View(*rt), rt->w, rt->h, srcs, fmts, p, 28, -1);
+                rendered_.haze = PassN(kPostHlsl, "pshaze", rt->fmt, View(*rt), rt->w, rt->h, srcs, fmts, p, 28, -1);
             }
         }
     }
@@ -8945,7 +8969,7 @@ void D3D12Backend::PostFxApply() {
                 for (int c = 0; c < 3; c++) p[28 + c] = std::pow(std::clamp(weather_.horizon[c], 0.0f, 1.0f), 2.2f);
                 ID3D12Resource* srcs[3] = {colour, ds->res.Get(), nullptr};
                 DXGI_FORMAT fmts[3] = {rt->fmt, kDepthSrv, kBgra};
-                PassN(kPostHlsl, "psrain", rt->fmt, View(*rt), rt->w, rt->h, srcs, fmts, p, 56, -1);
+                rendered_.rain = PassN(kPostHlsl, "psrain", rt->fmt, View(*rt), rt->w, rt->h, srcs, fmts, p, 56, -1);
             }
         }
     }
@@ -9009,7 +9033,7 @@ void D3D12Backend::PostFxApply() {
                 p[24] = 12.0f, p[25] = 8.0f, p[26] = 0.012f, p[27] = aspect;  // close-ups under 12 units, fully at 8
                 ID3D12Resource* srcs[3] = {colour, ds->res.Get(), now_f.res.Get()};
                 DXGI_FORMAT fmts[3] = {rt->fmt, kDepthSrv, DXGI_FORMAT_R32_FLOAT};
-                PassN(kPostHlsl, "psdof", rt->fmt, View(*rt), rt->w, rt->h, srcs, fmts, p, 28, -1);
+                rendered_.focus = PassN(kPostHlsl, "psdof", rt->fmt, View(*rt), rt->w, rt->h, srcs, fmts, p, 28, -1);
             }
             post_focus_i_ ^= 1;
         }
@@ -9031,7 +9055,7 @@ void D3D12Backend::PostFxApply() {
             p[44] = float(presents_ % 1000);
             ID3D12Resource* srcs[3] = {colour, ds->res.Get(), nullptr};
             DXGI_FORMAT fmts[3] = {rt->fmt, kDepthSrv, kBgra};
-            PassN(kPostHlsl, "psblur", rt->fmt, View(*rt), rt->w, rt->h, srcs, fmts, p, 48, -1);
+            rendered_.blur = PassN(kPostHlsl, "psblur", rt->fmt, View(*rt), rt->w, rt->h, srcs, fmts, p, 48, -1);
         }
     }
     std::memcpy(post_prev_vp_, vp, sizeof(vp));
@@ -9198,7 +9222,14 @@ void D3D12Backend::PostFxApply() {
                 p[12] = st.auto_exposure ? 1.0f : 0.0f, p[13] = 1.0f;
                 ID3D12Resource* srcs[3] = {colour, read(post_up_[0]), read(post_rays_)};
                 DXGI_FORMAT fmts[3] = {rt->fmt, kF16, kF16};
-                PassN(kPostHlsl, "pscomposite", rt->fmt, View(*rt), rt->w, rt->h, srcs, fmts, p, 48, -1);
+                if (PassN(kPostHlsl, "pscomposite", rt->fmt, View(*rt), rt->w, rt->h, srcs, fmts, p, 48, -1)) {
+                    rendered_.bloom = p[2] > 0;
+                    rendered_.rays = p[3] > 0;
+                    rendered_.flare = p[11] > 0;
+                    rendered_.exposure = p[12] > 0;
+                    rendered_.shockwave = p[23] > 0;
+                    rendered_.film = graded || look > 0 || st.film_grain || st.vignette || st.lens_softness;
+                }
             }
             post_exp_i_ ^= 1;
         }
@@ -9305,7 +9336,7 @@ void D3D12Backend::BoostApply(const State& s, const Assembled& a) {
     p[10] = 0.5f, p[11] = 0.45f;  // the blur's centre: where the chase camera looks, a little over the plane
     ID3D12Resource* srcs[3] = {colour, nullptr, nullptr};
     DXGI_FORMAT fmts[3] = {rt->fmt, kBgra, kBgra};
-    PassN(kBoostHlsl, "psmain", rt->fmt, View(*rt), rt->w, rt->h, srcs, fmts, p, 12, -1);
+    rendered_.boost = PassN(kBoostHlsl, "psmain", rt->fmt, View(*rt), rt->w, rt->h, srcs, fmts, p, 12, -1);
     binds_ = {};
     bound_rt_ = bound_ds_ = nullptr;
 }
@@ -10036,6 +10067,7 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
         }
     }
     PixelKey pk = MakePixelKey(s, stages.info);
+    pk.text_stages = stages.text_stages;
     pk.quad = sh.quad;
     pk.env = EnvStage(s, a, sh, pk);
     // soft particles: a blended world draw that writes no depth (smoke, fire, explosions, spray), fading its alpha
@@ -10359,6 +10391,12 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     SetViewportScissor(s, size.w);
     SetBlendFactorStencilRef(s);
 
+    rendered_.meshes += a.mesh_upload_id != 0;
+    rendered_.mapped += (pk.material & kMaterialOn) != 0;
+    rendered_.fallback += (pk.material & kMaterialAuto) != 0;
+    rendered_.relief += pk.relief != 0;
+    rendered_.parallax += pk.pom != 0;
+    rendered_.particles += pk.soft != 0;
     if (pk.soft) BindSoftDepth();
     if (pk.material & kMaterialOn) BindMaterialMap(*stages.mat[0]);
     if (pk.material) {
@@ -10578,7 +10616,8 @@ bool D3D12Backend::MaterialBegin() {
     return true;
 }
 
-// a material map at t4: a map without alpha (BC1) reads metallic 0, not the opaque 1 its blocks give
+// a material map at t4: a map without alpha (BC1) reads metallic 0, not the opaque 1 its blocks give. A map saved as
+// sRGB was given its linear format when it was read (texturedumper ReadPackImage)
 void D3D12Backend::BindMaterialMap(const Tex& m) {
     uint32_t slot = AllocSrvSlots(1);
     D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
@@ -11668,6 +11707,9 @@ void D3D12Backend::PublishStats() {
     bool up = up_ && up_used_ && stats_up_present_ != UINT64_MAX && presents_ - stats_up_present_ <= 2;
     std::lock_guard lock(g_stats_mutex);
     FrameStats& s = g_stats;
+    rendered_.raster = raster_active_;
+    s.effects = rendered_;
+    rendered_ = {};
     s.out_w = bb_w_;
     s.out_h = bb_h_;
     s.world_w = up ? stats_world_w_ : 0;
@@ -11702,10 +11744,10 @@ void D3D12Backend::PublishStats() {
     s.water_reflect_gpu_ms = water_drawn_ && Reflections() && water_->ReflectTimer().Measured() ? water_->ReflectTimer().Ms() : 0.0f;
     s.fog_gpu_ms = sky_frame_.have && sky_on_ && sky_ && sky_->OverlayTimer().Measured() ? sky_->OverlayTimer().Ms() : 0.0f;
     effects_budget::preset=std::min(st.effects_profile,2u);
-    if (!st.adaptive_effects || presents_%120==0) {
-        const float effects_ms=(rts_frame_.applied?s.rt_gpu_ms+s.gi_gpu_ms:0.0f)+
+    s.effects_ms = (rts_frame_.applied?s.rt_gpu_ms+s.gi_gpu_ms:0.0f)+
             (sky_frame_.have?s.sky_gpu_ms+s.fog_gpu_ms:0.0f)+(water_drawn_?s.water_gpu_ms+s.water_reflect_gpu_ms:0.0f)+s.light_gpu_ms+s.post_gpu_ms+s.env_gpu_ms;
-        effects_budget::Update(st.adaptive_effects,g_flight.load() && (rts_frame_.applied || sky_frame_.have || water_drawn_),effects_ms,float(st.effects_gpu_budget));
+    if (!st.adaptive_effects || presents_%120==0) {
+        effects_budget::Update(st.adaptive_effects,g_flight.load() && (rts_frame_.applied || sky_frame_.have || water_drawn_),s.effects_ms,float(st.effects_gpu_budget));
     }
     s.effects_tier=effects_budget::Tier();
     post_timed_=env_timed_=false;

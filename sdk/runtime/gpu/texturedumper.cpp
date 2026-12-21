@@ -223,7 +223,7 @@ size_t ListImages(const fs::path& dir, bool local = false) {
     fs::recursive_directory_iterator it(dir, ec);
     for (; !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
         const fs::path& p = it->path();
-        if (it->is_directory(ec) && (_wcsicmp(p.filename().c_str(), L"_maps") == 0 || p == dir / "_local" || p == dir / "_materials")) {
+        if (it->is_directory(ec) && (_wcsicmp(p.filename().c_str(), L"_maps") == 0 || p == dir / "modern_hud" || p == dir / "_local" || p == dir / "_materials")) {
             it.disable_recursion_pending();
             continue;
         }
@@ -253,6 +253,8 @@ void ListPack(const fs::path& dir) {
     g_material_maps = 0;
     size_t n = g.set.manual ? ListImages(dir) : 0;
     if (g.set.manual && g.set.local) n += ListImages(dir / "_local", true);
+    // Explicit HUD art takes precedence over the automatic DDS upscales.
+    if (g.set.manual) n += ListImages(dir / "modern_hud", true);
     if (g.set.materials) n += ListImages(dir / "_materials", true);
     LOGR("texture pack: %zu images in %s, %zu of them material maps (_rs)", n, Utf8(dir).c_str(), g_material_maps);
 }
@@ -737,10 +739,12 @@ bool ReadPackImage(uint64_t key, const fs::path& path, Image& img, IWICImagingFa
                    bool batch = false, bool removeSources = false, const GeneratedMatches* matches = nullptr) {
     const bool cleanup = batch ? removeSources : deleteSources.load();
     const bool dds = _wcsicmp(path.extension().c_str(), L".dds") == 0;
+    // Keep generated line art lossless and editable across rebuilds.
+    const bool hud = path.parent_path().filename() == "modern_hud";
     const bool material = MaterialMap(path);
     fs::path cache;
     std::vector<uint8_t> source;
-    if (!dds) {
+    if (!dds && !hud) {
         // Hash the same bytes WIC decodes. Editing or replacing a PNG cannot
         // revive an old DDS even if the editor preserves timestamps.
         std::ifstream file(path, std::ios::binary | std::ios::ate);
@@ -782,6 +786,20 @@ bool ReadPackImage(uint64_t key, const fs::path& path, Image& img, IWICImagingFa
     }
     // a BC texture's top level is whole blocks
     if (ok && !Uncompressed(img.format) && ((img.width | img.height) & 3)) ok = false;
+    // a material map's channels are data, never colour: one saved as sRGB (some exporters tag every DDS so) would be
+    // decoded on sampling, its normals bent to one side and its roughness and metal darkened. The same bytes, read
+    // linear
+    if (ok && material) {
+        switch (img.format) {
+            case DXGI_FORMAT_BC1_UNORM_SRGB: img.format = DXGI_FORMAT_BC1_UNORM; break;
+            case DXGI_FORMAT_BC2_UNORM_SRGB: img.format = DXGI_FORMAT_BC2_UNORM; break;
+            case DXGI_FORMAT_BC3_UNORM_SRGB: img.format = DXGI_FORMAT_BC3_UNORM; break;
+            case DXGI_FORMAT_BC7_UNORM_SRGB: img.format = DXGI_FORMAT_BC7_UNORM; break;
+            case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: img.format = DXGI_FORMAT_R8G8B8A8_UNORM; break;
+            case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: img.format = DXGI_FORMAT_B8G8R8A8_UNORM; break;
+            default: break;
+        }
+    }
     // a material map without alpha has no metal: its alpha 0, not the opaque 1 the decoder gives (a BC1 file's is
     // read as 0 by its view, D3D12Backend::BindMaterialMap)
     if (ok && !dds && material && !PngHasAlpha(path))
@@ -941,6 +959,10 @@ void ConvertFolder(const fs::path& dir, bool removeSources) {
             for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
                 const auto& p = it->path();
                 if (GetFileAttributesW(p.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) {
+                    it.disable_recursion_pending();
+                    continue;
+                }
+                if (p.filename() == "modern_hud" && it->is_directory(ec)) {
                     it.disable_recursion_pending();
                     continue;
                 }

@@ -366,66 +366,6 @@ def window_trim(v, seq, quality=2):
     return before, p, n, faces, data
 
 
-def loop_subdivide(vertices, seq, levels):
-    """Loop subdivision of a whole section: each edge split at its smooth point (3/8 of each end, 1/8 of the two
-    opposite corners; the midpoint on an open edge), each old vertex moved toward its neighbours, each triangle made
-    four. Every new vertex's parents are its edge's ends, so the runtime takes its UVs as their midpoint."""
-    base = len(vertices)
-    p = vertices[:, :3].view('<f4').astype(float)
-    n = unpack(vertices[:, 3])
-    f = triangles(seq)
-    before = len(f)
-    parents = []
-    for _ in range(levels):
-        pairs = np.sort(f[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2), axis=1)
-        edges, ids = np.unique(pairs, axis=0, return_inverse=True)
-        ids = ids.reshape(-1, 3)
-        opposite = f[:, [2, 0, 1]].ravel()  # the corner across each of a face's edges
-        count = np.bincount(ids.ravel(), minlength=len(edges))
-        far = np.zeros((len(edges), 3))
-        np.add.at(far, ids.ravel(), p[opposite])
-        a, b = edges.T
-        inner = count == 2
-        mid = np.where(inner[:, None], 0.375 * (p[a] + p[b]) + 0.125 * far, 0.5 * (p[a] + p[b]))
-        # old vertices: Loop's weights inside, the open boundary's 3/4 + 1/8 + 1/8 along it
-        nv = len(p)
-        ring = np.zeros((nv, 3))
-        valence = np.zeros(nv)
-        np.add.at(ring, a, p[b]); np.add.at(ring, b, p[a])
-        np.add.at(valence, a, 1); np.add.at(valence, b, 1)
-        edge_ring = np.zeros((nv, 3))
-        open_count = np.zeros(nv)
-        oa, ob = a[~inner], b[~inner]
-        np.add.at(edge_ring, oa, p[ob]); np.add.at(edge_ring, ob, p[oa])
-        np.add.at(open_count, oa, 1); np.add.at(open_count, ob, 1)
-        k = np.maximum(valence, 1)
-        beta = np.where(k > 3, 3 / (8 * k), 3 / 16)
-        moved = (1 - k * beta)[:, None] * p + beta[:, None] * ring
-        boundary = open_count == 2
-        moved[boundary] = 0.75 * p[boundary] + 0.125 * edge_ring[boundary]
-        corner = (open_count > 0) & ~boundary  # a corner of the open edge stays
-        moved[corner] = p[corner]
-        p = np.vstack([moved, mid])
-        n = unit(np.vstack([n, n[a] + n[b]]))
-        parents.extend(zip((a).tolist(), (b).tolist()))
-        e = ids + nv
-        x, y, z = f.T
-        ab, bc, ca = e.T
-        f = np.vstack([np.column_stack((x, ab, ca)), np.column_stack((ab, y, bc)),
-                       np.column_stack((ca, bc, z)), np.column_stack((ab, bc, ca))])
-    if len(p) > 65535 or f.size > 1048576:
-        raise ValueError('Subdivision exceeds index budget')
-    xyz = np.column_stack((p.astype('<f4').view('<u4'), pack(n)))
-    data = (struct.pack('<4sIII', b'RSM1', base, len(p), f.size) + xyz.tobytes() +
-            np.asarray(parents, dtype='<u2').tobytes() + f.astype('<u2').tobytes())
-    return before, p, n, f, data
-
-
-# the front end's backdrop (the title screen's banner of cards: a 51x51 grid with one normal for all of it, so the
-# game shades it flat). Its waves are smoothed: ray traced shadows and occlusion follow a cloth, not 50 flat strips
-BACKDROPS = ('ui_flag.x',)
-
-
 def scenery(name, mat, v, seq, quality=2):
     if name.startswith(('chz_bld_', 'ch_end_')) and mat.startswith('chn_win'):
         return window_trim(v, seq)
@@ -467,8 +407,6 @@ def detail_job(job):
     name, mat, v, seq, kind, texture, scale, quality, prior = job
     if prior is not None:
         return decode(prior, v, seq), 'preserved', False
-    if name in BACKDROPS:
-        return loop_subdivide(v, seq, 1 if quality == 0 else 2), 'backdrop', False
     result = scenery(name, mat, v, seq, quality)
     made_scenery = bool(result)
     if not result:
@@ -514,7 +452,9 @@ def main():
                     entries.setdefault(key, (diffuse, v.copy(), seq, set(), set()))
                 # A draw key is shared across texture variants. Never bind a
                 # replacement to any occurrence of an excluded prop.
-                if excluded_model(name, diffuse) and name not in BACKDROPS: excluded.add(key)
+                # This includes ui_flag.x: the menu animates the native grid.
+                if excluded_model(name, diffuse):
+                    excluded.add(key)
                 assignment_key = (diffuse, scale, v[:,4].tobytes())
                 if mapping.setdefault(key, assignment_key) != assignment_key:
                     mapping[key] = None

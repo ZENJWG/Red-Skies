@@ -658,6 +658,7 @@ std::string TexFetch(const PixelKey& k, int i) {
         return F("float dp%d%s = dot(tc%d.xyz, %s);\n", n, coord == n ? "" : "n", coord, DotInput(map, src).c_str());
     };
     auto tex2d = [&](const std::string& uv) {
+        if (k.text_stages & (1u << i)) return F("hudText(tex%d, %s, texsize[%d].xy)", i, uv.c_str(), i);
         if (unsigned marker = t.flags >> kMarkerShift) return F("hudMarker(%s, %u)",uv.c_str(),marker);
         if (t.flags & kTexWide) return F("spreadtap(tex%d, smp%d, %s, spread[%d], %s)", i, i, uv.c_str(), i, Hooks().ReadScale(t).c_str());
         return F("tex%d.Sample(smp%d, %s)", i, i, uv.c_str());
@@ -947,7 +948,15 @@ float3 material(float3 col, float2 uv, float4 pos, float fade, SamplerState s0, 
     // the face (darker the more a face met the sun), or a reflection or highlight followed each face's own angle. The
     // light follows the bumps' tilt along the surface alone, which averages to nothing over every triangle
     float3 tilt = Np - N * dot(Np, N);
-    float lit = smoothstep(0.03, 0.2, dot(col, float3(0.299, 0.587, 0.114)));  // a baked shadow: no sun there
+    // a baked shadow: no sun there. The light the surface took is its colour over its own texel, so dark paint and
+    // dark metal (low albedo, fully lit) keep their highlights; judged on the colour alone they never glinted
+    const float3 lw = float3(0.299, 0.587, 0.114);
+#ifdef RS_DIFFUSE_MATERIAL
+    float lit = smoothstep(0.03, 0.2, dot(col, lw));
+#else
+    float lc = dot(col, lw);
+    float lit = smoothstep(0.12, 0.45, lc / max(dot(tex0.Sample(s0, uv).rgb, lw), 0.03)) * smoothstep(0.004, 0.02, lc);
+#endif
     // the game's light, more where a bump leans to the sun or the sky and less where it leans away
     // held evenly both ways (tanh): limits of 0.6 and 1.5 cut more of the dark side, so a triangle whose bumps swung
     // more (its face edge on to the sun) came out darker on average
@@ -956,12 +965,18 @@ float3 material(float3 col, float2 uv, float4 pos, float fade, SamplerState s0, 
     // metal: little of its own colour lit, the rest what it reflects
     float3 base = saturate(col);
     float3 F0 = lerp(0.04, base, metal);
-    o *= 1 - 0.55 * metal;
+    o *= 1 - 0.65 * metal;
     float shine = matc[2].w;
-    // the sky's reflection at a typical angle, the same on every triangle, brighter on bumps leaning up; the fog's
+    // gloss: how far the surface's own facing may show in its reflections, for smooth surfaces only. A rough one
+    // (rock, masonry: weight near 0) keeps the facing-free light above, so its low-poly triangles stay unlit by face;
+    // without it a flat painted wing or a bare metal panel showed its roughness and metal only on its bumps
+    float sleek = (1 - rough) * (1 - rough);
+    float gloss = matc[4].w * sleek;
+    // the sky's reflection at a typical angle, brighter on bumps (and, glossy, the surface) facing up; the fog's
     // colour (the sky at the horizon), blurred away by roughness
-    float wsky = lerp(0.35 * (1 - rough) * (1 - rough), 1.0, metal);
-    float3 env = fogcolor.rgb * 0.95 * matenv(F0, rough, 0.6) * saturate(1 + 0.6 * dot(tilt, U));
+    float wsky = lerp(0.35 * sleek, 1.0, metal);
+    float up = dot(tilt, U) + 0.5 * gloss * dot(reflect(-V, N), U);
+    float3 env = fogcolor.rgb * 0.95 * matenv(F0, rough, 0.6) * saturate(1 + 0.6 * up);
     o += env * wsky * shine;
     // the sun's highlight off the bumps: their tilt on a surface taken as facing the eye, less that flat surface's
     // own highlight, so only the bumps glint
@@ -972,6 +987,8 @@ float3 material(float3 col, float2 uv, float4 pos, float fade, SamplerState s0, 
     float3 F = F0 + (1 - F0) * pow(1 - saturate(dot(H, V)), 5);
     float3 Nv = normalize(tilt + V * sqrt(saturate(1 - dot(tilt, tilt))));
     float g = max(matggx(Nv, L, V, H, rough, T, metal*matc[3].w) - matggx(V, L, V, H, rough, T, metal*matc[3].w), 0);
+    // the glossy surface's own highlight, on its bumped normal (half strength: one triangle's flat facing)
+    if (gloss > 0.002) g += 0.5 * gloss * matggx(Np, L, V, H, rough, T, metal*matc[3].w);
     o += g * F * sunfx2.rgb * lit * shine;
     // the effect lights' normal, in the world
     nw = normalize(Np.x * matc[3].xyz + Np.y * matc[4].xyz + Np.z * matc[5].xyz);
@@ -1490,6 +1507,24 @@ std::string PixelHlsl(const PixelKey& k) {
             break;
         }
     }
+    if (k.text_stages) s += R"(
+float4 hudText(Texture2D t, float2 uv, float2 size) {
+    // Cubic coverage, with no video deinterlacing. Filter colour in premultiplied space.
+    float2 p = uv * size - .5, f = frac(p);
+    int2 base = int2(floor(p)) - 1;
+    float2 w[4] = {f*(-.5+f*(1-.5*f)), 1+f*f*(-2.5+1.5*f),
+                   f*(.5+f*(2-1.5*f)), f*f*(-.5+.5*f)};
+    float4 c = 0;
+    [unroll] for (int y=0; y<4; ++y) {
+        [unroll] for (int x=0; x<4; ++x) {
+            float4 v = t.Load(int3(clamp(base+int2(x,y), int2(0,0), int2(size)-1),0));
+            c += float4(v.rgb*v.a,v.a)*w[x].x*w[y].y;
+        }
+    }
+    float zoom = saturate(1-length(fwidth(p))*.7);
+    return saturate(float4(c.rgb/max(.001,c.a), c.a + zoom*.45*c.a*(1-c.a)*(2*c.a-1)));
+}
+)";
     if (k.ground_cover) s += kGroundCoverHlsl;
     if (k.cloud) s += R"(
 float BankHash(float3 p) {
@@ -1660,6 +1695,8 @@ float2 traceRelief(float2 uv, float4 pos) {
             if (t.shadow)
                 body += F("float4 t%d = shadow(tex%d, smp%d, ", i, i, i) + TexUv(t, i, F("tc%d.xy / tc%d.w", i, i)) +
                         F(", tc%d.z / tc%d.w, %d, i.pos.xy, texsize[%d].xy);\n", i, i, t.shadow, i);
+            else if (t.kind == kTex2D && (k.text_stages & (1u << i)))
+                body += F("float4 t%d = hudText(tex%d, %s, texsize[%d].xy);\n", i, i, uv.c_str(), i);
             else if (t.kind == kTex2D && (t.flags >> kMarkerShift))
                 body += F("float4 t%d = hudMarker(%s, %u);\n", i, uv.c_str(), unsigned(t.flags >> kMarkerShift));
             else if (t.kind == kTex2D && (t.flags & kTexWide))
