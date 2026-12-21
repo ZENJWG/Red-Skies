@@ -1,5 +1,6 @@
 Red Skies
 =========
+<img width="3397" height="1898" alt="RedSkies_PE7fwUI4LG" src="https://github.com/user-attachments/assets/735bbe7b-67b8-4b39-880d-152c3a8bab48" />
 
 <a href="https://recomplauncher.com/game/red-skies"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
@@ -10,6 +11,7 @@ of Crimson Skies: High Road to Revenge (Xbox, 2003), renamed Red Skies for this 
 and the launcher are nacholuver1's work; Red Skies adds to it. See Credits at the end.
 
 Original project: https://github.com/nacholuver1/Crimson-Skies-High-Road-To-Revenge-Repo
+
 
 You need your own copy of the game (the USA retail disc image or the extracted game folder). Neither the original
 project nor this fork contains any game data or code.
