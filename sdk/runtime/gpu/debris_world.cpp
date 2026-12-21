@@ -29,10 +29,10 @@ const Mover* Nearest(const Scene& world,Vec p) {
     }
     return best;
 }
-Vec Wind(const Scene& s,Vec p) {
-    Vec flow=s.wind;
-    for (uint32_t i=0;i<s.air.Count();++i) {
-        const auto& row=s.air.rows[i];
+Vec Flow(const airflow::Volume& air,Vec wind,Vec p) {
+    Vec flow=wind;
+    for (uint32_t i=0;i<air.Count();++i) {
+        const auto& row=air.rows[i];
         Vec a=Read(row[0]),axis=Read(row[1]);
         float len=Length(axis),radius=row[0][3];
         if (len<.001f) continue;
@@ -50,6 +50,7 @@ Vec Wind(const Scene& s,Vec p) {
     }
     return flow;
 }
+Vec Wind(const Scene& s,Vec p) { return Flow(s.air,s.wind,p); }
 struct Hit { float t=1.00001f; Vec n,velocity,at; };
 void Sweep(const Mesh& mesh,Vec from,Vec to,float dt,Hit& hit) {
     // In the moving surface's frame, sweep against its most recent pose.
@@ -212,4 +213,5 @@ std::vector<Impact> TakeImpacts() {
     result.swap(impacts);
     return result;
 }
+Vec AirFlow(const airflow::Volume& air,Vec wind,Vec p) { return Flow(air,wind,p); }
 } // namespace gpu::shards

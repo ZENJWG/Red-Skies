@@ -42,6 +42,7 @@ cbuffer P : register(b0) {
     float4 size;  // target width, height, 1 / width, 1 / height
     uint4 cut_at;
     float4 soft;  // sun angular radius (radians), rays per pixel, z 1: the front end (shadows from the depth), 1 on
+    float4 tune;  // the settings: ray bias scale (rt_shadow_bias), edge filter scale (rt_shadow_filter)
 };
 // soft shadows: pstrace's visibility, mean blocker distance, cloud transmittance and kind, for psresolve
 Texture2D<float4> traced : register(t5);
@@ -182,7 +183,7 @@ float ScreenShadow(float2 px, float3 p, float dist, float footprint, float3 dir,
 // Keep the offset small enough to preserve local crevice shadows.
 float ReceiverBias(float3 world) {
     float magnitude = max(max(abs(world.x), abs(world.y)), abs(world.z));
-    return max(0.025, magnitude * (8.0 * 1.192092896e-7));
+    return max(0.025, magnitude * (8.0 * 1.192092896e-7)) * tune.x;
 }
 #ifndef RASTER
 bool Blocked(float3 p, float3 n, float dist, float footprint, float3 dir, bool nearest, out float t) {
@@ -202,7 +203,7 @@ bool Blocked(float3 p, float3 n, float dist, float footprint, float3 dir, bool n
     // Depth is sampled on rasterized triangles. On distant slopes even
     // subpixel reconstruction errors can exceed the float precision bias.
     // Limit the extra clearance to the origin, keeping TMin and contact hits.
-    float clearance = min(0.35, footprint * (0.08 + 0.16 * grazing));
+    float clearance = min(0.35, footprint * (0.08 + 0.16 * grazing)) * tune.x;
     float normalBias = max(bias, clearance) * max(1.0, ramp * (1.0 + 2.0 * grazing * grazing));
     RayDesc r;
     r.Origin = eye.xyz + (p + n*normalBias*side - p/max(dist,1e-3)*(0.25*bias*ramp) + dir*(0.10*bias));
@@ -284,7 +285,7 @@ float Visibility(float3 p, uint k, float nl, float2 gradient) {
     float2 tex = (v.xy*float2(0.5,-0.5)+0.5)*1024-0.5;
     float unitDepth = Span(k)/(1024*24000);
     float2 slope = gradient * unitDepth;
-    float receiver = v.z - (0.32+1.45*(1-nl))*unitDepth;
+    float receiver = v.z - (0.32+1.45*(1-nl))*unitDepth*tune.x;
     float2 f = frac(tex);
     int2 b = int2(floor(tex));
     float sum = 0;
@@ -401,13 +402,13 @@ float4 psresolve(O i) : SV_Target {
     bool normal_ok;
     bool surface = Surface(i.p.xy, p, n, dist, footprint, normal_ok);
     if (!surface) return 1;
-    // Keep the real trace at depth edges; do not borrow a different surface's shadow.
-    if (!normal_ok) return Shade(int2(i.p.xy), me.x, me.z, false);
+    // Keep the real trace at depth edges; do not borrow a different surface's shadow. The filter off: the trace
+    if (!normal_ok || tune.y <= 0) return Shade(int2(i.p.xy), me.x, me.z, false);
     // The minimum transition grows from close contact to distant terrain.
     // Express it in display proportions so internal resolution can change.
     float farWeight = smoothstep(18.0,180.0,dist);
     float radius = clamp(size.y / 1080.0 * lerp(1.4,8.0,farWeight)
-                         * sqrt(soft.x / 0.0046513), 1.0, 18.0);
+                         * sqrt(soft.x / 0.0046513) * tune.y, 1.0, 36.0);
 #ifndef RASTER
     // For separated blockers the sun disc adds a wider penumbra.
     // Weight by occluded fraction so a single distant ray cannot switch
@@ -652,7 +653,7 @@ bool RtShadows::Init(ID3D12Device* dev, const DeviceCaps& caps, ReleaseFn releas
     params[1].DescriptorTable = {3, ranges};
     params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;  // b0
-    params[2].Constants = {0, 0, 36};
+    params[2].Constants = {0, 0, 40};
     params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;  // b1 the clouds
     params[3].Constants = {1, 0, 16};
@@ -685,7 +686,9 @@ void RtShadows::Clear() {
     double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     if (frame_clock_ > 0) frame_dt_ += (std::clamp(now - frame_clock_, 1e-4, 0.25) - frame_dt_) * 0.02;
     frame_clock_ = now;
-    retain_frames_ = uint32_t(std::clamp(kRetainSeconds / frame_dt_, 1800.0, 30000.0));
+    // rt_shadow_memory: how long, in seconds
+    const double keep_s = double(std::clamp(app::Get().rt_shadow_memory, 5u, 300u));
+    retain_frames_ = uint32_t(std::clamp(keep_s / frame_dt_, 60.0, 120000.0));
     // frames with no Apply (menus, a toggle) still age the kept
     if ((frame_ & 255) == 0) {
         for (auto it = cache_.begin(); it != cache_.end();)
@@ -980,7 +983,9 @@ bool RtShadows::Keep(Entry& e, const float vp[16]) {
     }
     // An interior box centre rules out all eight corners being outside the
     // same clip plane. No corner transforms are needed here.
-    if (frame_ - std::max(e.last, e.last_outside) > 3) return false;
+    // rt_shadow_grace: frames the game may leave a caster in view undrawn (a LOD or culling flicker) before its
+    // shadow goes; 3 had cut patches out of shadows where the game skipped a hill or building for a few frames
+    if (frame_ - std::max(e.last, e.last_outside) > std::clamp(app::Get().rt_shadow_grace, 3u, 240u)) return false;
     ++grace_draws_;
     return true;
 }
@@ -1019,7 +1024,7 @@ void RtShadows::Gather(const float vp[16]) {
         // The budget is for retained geometry, not visible triangles. A dense
         // visible scene must not suddenly evict every offscreen shadow caster.
         if (last != frame_) {
-            if (retained_tris + t > kRetainTriangles) continue;
+            if (retained_tris + t > size_t(std::clamp(app::Get().rt_shadow_memory_tris, 1u, 32u)) << 20) continue;
             retained_tris += t;
             ++kept_; kept_tris_ += t;
         }
@@ -1473,8 +1478,12 @@ void RtShadows::Apply(ID3D12GraphicsCommandList* cl, uint32_t slot, D3D12_CPU_DE
         float inv_vp[16], sun[4], eye[4], size[4];
         uint32_t cut_at[4];
         float soft[4];
+        float tune[4];
     } c;
-    static_assert(sizeof(c) == 36 * 4);
+    static_assert(sizeof(c) == 40 * 4);
+    c.tune[0] = float(std::clamp(app::Get().rt_shadow_bias, 10u, 400u)) / 100.0f;
+    c.tune[1] = float(std::min(app::Get().rt_shadow_filter, 200u)) / 100.0f;
+    c.tune[2] = c.tune[3] = 0;
     std::memcpy(c.inv_vp, p.inv_shadow_vp, sizeof(c.inv_vp));
     float len = std::sqrt(p.sun[0] * p.sun[0] + p.sun[1] * p.sun[1] + p.sun[2] * p.sun[2]);
     failure_ = "invalid sun direction";
@@ -1537,7 +1546,7 @@ void RtShadows::Apply(ID3D12GraphicsCommandList* cl, uint32_t slot, D3D12_CPU_DE
             cl->RSSetViewports(1,&view);
             cl->RSSetScissorRects(1,&rect);
             c.cut_at[0] = k;
-            cl->SetGraphicsRoot32BitConstants(2,36,&c,0);
+            cl->SetGraphicsRoot32BitConstants(2,40,&c,0);
             const float limit = spans[k]*(.5f+1.f/1024.f)+.1f; // include texel snapping
             UINT first = 0, end = 0;
             for (const auto& range : casters_) {
@@ -1571,7 +1580,7 @@ void RtShadows::Apply(ID3D12GraphicsCommandList* cl, uint32_t slot, D3D12_CPU_DE
         dev_->CreateShaderResourceView(atlas_.Get(),&sv,atlas_srv);
     } else cl->SetGraphicsRootShaderResourceView(0, s.tlas->GetGPUVirtualAddress());
     cl->SetGraphicsRootDescriptorTable(1, depth_srv);
-    cl->SetGraphicsRoot32BitConstants(2, 36, &c, 0);
+    cl->SetGraphicsRoot32BitConstants(2, 40, &c, 0);
     if (!raster_) cl->SetGraphicsRootShaderResourceView(4, scene_up + blob);
     cl->SetGraphicsRoot32BitConstants(3, 16, &cloud, 0);
     D3D12_VIEWPORT vp{0, 0, float(w), float(h), 0, 1};

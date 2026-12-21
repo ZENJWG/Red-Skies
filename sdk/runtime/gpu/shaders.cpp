@@ -1,4 +1,5 @@
 #include "gpu/airflow.h"
+#include "gpu/grass_blades.h"
 #include "gpu/shaders.h"
 #include "gpu/vertex.h"
 
@@ -69,6 +70,7 @@ const char* kCommonTail = R"(    float4 spread[4];
     float4 surface_params;
     float4 mesh_depth;
     float4 alpha_distance;
+    float4 pvol[17];
 };
 // Perspective-scaled foliage motion, shared by guest vertex programs and fixed-function vertices.
 // Cap the screen displacement close to the camera, so near cards cannot tear across the view.
@@ -532,9 +534,9 @@ float3 groundCover(float3 col, float3 albedo, float3 P, float fog) {
     if (blades<.003) return base;
 
     float time = wake[70].x;
-    float2 windDir = float2(.8,.6);
-    float gust = .69+.19*sin(dot(P.xz,float2(.49,.28))-time*2.1)
-                    +.12*sin(dot(P.xz,float2(-1.36,2.32))-time*3.9);
+    float2 windDir = float2(cos(wake[69].w),sin(wake[69].w));  // the level's wind (gpu/wind.h)
+    float gust = .69+.19*sin(dot(P.xz,float2(.49,.28))-time*.9)
+                    +.12*sin(dot(P.xz,float2(-1.36,2.32))-time*1.6);
     float4 wakeForce = WakeAt(P);
     float2 bend = (windDir*gust*(wake[70].y*.038)+wakeForce.xz*.095)*wake[70].z;
     float flatten = saturate((abs(wakeForce.y)*.05+wakeForce.w)*wake[70].z);
@@ -644,6 +646,545 @@ float4 hudMarker(float2 uv, uint style) {
 }
 )";
 
+// the high quality HUD's other sprites (TexInfo::art, HudArt in d3d12.cpp): gauges, map frames, numerals, map and
+// radar symbols, weapon icons and panels, each redrawn as shapes in its original's colours, as hudMarker draws the
+// target markers. In pieces: a string literal's limit.
+const char* kHudArtHlsl =
+R"(// The high quality HUD's artwork: every HUD sprite redrawn as shapes (signed distances in the original's texels,
+// y down), the same way hudMarker draws the target markers. Colours are the originals'; edges one screen pixel.
+float hsBox(float2 p, float2 c, float2 h, float r) {
+    float2 d = abs(p-c)-h+r;
+    return length(max(d,0.0)) + min(max(d.x,d.y),0.0) - r;
+}
+float hsSeg(float2 p, float2 a, float2 b) {
+    float2 pa = p-a, ba = b-a;
+    float h = saturate(dot(pa,ba)/dot(ba,ba));
+    return length(pa-ba*h);
+}
+// signed distance to the line a-b, positive on the right (clockwise, y down) side
+float hsSide(float2 p, float2 a, float2 b) {
+    float2 n = float2(a.y-b.y, b.x-a.x);
+    return dot(p-a, n)/length(n);
+}
+// convex polygons, either winding
+float hsTri(float2 p, float2 a, float2 b, float2 c) {
+    float d = max(max(hsSide(p,a,b), hsSide(p,b,c)), hsSide(p,c,a));
+    return min(d, max(max(hsSide(p,b,a), hsSide(p,c,b)), hsSide(p,a,c)));
+}
+float hsQuad(float2 p, float2 a, float2 b, float2 c, float2 d) {
+    float e = max(max(hsSide(p,a,b), hsSide(p,b,c)), max(hsSide(p,c,d), hsSide(p,d,a)));
+    return min(e, max(max(hsSide(p,b,a), hsSide(p,c,b)), max(hsSide(p,d,c), hsSide(p,a,d))));
+}
+// distance to a circle's arc: from angle a0 (radians, from +x toward +y) over span
+float hsArc(float2 p, float2 c, float r, float a0, float span) {
+    float2 v = p-c;
+    float t = atan2(v.y,v.x)-a0;
+    t -= 6.2831853*floor(t/6.2831853);
+    if (t <= span) return abs(length(v)-r);
+    float2 e0 = c+r*float2(cos(a0),sin(a0));
+    float2 e1 = c+r*float2(cos(a0+span),sin(a0+span));
+    return min(length(p-e0), length(p-e1));
+}
+float hsEll(float2 p, float2 c, float2 r) {
+    float2 q = (p-c)/r;
+    return (length(q)-1.0)*min(r.x,r.y);
+}
+// radial ticks every step radians (angle from the top, clockwise), from r0 to r1, half width w
+float hsTicks(float a, float r, float step, float r0, float r1, float w) {
+    float s = a/step;
+    float t = (s-floor(s+0.5))*step*r;
+    return max(abs(t)-w, max(r0-r, r-r1));
+}
+float hsCov(float d, float aa) { return 1.0-smoothstep(-aa, aa, d); }
+// paint colour c at opacity a inside d < 0 over o (straight alpha)
+float4 hsOver(float4 o, float d, float3 c, float a, float aa) {
+    float k = a*hsCov(d, aa);
+    float na = k+o.w*(1.0-k);
+    float3 rgb = (c*k+float3(o.x,o.y,o.z)*(o.w*(1.0-k)))/max(na,1e-4);
+    return float4(rgb, na);
+}
+// a filled shape with a dark keyline of width w around it
+float4 hsInk(float4 o, float d, float3 c, float3 keyline, float w, float aa) {
+    o = hsOver(o, d-w, keyline, 1.0, aa);
+    return hsOver(o, d, c, 1.0, aa);
+}
+float3 hsRgb(float r, float g, float b) { return float3(r,g,b)/255.0; }
+
+// ---- the brass gauges: outer ring with caps and side tabs, ticks, bezel -----------------------------------------
+float4 hsRing(float4 o, float2 v, float aa, float r0, float r1, bool caps) {
+    float r = length(v);
+    float ring = abs(r-(r0+r1)*0.5)-(r1-r0)*0.5;
+    if (caps) ring = min(ring, max(abs(r-41.7)-1.5, abs(v.x)-16.0));
+    float3 cream = lerp(hsRgb(196,186,166), hsRgb(255,247,230), smoothstep(r0, r1+1.5, r));
+    o = hsOver(o, ring-1.0, hsRgb(33,20,8), 1.0, aa);
+    o = hsOver(o, ring, cream, 1.0, aa);
+    if (caps) {
+        // side tabs where the gauge is clamped to the panel
+        float2 t = float2(abs(v.x)-39.5, v.y+1.2);
+        float tab = hsBox(t, float2(0.0,0.0), float2(3.0,2.6), 0.6);
+        o = hsOver(o, tab-1.0, hsRgb(33,20,8), 1.0, aa);
+        o = hsOver(o, tab, lerp(hsRgb(219,210,190), hsRgb(252,247,235), saturate(-v.y*0.5+0.5)), 1.0, aa);
+    }
+    return o;
+}
+float hsAngle(float2 v) { return atan2(v.x, -v.y); }
+float4 hsGaugeTicks(float4 o, float2 v, float aa, float r0, float r1) {
+    float a = hsAngle(v), r = length(v);
+    float d = min(hsTicks(a, r, 0.7853982, r0, r1, 0.55), hsTicks(a, r, 0.1963495, r1-3.0, r1, 0.5));
+    return hsOver(o, d, hsRgb(185,170,166), 0.66, aa);
+}
+float4 hsBezel(float4 o, float2 v, float aa) {
+    float r = length(v);
+    float d = abs(r-24.9)-3.6;
+    o = hsOver(o, d, hsRgb(25,16,8), 1.0, aa);
+    float3 metal = lerp(hsRgb(60,56,46), hsRgb(150,146,130), smoothstep(25.5, 27.2, r));
+    metal = lerp(metal, hsRgb(30,24,16), 1.0-smoothstep(0.0,0.9,abs(r-24.6)));
+    return hsOver(o, abs(r-24.6)-2.6, metal, 1.0, aa);
+}
+// horizontal metal band and the read-out window (the glass on dial_frame, a plate on dial_frame_aa)
+float4 hsBand(float4 o, float2 v, float aa, bool plate) {
+    float r = length(v);
+    // the band's arms reach from the bezel to the ring
+    float arm = max(hsBox(v, float2(0.0,-1.0), float2(41.0,8.5), 0.0), 25.0-abs(v.x));
+    float3 m = hsRgb(66,60,50);
+    m = lerp(m, hsRgb(170,168,150), 1.0-smoothstep(0.0,0.8,abs(v.y+8.0)));
+    m = lerp(m, hsRgb(150,148,134), 1.0-smoothstep(0.0,0.8,abs(v.y-4.0)));
+    m = lerp(m, hsRgb(40,32,25), 1.0-smoothstep(0.0,0.9,abs(v.y+6.5)));
+    o = hsOver(o, arm-1.0, hsRgb(25,16,8), 1.0, aa);
+    o = hsOver(o, arm, m, 1.0, aa);
+    // under the window: the lower plate, its rim lit at the top
+    float low = max(r-22.0, 14.5-v.y);
+    float3 pm = lerp(hsRgb(72,70,62), hsRgb(58,61,49), saturate((v.y-16.0)/8.0));
+    pm = lerp(pm, hsRgb(118,120,112), 1.0-smoothstep(0.0,0.8,abs(v.y-15.3)));
+    pm = lerp(pm, hsRgb(173,170,156), (1.0-smoothstep(0.0,0.8,abs(r-21.0)))*step(20.0,v.y));
+    o = hsOver(o, low, pm, 1.0, aa);
+    // the read-out strip across the window
+    float win = hsBox(v, float2(0.0,7.5), float2(19.6,6.7), 0.5);
+    o = hsOver(o, win, hsRgb(25,16,16), 1.0, aa);
+    o = hsOver(o, max(abs(v.y+2.2)-0.8, abs(v.x)-20.0), hsRgb(115,113,107), 1.0, aa);
+    float inner = hsBox(v, float2(0.0,7.5), float2(19.0,6.0), 0.3);
+    if (plate) {
+        float3 pl = lerp(hsRgb(88,86,78), hsRgb(70,69,62), saturate((v.y-1.5)/12.0));
+        o = hsOver(o, inner, pl, 1.0, aa);
+        float rv = min(length(abs(v-float2(0.0,7.5))-float2(16.5,3.8))-0.9, 99.0);
+        o = hsOver(o, rv, hsRgb(150,146,132), 1.0, aa);
+    } else {
+        float g = abs(v.y-7.5)/6.0;
+        o = hsOver(o, inner, hsRgb(90,93,90), 1.0, aa);
+        o.w = lerp(o.w, lerp(0.20, 0.49, g*g), hsCov(inner, aa));
+    }
+    return o;
+}
+float4 hsDial(float2 p, float aa, uint id) {
+    float2 v = p-64.0;
+    float r = length(v);
+    float4 o = float4(0,0,0,0);
+    if (id == 3) {
+        // the multiplayer gauge: two outlined half rings round a black face
+        float sector = max(abs(r-34.9)-7.4, 9.4-abs(v.y));
+        o = hsGaugeTicks(o, v, aa, 28.5, 36.5);
+        float edge = abs(sector+1.1)-1.1;
+        o = hsOver(o, edge-0.9, hsRgb(41,32,16), 1.0, aa);
+        o = hsOver(o, edge, lerp(hsRgb(197,196,184), hsRgb(240,234,220), saturate(-v.y*0.03+0.5)), 1.0, aa);
+        o = hsOver(o, r-21.6, float3(0,0,0), 1.0, aa);
+        float ring = abs(r-22.6)-0.8;
+        o = hsOver(o, ring-0.7, hsRgb(41,32,16), 1.0, aa);
+        o = hsOver(o, ring, hsRgb(230,223,214), 1.0, aa);
+        float tabs = min(hsBox(abs(v), float2(25.0,0.0), float2(2.6,2.0), 0.5),
+                         hsBox(abs(v), float2(0.0,23.0), float2(3.0,1.4), 0.5));
+        o = hsOver(o, tabs-0.8, hsRgb(41,32,16), 1.0, aa);
+        return hsOver(o, tabs, hsRgb(230,223,206), 1.0, aa);
+    }
+    if (id == 4) {
+        // the radar's frame: a tinted face, clear in the forward wedge, and the player's plane at its centre
+        float a = hsAngle(v);
+        float face = r-39.2;
+        float wedge = (abs(a)-0.7853982)*max(r,1.0);
+        o = hsOver(o, face, hsRgb(58,61,58), 0.25, aa);
+        o.w *= lerp(0.0, 1.0, smoothstep(-aa, aa, max(wedge, 1.0-r+0.0)) );
+        o = hsRing(o, v, aa, 39.2, 41.0, true);
+        float plane = min(min(hsBox(v, float2(0.0,0.0), float2(1.0,5.0), 0.4),
+                              hsBox(v, float2(0.0,-1.8), float2(5.5,1.0), 0.4)),
+                          hsBox(v, float2(0.0,3.4), float2(2.9,0.7), 0.3));
+        return hsOver(o, plane, hsRgb(222,214,196), 1.0, aa);
+    }
+    if (id == 5) {
+        // the gauge's black face and its graduations
+        o = hsOver(o, r-40.0, float3(0,0,0), 1.0, aa);
+        float a = hsAngle(v);
+        float d = min(hsTicks(a, r, 0.7853982, 28.8, 39.6, 0.75), hsTicks(a, r, 0.1963495, 33.6, 39.6, 0.55));
+        return hsOver(o, d, hsRgb(168,168,168), 1.0, aa);
+    }
+    // dial_frame (1) and dial_frame_aa (2)
+    if (id == 2) {
+        // the anti aircraft gauge: its lower half riveted plate
+        o = hsGaugeTicks(o, v, aa, 28.5, 36.5);
+        float low = max(r-38.0, -v.y);
+        float3 m = lerp(hsRgb(84,82,74), hsRgb(62,60,52), saturate(v.y/36.0));
+        o = hsOver(o, low, m, 1.0, aa);
+        float aRiv = hsAngle(v);
+        float2 rv = float2(sin(floor(aRiv/0.5236)*0.5236+0.2618), -cos(floor(aRiv/0.5236)*0.5236+0.2618))*32.5;
+        o = hsOver(o, max(length(v-rv)-1.1, -v.y+12.0), hsRgb(150,146,132), 1.0, aa);
+    }
+    if (id == 1) o = hsGaugeTicks(o, v, aa, 28.5, 36.5);
+    o = hsOver(o, r-21.6, float3(0,0,0), 0.99, aa);
+    o = hsBand(o, v, aa, id == 2);
+    o = hsBezel(o, v, aa);
+    return hsRing(o, v, aa, 38.7, 40.7, true);
+}
+
+// ---- gauge needles' fills and masks ----------------------------------------------------------------------------
+float4 hsHalf(float2 p, float aa, uint id) {
+    float2 v = p-64.0;
+    float r = length(v);
+    if (id == 6) return float4(1,1,1, hsCov(max(r-39.0, v.y), aa));
+    if (id == 7) return float4(1,1,1, hsCov(max(r-38.0, -v.y), aa));
+    float d = max(abs(r-32.8)-5.7, id == 8 ? v.y+8.5 : 8.5-v.y);
+    return float4(hsRgb(56,56,56), hsCov(d, aa));
+}
+
+// ---- digits: grey tiles, black figures (HUD_White_0..9) and the score's dollar ---------------------------------
+float hsDigit(float2 p, uint n) {
+    float d = 99.0;
+    if (n == 0) d = abs(hsEll(p, float2(7.6,7.9), float2(2.8,4.4)));
+    else if (n == 1) d = min(hsSeg(p, float2(8.6,3.4), float2(8.6,12.6)), hsSeg(p, float2(8.6,3.4), float2(6.4,5.2)));
+    else if (n == 2) d = min(min(hsArc(p, float2(7.6,6.0), 2.5, 3.40, 3.70), hsSeg(p, float2(9.5,7.9), float2(4.9,12.6))),
+                             hsSeg(p, float2(4.9,12.6), float2(10.8,12.6)));
+    else if (n == 3) d = min(hsArc(p, float2(7.4,5.6), 2.2, 3.60, 4.30), hsArc(p, float2(7.4,10.2), 2.4, 4.00, 4.60));
+    else if (n == 4) d = min(min(hsSeg(p, float2(9.0,3.4), float2(4.6,10.1)), hsSeg(p, float2(4.6,10.1), float2(11.0,10.1))),
+                             hsSeg(p, float2(9.0,6.0), float2(9.0,12.6)));
+    else if (n == 5) d = min(min(hsSeg(p, float2(5.9,3.4), float2(10.2,3.4)), hsSeg(p, float2(5.9,3.4), float2(5.4,7.6))),
+                             hsArc(p, float2(7.6,9.8), 2.8, 4.10, 4.60));
+    else if (n == 6) d = min(abs(hsEll(p, float2(7.6,10.0), float2(2.6,2.6))), hsArc(p, float2(10.6,9.6), 5.6, 3.00, 1.40));
+    else if (n == 7) d = min(hsSeg(p, float2(4.8,3.4), float2(10.9,3.4)), hsSeg(p, float2(10.9,3.4), float2(6.6,12.6)));
+    else if (n == 8) d = min(abs(hsEll(p, float2(7.6,5.6), float2(2.1,2.2))), abs(hsEll(p, float2(7.6,10.3), float2(2.6,2.4))));
+    else { float2 q = float2(15.2,15.8)-p; d = min(abs(hsEll(q, float2(7.6,10.0), float2(2.6,2.6))), hsArc(q, float2(10.6,9.6), 5.6, 3.00, 1.40)); }
+    return d-0.62;
+}
+float hsDollar(float2 p, float2 c, float s) {
+    float2 q = (p-c)/s;
+    float d = min(hsArc(q, float2(0.0,-2.0), 2.0, 1.2, 4.3), hsArc(q, float2(0.0,2.0), 2.0, 4.35, 4.3));
+    d = min(d, hsSeg(q, float2(0.0,-5.6), float2(0.0,5.6)));
+    return (d-1.0)*s;
+}
+float4 hsTile(float2 p, float aa, uint id) {
+    if (id == 25) return float4(1,1,1, hsCov(hsDollar(p, float2(8.3,8.4), 1.15), aa));
+    float3 c = hsRgb(189,190,189);
+    if (p.x < 4.0) c = hsRgb(214,215,214);
+    if (p.x >= 14.0) c = hsRgb(148,150,148);
+    float4 o = float4(c, hsCov(2.0-p.x, aa*0.5));
+    return hsOver(o, hsDigit(p, id-15), float3(0,0,0), 1.0, aa);
+}
+)"
+R"(
+// ---- radar and map symbols: badges (16), blips, icons (32) -----------------------------------------------------
+float hsHouse(float2 p, float2 c, float s, bool door) {
+    float2 q = (p-c)/s;
+    float d = min(hsTri(q, float2(-4.2,0.2), float2(0.0,-3.8), float2(4.2,0.2)), hsBox(q, float2(0.0,1.8), float2(2.8,2.4), 0.0));
+    if (door) d = max(d, -hsBox(q, float2(0.0,2.6), float2(0.8,1.6), 0.0));
+    return d*s;
+}
+float hsSpanner(float2 p, float2 c, float s) {
+    float2 q = (p-c)/s;
+    float d = hsSeg(q, float2(-2.4,-2.4), float2(2.4,2.4))-0.8;
+    // open ended heads at both ends, their jaws facing outward
+    float h0 = max(length(q-float2(-3.5,-3.5))-2.6, -(hsSeg(q, float2(-3.5,-3.5), float2(-7.0,-7.0))-0.95));
+    float h1 = max(length(q-float2(3.5,3.5))-2.6, -(hsSeg(q, float2(3.5,3.5), float2(7.0,7.0))-0.95));
+    return min(d, min(h0, h1))*s;
+}
+float hsPlaneTop(float2 p, float2 c, float s) {
+    float2 q = (p-c)/s;
+    float d = hsBox(q, float2(0.0,0.2), float2(0.75,6.6), 0.6);
+    d = min(d, hsQuad(q, float2(-7.2,-2.6), float2(7.2,-2.6), float2(6.0,0.4), float2(-6.0,0.4)));
+    d = min(d, hsBox(q, float2(0.0,6.3), float2(3.3,0.75), 0.3));
+    d = min(d, hsBox(q, float2(0.0,-6.6), float2(3.3,0.45), 0.2));
+    return d*s;
+}
+float hsFlag(float2 p, float2 c, float s) {
+    float2 q = (p-c)/s;
+    float pole = hsSeg(q, float2(-6.0,7.0), float2(0.6,-7.2))-0.7;
+    float flag = hsQuad(q, float2(1.2,-6.4), float2(7.4,0.6), float2(3.8,3.6), float2(-1.8,0.0));
+    flag = max(flag, -(hsSeg(q, float2(-6.0,7.0), float2(0.6,-7.2))-1.5));
+    return min(pole, flag)*s;
+}
+float hsGun(float2 p, float2 c, float s) {
+    float2 q = (p-c)/s;
+    float d = hsBox(q, float2(-2.4,3.6), float2(4.8,3.2), 0.8);
+    d = min(d, hsSeg(q, float2(-3.8,0.6), float2(3.6,-6.4))-0.75);
+    d = min(d, hsSeg(q, float2(0.0,0.6), float2(7.2,-5.8))-0.75);
+    return d*s;
+}
+float hsStar(float2 p, float2 c, float ro, float ri, float n) {
+    float2 v = p-c;
+    float a = atan2(v.x, -v.y);
+    float seg = 6.2831853/n;
+    float t = a-seg*floor(a/seg+0.5);
+    float2 q = length(v)*float2(abs(sin(t)), cos(t));
+    // one point: the triangle from its tip to the inner corners
+    float2 tip = float2(0.0, ro), side = ri*float2(sin(seg*0.5), cos(seg*0.5));
+    float s0 = hsSide(float2(0.0,0.0), side, tip);
+    return s0 < 0.0 ? hsSide(q, side, tip) : -hsSide(q, side, tip);
+}
+float4 hsBadge(float2 p, float aa, uint id) {
+    float2 v = p-8.0;
+    float r = length(v);
+    float3 rim, ring, fill;
+    if (id == 26) { rim = hsRgb(61,199,61); ring = hsRgb(30,255,30); fill = hsRgb(43,213,43); }
+    else if (id == 27) { rim = hsRgb(72,71,141); ring = hsRgb(0,0,201); fill = hsRgb(53,52,198); }
+    else if (id == 28) { rim = hsRgb(143,74,73); ring = hsRgb(216,0,0); fill = hsRgb(199,50,50); }
+    else if (id == 33 || id == 34) { rim = hsRgb(148,150,130); ring = hsRgb(34,48,109); fill = hsRgb(40,50,140); }
+    else { rim = hsRgb(110,176,95); ring = hsRgb(82,167,75); fill = hsRgb(40,170,48); }
+    float4 o = float4(rim, hsCov(r-6.9, aa));
+    o = hsOver(o, r-6.1, ring, 1.0, aa);
+    o = hsOver(o, r-4.9, fill, 1.0, aa);
+    float3 w = hsRgb(250,253,250);
+    float sym;
+    if (id <= 28 || id == 30) sym = hsHouse(p, float2(8.0,8.6), 0.95, true);
+    else if (id == 29) sym = hsSpanner(p, float2(8.0,8.0), 0.62);
+    else if (id == 31) sym = hsPlaneTop(p, float2(8.0,8.0), 0.55);
+    else if (id == 32) sym = hsGun(p, float2(8.3,8.3), 0.55);
+    else if (id == 33) sym = hsDollar(p, float2(8.0,8.0), 0.62);
+    else sym = hsFlag(p, float2(8.0,8.0), 0.5);
+    return hsOver(o, sym, w, 1.0, aa*0.8);
+}
+float4 hsBlip(float2 p, float aa, uint id) {
+    float2 v = p-float2(8.5,7.5);
+    if (id == 39) return float4(1,1,1, hsCov(abs(length(p-float2(8.0,7.5))-4.3)-0.9, aa));
+    float d = min(hsBox(v, float2(0,0), float2(2.6,2.6), 0.4), (abs(v.x)+abs(v.y)-3.6)*0.7071);
+    float3 c = id == 35 ? hsRgb(0,240,0) : id == 36 ? hsRgb(248,64,64) : id == 37 ? hsRgb(56,56,208) : float3(1,1,1);
+    return float4(c, hsCov(d, aa));
+}
+float4 hsIcon(float2 p, float aa, uint id) {
+    float2 c = float2(16.0,16.0);
+    float3 w = float3(1,1,1);
+    if (id >= 46) {
+        float r = length(p-c);
+        if (id == 46) return float4(w, hsCov(r-11.0, aa));
+        float4 o = float4(hsRgb(36,36,150), hsCov(r-11.0, aa));
+        o = hsOver(o, r-9.6, hsRgb(56,58,206), 1.0, aa);
+        o = hsOver(o, r-8.2, hsRgb(70,72,190), 1.0, aa);
+        float sym;
+        if (id == 47) {
+            // a crate: its top lit, two faces below
+            float top = hsQuad(p, float2(16.0,9.2), float2(22.4,12.2), float2(16.0,15.2), float2(9.6,12.2));
+            float body = hsQuad(p, float2(9.6,12.2), float2(16.0,15.2), float2(22.4,12.2), float2(22.4,19.0));
+            body = min(body, hsQuad(p, float2(9.6,12.2), float2(16.0,15.2), float2(16.0,22.4), float2(9.6,19.0)));
+            body = min(body, hsQuad(p, float2(16.0,15.2), float2(22.4,12.2), float2(22.4,19.0), float2(16.0,22.4)));
+            o = hsOver(o, body, hsRgb(200,204,226), 1.0, aa);
+            o = hsOver(o, min(hsSeg(p, float2(16.0,15.2), float2(16.0,22.4)), min(hsSeg(p, float2(9.6,12.2), float2(16.0,15.2)), hsSeg(p, float2(16.0,15.2), float2(22.4,12.2))))-0.5, hsRgb(60,62,160), 1.0, aa);
+            return hsOver(o, top, w, 1.0, aa);
+        }
+        if (id == 48) {
+            sym = min(hsEll(p, float2(16.0,14.6), float2(6.8,4.6)), hsTri(p, float2(13.0,17.0), float2(16.5,18.0), float2(14.4,21.6)));
+            return hsOver(o, sym, hsRgb(236,236,230), 1.0, aa);
+        }
+        // the sheriff's star
+        sym = hsStar(p, c, 8.6, 4.4, 6.0);
+        o = hsOver(o, sym, hsRgb(226,224,218), 1.0, aa);
+        o = hsOver(o, abs(length(p-c)-2.6)-0.6, hsRgb(24,24,136), 1.0, aa);
+        return o;
+    }
+    float d;
+    if (id == 40) d = hsPlaneTop(p, float2(15.5,15.8), 1.1);
+    else if (id == 41) d = hsFlag(p, float2(16.4,15.6), 1.05);
+    else if (id == 42) d = hsGun(p, float2(16.2,15.2), 1.0);
+    else if (id == 43) d = hsSpanner(p, float2(16.0,16.0), 1.25);
+    else if (id == 44) d = hsDollar(p, float2(16.2,16.0), 1.4);
+    else {
+        // the base: a house drawn in outline, its door filled
+        float h = hsHouse(p, float2(16.0,16.6), 1.9, false);
+        d = max(h, -(h+1.6));
+        d = min(d, hsBox(p, float2(16.0,20.8), float2(1.8,2.4), 0.0));
+    }
+    return float4(w, hsCov(d, aa));
+}
+
+// ---- weapon icons: grey with black keylines ---------------------------------------------------------------------
+float2 hsRot(float2 q, float a) { float s = sin(a), c = cos(a); return float2(c*q.x+s*q.y, -s*q.x+c*q.y); }
+// a rocket pointing toward -x, its centre at c, rotated by a
+float4 hsRocket(float4 o, float2 p, float2 c, float a, float aa) {
+    float2 q = hsRot(p-c, a);
+    float3 g = hsRgb(168,168,168), k = float3(0,0,0);
+    float fins = hsQuad(q, float2(2.0,-4.6), float2(4.6,-4.6), float2(6.0,0.0), float2(2.0,0.0));
+    fins = min(fins, hsQuad(q, float2(2.0,0.0), float2(6.0,0.0), float2(4.6,4.6), float2(2.0,4.6)));
+    o = hsInk(o, fins, g, k, 1.0, aa);
+    float body = hsBox(q, float2(1.5,0.0), float2(5.0,1.8), 0.5);
+    float nose = hsBox(q, float2(-5.0,0.0), float2(3.0,1.1), 1.0);
+    o = hsInk(o, min(body, nose), g, k, 1.0, aa);
+    return hsOver(o, abs(q.x+1.9)-0.5+max(abs(q.y)-1.8, 0.0)*9.0, k, 1.0, aa);
+}
+// a shell (cannon, armor piercing) pointing toward -x
+float4 hsShell(float4 o, float2 p, float2 c, float len, float aa) {
+    float2 q = p-c;
+    float3 g = hsRgb(168,168,168), k = float3(0,0,0);
+    float body = max(hsBox(q, float2(0.0,0.0), float2(len,2.6), 0.0), length(q-float2(len-3.4,0.0))-len*1.1);
+    float tip = hsEll(q, float2(-len+3.0,0.0), float2(3.5,2.6));
+    float sh = min(max(hsBox(q, float2(0.0,0.0), float2(len,2.6), 0.0), -q.x-len+3.0), tip);
+    o = hsInk(o, sh, g, k, 1.0, aa);
+    o = hsOver(o, max(abs(q.x-len+3.2)-0.9, abs(q.y)-2.6), k, 1.0, aa);
+    return o;
+}
+float4 hsBullet(float4 o, float2 p, float2 c, float aa) {
+    float2 q = p-c;
+    float s = min(hsBox(q, float2(0.6,0.0), float2(2.2,1.3), 0.2), hsEll(q, float2(-1.6,0.0), float2(1.6,1.3)));
+    o = hsInk(o, s, hsRgb(168,168,168), float3(0,0,0), 1.0, aa);
+    return hsOver(o, max(abs(q.x-0.9)-0.45, abs(q.y)-1.3), float3(0,0,0), 1.0, aa);
+}
+float4 hsAmmo(float2 p, float aa, uint id) {
+    float4 o = float4(0,0,0,0);
+    float3 g = hsRgb(168,168,168), k = float3(0,0,0);
+    if (id == 50) {
+        // shotgun: three shells standing in a box
+        float box = hsBox(p, float2(16.5,16.5), float2(7.0,6.6), 0.0);
+        o = hsInk(o, box, hsRgb(192,192,192), k, 1.0, aa);
+        o = hsOver(o, min(abs(p.x-13.9)-0.55, abs(p.x-19.1)-0.55)+max(abs(p.y-16.0)-6.6,0.0)*9.0, k, 1.0, aa);
+        o = hsOver(o, abs(p.y-20.6)-0.45+max(abs(p.x-16.5)-7.0,0.0)*9.0, k, 1.0, aa);
+        return o;
+    }
+    if (id == 51) {
+        float r = length(p-16.0);
+        float d = min(abs(r-6.4)-1.4, max(hsSeg(p, float2(12.0,12.0), float2(20.0,20.0))-1.2, r-6.0));
+        return hsInk(o, d, g, k, 1.0, aa);
+    }
+    if (id == 52) return hsRocket(o, p, float2(15.6,16.5), 0.0, aa);
+    if (id == 53) {
+        o = hsRocket(o, p, float2(16.0,11.8), -0.7853982, aa);
+        return hsRocket(o, p, float2(16.6,21.5), 0.0, aa);
+    }
+    if (id == 54) {
+        o = hsRocket(o, p, float2(14.8,11.0), 0.0, aa);
+        o = hsRocket(o, p, float2(16.8,16.2), 0.0, aa);
+        return hsRocket(o, p, float2(17.8,21.6), 0.0, aa);
+    }
+    if (id == 55) {
+        o = hsShell(o, p, float2(14.6,11.6), 6.8, aa);
+        return hsShell(o, p, float2(17.8,21.6), 6.8, aa);
+    }
+    if (id == 56) {
+        o = hsOver(o, hsArc(p, float2(22.0,16.5), 11.5, 2.35, 1.55)-1.3, k, 1.0, aa);
+        o = hsOver(o, hsArc(p, float2(22.0,16.5), 11.5, 2.35, 1.55)-0.5, g, 1.0, aa);
+        return hsShell(o, p, float2(19.2,16.0), 6.4, aa);
+    }
+    if (id == 57) {
+        float bolt = min(hsQuad(p, float2(16.0,8.6), float2(23.4,8.6), float2(18.6,15.8), float2(13.4,15.8)),
+                         hsQuad(p, float2(14.0,14.6), float2(21.4,14.6), float2(14.0,25.4), float2(13.6,25.0)));
+        return hsInk(o, bolt, g, k, 1.0, aa);
+    }
+    if (id == 58) {
+        float2 q = hsRot(p-float2(16.0,17.0), 0.7853982);
+        float tor = min(hsBox(q, float2(1.0,0.0), float2(6.0,1.4), 1.3), hsTri(q, float2(6.5,0.0), float2(9.0,-2.6), float2(9.0,2.6)));
+        o = hsOver(o, abs(hsEll(p, float2(16.0,17.0), float2(7.4,7.4)))-0.6, hsRgb(120,120,120), 0.75, aa);
+        return hsInk(o, tor, g, k, 1.0, aa);
+    }
+    if (id == 59) {
+        float body = length(p-float2(16.0,19.2))-5.4;
+        body = min(body, hsBox(p, float2(16.6,12.4), float2(1.6,2.0), 0.4));
+        o = hsInk(o, body, g, k, 1.0, aa);
+        o = hsOver(o, hsSeg(p, float2(17.4,10.6), float2(19.6,7.0))-0.55, k, 1.0, aa);
+        return hsOver(o, length(p-float2(14.4,17.8))-1.2, hsRgb(220,220,220), 1.0, aa);
+    }
+    if (id == 60) {
+        // concussion: a shock wave of broken rings and a white dart through it
+        float2 v = p-16.0;
+        float a = atan2(v.y, v.x), r = length(v);
+        float dash = abs(frac(a*2.0+r*0.15)-0.5)-0.18;
+        float rings = max(min(abs(r-13.0)-0.9, abs(r-9.5)-0.8), dash*4.0);
+        o = hsOver(o, rings, hsRgb(104,104,104), 1.0, aa);
+        float dart = min(hsBox(p, float2(19.0,16.0), float2(5.0,1.6), 0.6), hsTri(p, float2(24.0,12.4), float2(29.4,16.0), float2(24.0,19.6)));
+        return hsInk(o, dart, hsRgb(200,200,200), hsRgb(64,72,64), 0.8, aa);
+    }
+    if (id == 61) {
+        o = hsBullet(o, p, float2(11.6,12.0), aa);
+        o = hsBullet(o, p, float2(19.6,12.0), aa);
+        o = hsBullet(o, p, float2(13.6,19.6), aa);
+        return hsBullet(o, p, float2(21.6,19.6), aa);
+    }
+    // gatling: the barrels' cluster from the side
+    float g6 = hsBox(p, float2(16.0,15.6), float2(6.8,6.6), 1.2);
+    o = hsInk(o, g6, hsRgb(80,80,80), k, 1.0, aa);
+    float ribs = max(abs(frac((p.y-9.0)/3.2)-0.5)*3.2-0.55, g6+1.2);
+    return hsOver(o, ribs, hsRgb(120,120,120), 1.0, aa);
+}
+)"
+R"(
+// ---- panels -----------------------------------------------------------------------------------------------------
+float4 hsPanel(float2 p, float aa, uint id) {
+    if (id == 10) return float4(1,1,1, hsCov(length(p-128.0)-39.0, aa));
+    if (id == 12) return float4(1,1,1, hsCov(hsBox(p, float2(64.0,16.0), float2(54.0,7.0), 0.0), aa));
+    if (id == 13 || id == 14) {
+        float y = id == 13 ? p.y : 128.0-p.y;
+        float3 c = y < 79.0 ? hsRgb(49,4,0) : (y < 81.0 ? float3(0,0,0) : hsRgb(132,138,148));
+        return float4(c, hsCov(y-84.0, aa));
+    }
+    if (id == 63) return float4(0,0,0,1);
+    if (id == 11) {
+        // the boss's health meter frame: a cream border, a dark glass, quarter and sixteenth marks
+        float outer = min(hsBox(p, float2(64.0,16.0), float2(55.5,8.0), 1.0), hsBox(p, float2(64.0,16.0), float2(18.0,9.4), 1.0));
+        float inner = hsBox(p, float2(64.0,15.8), float2(52.0,4.2), 0.0);
+        float4 o = float4(0,0,0,0);
+        o = hsOver(o, outer, hsRgb(74,61,41), 0.85, aa);
+        o = hsOver(o, max(outer+0.8, -(inner-1.0)), lerp(hsRgb(230,223,206), hsRgb(121,109,90), saturate((p.y-21.5)*0.8)), 1.0, aa);
+        o = hsOver(o, max(abs(inner)-0.6, inner-0.6), hsRgb(74,61,41), 0.8, aa);
+        o = hsOver(o, inner, float3(0,0,0), 0.2, aa);
+        float s = (p.x-11.5)/6.75;
+        float tick = max(abs(frac(s+0.5)-0.5)*6.75-0.6, max(abs(p.y-18.0)-1.5, abs(p.x-64.0)-50.0));
+        float quarter = max(abs(frac((p.x-11.5)/27.0+0.5)-0.5)*27.0-0.6, max(abs(p.y-15.8)-4.2, abs(p.x-64.0)-50.0));
+        return hsOver(o, min(tick, quarter), hsRgb(140,125,123), 0.5, aa);
+    }
+    if (id == 64) {
+        // the pause menu's panel: dark glass, a lit line between two dark ones
+        float b = hsBox(p, float2(228.5,52.5), float2(228.5,52.5), 0.0);
+        float4 o = float4(hsRgb(88,82,80), hsCov(b, aa));
+        o = hsOver(o, b+1.0, hsRgb(197,192,189), 1.0, aa);
+        o = hsOver(o, b+2.0, hsRgb(33,28,25), 1.0, aa);
+        return hsOver(o, b+3.0, float3(0,0,0), 147.0/255.0, aa);
+    }
+    if (id == 65) {
+        // the threat arrow: red, strongest at its point and along its edges
+        float d = max(hsTri(p, float2(1.4,128.0), float2(41.6,4.4), float2(41.6,251.6)), -hsTri(p, float2(29.6,128.0), float2(42.6,0.0), float2(42.6,256.0)));
+        float edge = 1.0-smoothstep(0.0, 2.6, -d);
+        float a = max(max(0.33, 1.0-(p.x-1.0)*0.025), 0.8*edge);
+        return float4(hsRgb(255,85,82), a*hsCov(d, aa));
+    }
+    // the zoom view's overlay: grey round a soft white eye piece
+    float2 e = (p-256.0)/float2(136.0,172.0);
+    return float4(lerp(hsRgb(132,132,132), float3(1,1,1), 1.0-smoothstep(0.84, 1.0, length(e))), 1.0);
+}
+
+// art id per HudArt (d3d12.cpp), its size in texels
+float2 hudArtSize(uint id) {
+    if (id <= 9) return float2(128.0,128.0);
+    if (id == 10) return float2(256.0,256.0);
+    if (id <= 12) return float2(128.0,32.0);
+    if (id <= 14) return float2(16.0,128.0);
+    if (id <= 39) return float2(16.0,16.0);
+    if (id <= 62) return float2(32.0,32.0);
+    if (id == 63) return float2(4.0,4.0);
+    if (id == 64) return float2(512.0,128.0);
+    if (id == 65) return float2(64.0,256.0);
+    return float2(512.0,512.0);
+}
+float4 hudArtAt(float2 p, float aa, uint id) {
+    if (id <= 5) return hsDial(p, aa, id);
+    if (id <= 9) return hsHalf(p, aa, id);
+    if (id <= 14) return hsPanel(p, aa, id);
+    if (id <= 25) return hsTile(p, aa, id);
+    if (id <= 34) return hsBadge(p, aa, id);
+    if (id <= 39) return hsBlip(p, aa, id);
+    if (id <= 49) return hsIcon(p, aa, id);
+    if (id <= 62) return hsAmmo(p, aa, id);
+    return hsPanel(p, aa, id);
+}
+// the art in texture coordinates: the bars tile across, the rest clamped to their sprite
+float4 hudArt(float2 uv, uint id) {
+    float2 size = hudArtSize(id);
+    float2 p = (id == 13 || id == 14) ? float2(frac(uv.x), saturate(uv.y))*size : saturate(uv)*size;
+    float2 q = uv*size;
+    float pixel = clamp(max(length(ddx(q)), length(ddy(q))), 0.015, 8.0);
+    return hudArtAt(p, 0.62*pixel, id);
+}
+)";
+
 // texture shader stage i, per its mode
 std::string TexFetch(const PixelKey& k, int i) {
     uint32_t mode = (k.tex_modes >> (i * 5)) & 0x1F;
@@ -658,7 +1199,10 @@ std::string TexFetch(const PixelKey& k, int i) {
         return F("float dp%d%s = dot(tc%d.xyz, %s);\n", n, coord == n ? "" : "n", coord, DotInput(map, src).c_str());
     };
     auto tex2d = [&](const std::string& uv) {
+        if (t.art) return F("hudArt(%s, %u)", uv.c_str(), unsigned(t.art));
         if (k.text_stages & (1u << i)) return F("hudText(tex%d, %s, texsize[%d].xy)", i, uv.c_str(), i);
+        if (k.text_stages & (16u << i))
+            return F("hudSharp(tex%d, smp%d, %s, %s)", i, i, uv.c_str(), (k.text_stages & (256u << i)) ? "1.0" : "0.0");
         if (unsigned marker = t.flags >> kMarkerShift) return F("hudMarker(%s, %u)",uv.c_str(),marker);
         if (t.flags & kTexWide) return F("spreadtap(tex%d, smp%d, %s, spread[%d], %s)", i, i, uv.c_str(), i, Hooks().ReadScale(t).c_str());
         return F("tex%d.Sample(smp%d, %s)", i, i, uv.c_str());
@@ -797,6 +1341,645 @@ std::string PsHelpers() { return kPsSbyte + Hooks().Shadow() + kPsTail; }
 
 // PixelKey::env: the env stage's sample goes through envpick, which keeps its direction and texel and hands the
 // combiners env_sel in its place; the info for gpu/env_reflect.cpp is packed by envoct and envpack
+const char* kVolumeHlsl = R"(
+// 3D particles (PixelKey::volume): the game's sprite replaced by an object of our own. Its card only says where
+// (the quad, solved in the world from its texture coordinates: centre, size and plane), what colour and how faded,
+// and the texture's kind (DrawConstants::pvol[6].w, [11]); its picture is not drawn. Smoke and fire are volumes
+// marched along the view ray, lit by the sun through themselves or glowing by their heat; glows are balls of light
+// gas with a halo; debris puffs are grainy dust; shockwaves are shells of hot gas in the card's plane; tracers
+// are glowing filaments: all volumes. Every one shaped by world space noise, so no two look alike
+float pvHash(float3 p) {
+    p = frac(p * 0.3183099 + 0.1);
+    p *= 17.0;
+    return frac(p.x * p.y * p.z * (p.x + p.y + p.z));
+}
+float pvNoise(float3 x) {
+    float3 i = floor(x), f = frac(x);
+    f = f * f * (3 - 2 * f);
+    return lerp(lerp(lerp(pvHash(i), pvHash(i + float3(1, 0, 0)), f.x),
+                     lerp(pvHash(i + float3(0, 1, 0)), pvHash(i + float3(1, 1, 0)), f.x), f.y),
+                lerp(lerp(pvHash(i + float3(0, 0, 1)), pvHash(i + float3(1, 0, 1)), f.x),
+                     lerp(pvHash(i + float3(0, 1, 1)), pvHash(i + float3(1, 1, 1)), f.x), f.y), f.z);
+}
+// octaves faded out once a pixel spans their cells
+float pvFbm(float3 p, float px, int octaves) {
+    float s = 0, a = 0.5, w = 0;
+    [loop] for (int o = 0; o < octaves; o++) {
+        s += a * lerp(0.5, pvNoise(p), saturate(2 - px * 3));
+        w += a;
+        p = p * 2.03 + float3(17.1, 3.7, 9.2);
+        px *= 2.03;
+        a *= 0.5;
+    }
+    return s / w;
+}
+// a scattering puff's light brought into the frame's range by its brightest channel, its hue kept: clipped channel
+// by channel, a puff lit toward the low sun went from orange to yellow, green and white across it (rainbow rings)
+float3 pvFit(float3 c) {
+    c = max(c, 0);
+    float m = max(c.r, max(c.g, c.b));
+    return m > 0.7 ? c * ((0.7 + 0.3 * (1 - exp(-(m - 0.7) / 0.3))) / m) : c;
+}
+float3 pvFire(float heat) {
+    float3 c = lerp(float3(0.30, 0.03, 0.00), float3(1.00, 0.32, 0.04), smoothstep(0.00, 0.45, heat));
+    c = lerp(c, float3(1.00, 0.78, 0.36), smoothstep(0.40, 0.80, heat));
+    return lerp(c, float3(1.00, 0.97, 0.88), smoothstep(0.80, 1.20, heat));
+}
+float3 pvRotate(float3 p, float a, float b) {
+    float ca = cos(a), sa = sin(a), cb = cos(b), sb = sin(b);
+    p.xz = float2(p.x * ca - p.z * sa, p.x * sa + p.z * ca);
+    p.xy = float2(p.x * cb - p.y * sb, p.x * sb + p.y * cb);
+    return p;
+}
+// the light at a point: ambient, and the sun reaching it (trans), normalized to the scene's brightness
+float3 pvLight(float trans, float ambk) {
+    float3 sunc = pvol[9].rgb, amb = pvol[10].rgb;
+    float norm = max(dot(amb + sunc * 0.8, float3(0.299, 0.587, 0.114)), 0.05);
+    return (amb * ambk + sunc * trans) / norm;
+}
+// collisions: how far a world point is behind the scene's surface along its own line of sight (the ground, a rock, a
+// wall, a plane, as the depth buffer has them), negative in front of it; -1e9 off screen, in front of the sky or
+// with no depth. surf: where that line of sight meets the surface
+float pvBehind(float3 q, float3 eye, out float3 surf) {
+    surf = q;
+#ifdef PV_DEPTH
+    if (pvol[16].w < 0.5) return -1e9;
+    float4 h = float4(q, 1);
+    float4 cl = float4(dot(pvol[12], h), dot(pvol[13], h), dot(pvol[14], h), dot(pvol[15], h));
+    if (cl.w <= 1e-4) return -1e9;
+    float2 ndc = cl.xy / cl.w;
+    if (any(abs(ndc) > 1)) return -1e9;
+    float2 px = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) / pvol[7].xy;
+    float sd = soft_depth.Load(int3(px, 0));
+    if (sd <= 0) return -1e9;
+    float3 dq = q - eye;
+    float dist = length(dq);
+    float sdist;
+    if (zparams.x != 0) {
+        sdist = dist * (zparams.x * zparams.y / max(sd + zparams.x, 1e-12)) / cl.w;   // a w buffer: by view depth
+    } else {
+        float4 hs = float4(ndc, 1 - sd, 1);
+        float4 ws = float4(dot(pvol[0], hs), dot(pvol[1], hs), dot(pvol[2], hs), dot(pvol[3], hs));
+        sdist = distance(ws.xyz / (abs(ws.w) > 1e-8 ? ws.w : 1e-8), eye);
+    }
+    surf = eye + dq * (sdist / max(dist, 1e-5));
+    return dist - sdist;
+#else
+    return -1e9;
+#endif
+}
+// the distance between a ray (o, unit d) and the segment a-b, and how far along the ray it is closest
+float2 pvSeg(float3 o, float3 d, float3 a, float3 b) {
+    float3 u = b - a, w = o - a;
+    float bu = dot(d, u), cu = dot(u, u), dw = dot(d, w), uw = dot(u, w);
+    float den = max(cu - bu * bu, 1e-8);
+    float s = saturate((uw - bu * dw) / den);
+    float3 q = a + u * s;
+    float tr = max(dot(q - o, d), 0);
+    return float2(length(o + d * tr - q), tr);
+}
+float pvBox(float3 q, float3 b) {
+    float3 e = abs(q) - b;
+    return length(max(e, 0)) + min(max(e.x, max(e.y, e.z)), 0);
+}
+float3 pvHash3(float n) {
+    return float3(pvHash(float3(n, 1.7, 3.1)), pvHash(float3(5.3, n, 7.9)), pvHash(float3(2.2, 9.4, n)));
+}
+// debris (mode 9): one to six solid pieces tumbling in the card's place; sub: 0 rock, 1 dirt clods, 2 wood
+// splinters, 3 a shell casing, 4 glass shards, 5 water drops. The distance to the nearest, its index in id
+static int pv_count;
+static float pv_sub, pv_seed, pv_t, pv_R;
+static float3 pv_C;
+static float3 pv_at[6];    // each piece's centre, after its collision with the scene
+static float pv_rest[6];   // 1 a piece come to rest on a surface (it stops tumbling)
+void pvPlace(float3 eye) {
+    [loop] for (int i = 0; i < pv_count; i++) {
+        float3 h = pvHash3(pv_seed * 31 + i * 7.13);
+        float r = pv_R * (pv_count == 1 ? 0.55 : (i == 0 ? 0.42 : 0.2 + 0.16 * h.x));
+        float3 off = pv_count == 1 ? 0 : (h * 2 - 1) * pv_R;
+        float lo = length(off), room = max(pv_R - r * 1.4, 0);
+        off = lo > room ? off * room / max(lo, 1e-5) : off;
+        if (i == 0 && pv_count > 1) off *= 0.3;
+        float3 c = pv_C + off;
+        // a piece inside the ground, a rock or a plane (behind its surface by less than the effect's size) is
+        // pushed back out onto it and lies there, instead of sinking through
+        float3 surf;
+        float b = pvBehind(c, pvol[4].xyz, surf);
+        pv_rest[i] = 0;
+        if (b > -r && b < pv_R * 2) {
+            c = surf - normalize(surf - pvol[4].xyz + 1e-6) * r * 0.9;
+            pv_rest[i] = 1;
+        }
+        pv_at[i] = c;
+    }
+}
+float pvPiece(float3 S, int i, out float3 q, out float r) {
+    float3 h = pvHash3(pv_seed * 31 + i * 7.13);
+    r = pv_R * (pv_count == 1 ? 0.55 : (i == 0 ? 0.42 : 0.2 + 0.16 * h.x));
+    float3 lp = S - pv_at[i];
+    // tumbling, each at its own rate about its own axes, until it lands (water drops do not tumble)
+    float spin = pv_sub > 4.5 ? 0 : (1.5 + 3 * h.y) * (h.z > 0.5 ? 1 : -1) * (1 - pv_rest[i]);
+    float tt = pv_rest[i] > 0.5 ? h.z * 40 : pv_t;
+    q = pv_sub > 4.5 ? lp : pvRotate(lp, tt * spin + h.x * 6.28, tt * spin * 0.7 + h.y * 6.28);
+    float d;
+    float nz = pvNoise(q / r * 2.3 + i * 11.7 + pv_seed * 5) - 0.5;
+    if (pv_sub < 0.5) {
+        // a rock: a broken, faceted chunk
+        float3 sh = float3(0.85, 0.62, 0.72) * (0.85 + 0.3 * h);
+        d = max(pvBox(q, r * sh), (abs(q.x) + abs(q.y) + abs(q.z) - r * 1.25) * 0.57735) + r * 0.16 * nz;
+    } else if (pv_sub < 1.5) {
+        d = length(q) - r * 0.8 + r * 0.38 * nz;       // a clod of earth
+    } else if (pv_sub < 2.5) {
+        d = pvBox(q, r * float3(1.5, 0.2, 0.32)) + r * 0.05 * nz;   // a wood splinter
+    } else if (pv_sub < 3.5) {
+        d = max(length(q.yz) - r * 0.36, abs(q.x) - r * 1.3) - r * 0.03;   // a shell casing
+    } else if (pv_sub < 4.5) {
+        d = max(pvBox(q, r * float3(1, 0.035, 0.8)), dot(q, normalize(float3(1, 0, 1.3))) - r * 0.25);   // glass
+    } else {
+        d = length(q * float3(1, 0.8, 1)) * 0.95 - r * 0.55;   // a falling drop of water, drawn out
+    }
+    return d;
+}
+float pvPieces(float3 S, out int id) {
+    float best = 1e9;
+    id = 0;
+    [loop] for (int i = 0; i < pv_count; i++) {
+        float3 q;
+        float r;
+        float d = pvPiece(S, i, q, r);
+        if (d < best) best = d, id = i;
+    }
+    return best;
+}
+float4 pvObjects(float3 eye, float3 rd, float3 C, float R, float scene, float seed, float t, float fpx, float sub,
+                 float3 tint, float3 L) {
+    pv_sub = sub, pv_seed = seed, pv_t = t, pv_R = R, pv_C = C;
+    pv_count = sub < 0.5 ? 3 : sub < 1.5 ? 6 : sub < 2.5 ? 3 : sub < 3.5 ? 1 : sub < 4.5 ? 5 : 6;
+    pvPlace(eye);
+    float3 oc = eye - C;
+    float b = dot(oc, rd), hh = b * b - (dot(oc, oc) - R * R);
+    if (hh <= 0) return 0;
+    float sq = sqrt(hh);
+    // the pieces may lie a little outside the bounds once pushed out of a surface; the scene's surface still ends
+    // the ray
+    float t0 = max(-b - sq * 1.3, 0.05), t1 = min(-b + sq * 1.3, scene);
+    if (t1 <= t0) return 0;
+    float tt = t0, dmin = 1e9, tmin = t0;
+    int id = 0;
+    bool hit = false;
+    [loop] for (int k = 0; k < 40; k++) {
+        int j;
+        float d = pvPieces(eye + rd * tt, j);
+        if (d < dmin) dmin = d, tmin = tt, id = j;
+        if (d < max(fpx * 0.35, R * 0.002)) { hit = true; break; }
+        tt += max(d * 0.8, fpx * 0.25);
+        if (tt > t1) break;
+    }
+    // antialiased silhouette: a near miss within a pixel covers part of it
+    float cover = hit ? 1 : saturate(1 - dmin / max(fpx, 1e-4));
+    if (cover <= 0) return 0;
+    float3 S = eye + rd * tmin;
+    float e = max(fpx * 0.5, R * 0.004);
+    float3 q;
+    float r;
+    float3 n = normalize(float3(1, -1, -1) * pvPiece(S + float3(e, -e, -e), id, q, r) +
+                         float3(-1, -1, 1) * pvPiece(S + float3(-e, -e, e), id, q, r) +
+                         float3(-1, 1, -1) * pvPiece(S + float3(-e, e, -e), id, q, r) +
+                         float3(1, 1, 1) * pvPiece(S + float3(e, e, e), id, q, r) + 1e-9);
+    pvPiece(S, id, q, r);
+    float3 h = pvHash3(seed * 31 + id * 7.13);
+    float grain = pvNoise(q / r * 6 + id * 3.1);
+    float3 albedo;
+    if (sub < 0.5) albedo = tint * (0.7 + 0.25 * h.x) * (0.75 + 0.5 * grain);
+    else if (sub < 1.5) albedo = tint * (0.6 + 0.3 * h.x) * (0.7 + 0.5 * grain);
+    else if (sub < 2.5) albedo = tint * (0.75 + 0.2 * h.x) * (0.82 + 0.18 * sin(q.x / r * 26 + grain * 5));
+    else if (sub < 3.5) albedo = float3(0.80, 0.58, 0.24) * (0.9 + 0.1 * grain);
+    else if (sub < 4.5) albedo = lerp(tint, float3(0.75, 0.88, 0.86), 0.6);
+    else albedo = lerp(tint, float3(0.70, 0.80, 0.90), 0.5);
+    float3 sunc = pvol[9].rgb, amb = pvol[10].rgb;
+    float norm = max(dot(amb + sunc * 0.8, float3(0.299, 0.587, 0.114)), 0.05);
+    float ao = saturate(0.55 + 0.45 * dot(n, normalize(S - C + 1e-6)));
+    float diff = saturate(dot(n, L));
+    float3 lit = (amb * (0.6 + 0.4 * n.y) * ao + sunc * diff) / norm;
+    float3 hv = normalize(L - rd);
+    float fres = 0.04 + 0.96 * pow(1 - saturate(dot(n, -rd)), 5);
+    float3 col;
+    if (sub > 2.5) {
+        // metal, glass and water: a sharp highlight from the sun, the sky in the edges
+        float gloss = sub < 3.5 ? 40 : 160;
+        float3 spec = sunc / norm * pow(saturate(dot(n, hv)), gloss) * (sub < 3.5 ? 2.5 : 6);
+        float3 sky = amb / norm * (0.6 + 0.4 * n.y);
+        if (sub < 3.5) col = albedo * lit * 0.8 + spec * albedo + sky * albedo * 0.3;
+        else {
+            col = albedo * lit * 0.45 + spec + sky * fres;
+            cover *= saturate(0.28 + 0.7 * fres + dot(spec, 0.33));
+        }
+    } else {
+        float rough = pow(saturate(dot(n, hv)), 12) * 0.08;
+        col = albedo * lit + sunc / norm * rough;
+    }
+    return float4(col, cover);
+}
+// lights (6), sparks (7), electric arcs (8) and light shafts (10): their light, unpremultiplied for a blended draw
+// as the volumes' (rgb, cover). card: the game's own picture, its background taken out
+float4 pvGlow(float mode, float3 eye, float3 rd, float3 P, float3 C, float R, float3 Tu, float3 Tv, float scene,
+              float seed, float t, float fpx, float3 tint, float warm, float4 card, float4 d0, bool additive) {
+    float3 toC = C - eye;
+    float tc = dot(toC, rd);
+    float3 cp = eye + rd * tc;
+    float d = length(cp - C) / R;
+    float vis = saturate((scene - tc) / max(R * 0.5, 1e-3) + 0.5);   // its middle behind a wall: hidden
+    float3 light = 0;
+    float cover = 0;
+    float flick = 0.88 + 0.24 * pvNoise(float3(seed * 13, t * 9, 0.5));
+    if (mode < 6.5) {
+        // a light: a small white hot core, a glow round it falling off as light does, a faint shimmer of the
+        // air in it and a faint star glint along the card's axes
+        float core = exp(-pow(d / 0.07, 2));
+        float hz = pvFbm(float3((cp - C) / (R * 0.35) + seed * 13 + float3(0, -t * 0.4, 0)), fpx / (R * 0.35), 2);
+        float halo = 0.45 / (1 + pow(d / 0.11, 2)) * (1 - smoothstep(0.5, 1, d)) * (0.75 + 0.5 * hz);
+        float2 g = float2(dot(cp - C, normalize(Tu + 1e-9)), dot(cp - C, normalize(Tv + 1e-9))) / R;
+        float glint = (exp(-abs(g.y) / 0.012) * saturate(1 - abs(g.x) * 1.3) +
+                       exp(-abs(g.x) / 0.012) * saturate(1 - abs(g.y) * 1.3)) * 0.1;
+        light = (lerp(tint, 1, 0.7) * core * 2.4 + tint * (halo + glint)) * vis * flick;
+        cover = saturate(core + halo * 1.6 + glint) * vis;
+        // inside the sprite's own glow: its picture fades to nothing before the quad's edge, so must the light
+        // (a quad drawn from part of its texture would otherwise show its square)
+        float vb = max(d0.r, max(d0.g, d0.b));
+        float m = saturate(additive ? max(card.r, max(card.g, card.b)) / max(vb, 0.05) : card.a / max(d0.a, 0.05));
+        float env = smoothstep(0.0, 0.3, m) * saturate(1.15 - d);
+        light *= env;
+        cover *= env;
+    } else if (mode < 7.5) {
+        // sparks: hot embers flung out of the middle, falling, cooling from white to deep orange, each a short
+        // streak of its motion, and the flash where they came from
+        bool hot = tint.r > tint.b * 1.25 || warm > 0.5;
+        [loop] for (int i = 0; i < 12; i++) {
+            float3 h = pvHash3(seed * 17 + i * 3.71);
+            float life = 0.35 + 0.6 * h.z;
+            float ph = frac(t / life + pvHash(float3(i * 3.3, seed, 1.1)));
+            float3 dir = normalize(h * 2 - 1 + float3(0, 0.4, 0));
+            float3 v = dir * R * (0.7 + 0.6 * h.x) / life;
+            float3 g = float3(0, -1.6 * R / (life * life), 0);
+            float s = ph * life;
+            // flown in steps: gravity, the wind carrying it (light embers more), and a bounce off whatever it
+            // hits (the ground, a rock, a wall, a plane), losing most of its speed
+            float3 p1 = C, vv = v;
+            float3 wv = pvol[16].xyz * (0.5 + 0.5 * h.y);
+            float sdt = s / 4;
+            [loop] for (int j = 0; j < 4; j++) {
+                float3 pn = p1 + (vv + wv) * sdt + 0.5 * g * sdt * sdt;
+                float3 vn = vv + g * sdt;
+                float3 surf;
+                float bh = pvBehind(pn, eye, surf);
+                if (bh > 0 && bh < R) {
+                    vn = float3(vn.x * 0.55, abs(vn.y) * 0.35 + 0.1 * length(vn), vn.z * 0.55);
+                    pn = p1;
+                }
+                p1 = pn;
+                vv = vn;
+            }
+            float3 p0 = p1 - (vv + wv) * 0.045;
+            float2 sd = pvSeg(eye, rd, p0, p1);
+            float w = max(R * 0.016, fpx * 0.7);
+            float e = exp(-pow(sd.x / w, 2)) * (sd.y < scene ? 1 : 0) * (1 - ph) * (R * 0.016 / w + 0.3) *
+                      (1 - smoothstep(0.85, 1.0, length(p1 - C) / R));   // the card's edge
+            float3 c = hot ? pvFire(1.25 - ph * 1.1) : lerp(float3(1, 1, 1), tint, ph);
+            light += c * e * 2.2;
+        }
+        float flash = exp(-pow(d / 0.12, 2)) * 0.5 * flick * vis;
+        light += (hot ? pvFire(1.1) : tint) * flash;
+        cover = saturate(max(light.r, max(light.g, light.b)));
+    } else {
+        // the card's own shape (the bolt's path, the shaft's cone): how strongly each pixel is in it
+        float vb = max(d0.r, max(d0.g, d0.b));
+        float m = additive ? max(card.r, max(card.g, card.b)) / max(vb, 0.05) : card.a / max(d0.a, 0.05);
+        m = saturate(m);
+        if (mode < 8.5) {
+            // an electric arc: a white hot crackling core in its own colour's glow, flickering on and off
+            float crack = 0.5 + 1.0 * pvNoise(P / max(R * 0.08, fpx) + float3(0, t * 37, seed * 9));
+            float on = 0.35 + 0.65 * step(0.32, pvNoise(float3(seed * 31, t * 21, 1.7)));
+            float core = smoothstep(0.45, 0.85, m);
+            float3 arc = lerp(tint, float3(0.6, 0.75, 1.0), 0.35);
+            light = (core * 2.6 + arc * m * m * 1.3) * crack * on;
+            cover = saturate(core + m * m) * on;
+        } else {
+            // a light shaft: the light scattered by the air in it, dust drifting through and catching it
+            float cell = max(R * 0.22, fpx * 3);
+            float3 sp = P / cell + seed * 7 + float3(0, -t * 0.05, t * 0.03);
+            float n = pvFbm(sp, fpx / cell, 3);
+            float mcell = max(R * 0.012, fpx * 1.5);
+            float mo = pvNoise(P / mcell + float3(t * 0.15, -t * 0.25, 0));
+            float mote = smoothstep(0.88, 0.97, mo) * saturate(R * 0.012 / max(fpx, 1e-4));
+            light = tint * m * (0.5 + 0.9 * n + 1.8 * mote);
+            cover = saturate(m * (0.6 + 0.6 * n));
+        }
+    }
+    return additive ? float4(light, cover) : float4(light / max(cover, 1e-3), cover);
+}
+// ---- the clouds of smoke, mist and dust: the sky's cloud model (modern_sky.cpp, MarchClouds) made small ----
+// Each puff a cluster of billows (their number, sizes, spread and stretch its own), its shape a Perlin-Worley
+// noise eroding them, lit as the sky's clouds are: the light's depth toward the sun through it, multiple scattering
+// as octaves (each weaker, deeper, less forward) with a forward lobe and silver lining and a weak back lobe, Beer-Powder
+// darkening the crevices facing the sun, and the open sky above lighting its top, its core and underside deep.
+float3 pvHash33(float3 p) {
+    p = frac(p * float3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yxz + 33.33);
+    return frac((p.xxy + p.yxx) * p.zyx);
+}
+// cellular (Worley) noise, 1 at a cell's point, 0 between cells
+float pvWorley(float3 p) {
+    float3 i = floor(p), f = frac(p);
+    float d = 1;
+    [unroll] for (int z = -1; z <= 1; z++)
+        [unroll] for (int y = -1; y <= 1; y++)
+            [unroll] for (int x = -1; x <= 1; x++) {
+                float3 o = float3(x, y, z);
+                d = min(d, length(o + pvHash33(i + o) - f));
+            }
+    return 1 - saturate(d);
+}
+struct PvCloud {
+    float3 c[5];
+    float r[5];
+    float3 squash;
+    int n;
+    float cell, dens, ext;
+};
+PvCloud pvCloudMake(float3 C, float R, float seed, float kind) {
+    // kind 0 smoke, 1 mist (low, wide, thin), 2 dust (dense, lumpy)
+    PvCloud k;
+    // smooth in seed (sines, not a hash): the seed follows the puff's place, so its look changes only as it moves
+    float3 h0 = 0.5 + 0.5 * sin(seed * float3(23.1, 31.7, 17.3) + float3(0.4, 1.9, 3.1));
+    k.n = kind > 0.5 && kind < 1.5 ? 5 : 3 + (int)(h0.x * 2.99);
+    k.squash = kind > 0.5 && kind < 1.5 ? float3(1, 2.2 + h0.y, 1) : float3(1, 1 + 0.35 * (h0.y - 0.5), 1);
+    float spread = kind > 0.5 && kind < 1.5 ? 0.58 : 0.42;
+    [unroll] for (int i = 0; i < 5; i++) {
+        float3 h = 0.5 + 0.5 * sin(seed * float3(19.3, 27.1, 13.7) + float3(i * 2.39, i * 4.11 + 1.3, i * 1.77 + 2.6));
+        float3 d = h * 2 - 1;
+        d.y *= kind > 0.5 && kind < 1.5 ? 0.25 : 0.7;
+        k.c[i] = C + d * R * spread * (i == 0 ? 0.15 : 1.0);
+        k.r[i] = R * (i == 0 ? 0.52 : 0.28 + 0.22 * h.z) * (kind > 0.5 && kind < 1.5 ? 0.9 : 1.0);
+    }
+    k.cell = R * (kind > 1.5 ? 0.35 : 0.55);
+    k.dens = kind > 0.5 && kind < 1.5 ? 0.55 : (kind > 1.5 ? 1.2 : 1.0);
+    k.ext = (kind > 0.5 && kind < 1.5 ? 2.2 : (kind > 1.5 ? 6.0 : 4.5)) / R;
+    return k;
+}
+// the billows' union, 0 outside to 1 at a billow's middle
+float pvCloudShape(PvCloud k, float3 p) {
+    float s = 0;
+    [unroll] for (int i = 0; i < 5; i++) {
+        if (i >= k.n) break;
+        float3 v = (p - k.c[i]) * k.squash;
+        s = max(s, 1 - length(v) / k.r[i]);
+    }
+    return s;
+}
+float pvRemap(float v, float a, float b, float c, float d) { return c + (saturate((v - a) / max(b - a, 1e-4)) * (d - c)); }
+float pvCloudDensity(PvCloud k, float3 p, float3 drift, float px, bool full) {
+    float shape = pvCloudShape(k, p);
+    if (shape <= -0.15) return 0;
+    // about the puff's own middle: at the world's own places (thousands of units out) the hash lost its precision
+    float3 q = (p - k.c[0]) / k.cell + drift;
+    float pn = pvFbm(q, px / k.cell, full ? 3 : 1);
+    // Perlin-Worley: the soft noise pushed into billows by the cells
+    // the cells faded to their mean once a pixel spans a good part of one, as pvFbm fades its octaves: left in,
+    // they aliased into a mesh of dots on every small or far puff (DLSS's jitter making it shimmer), the sun's and
+    // the sky's light unevenly mixed in it showing as coloured fringes
+    float cpx = px / k.cell;
+    float pw = pn;
+    if (full) pw = pvRemap(pn, 0.0, 1.0, lerp(0.45, pvWorley(q * 1.3), saturate(1.5 - cpx * 1.3 * 2.5)) * 0.55, 1.0);
+    float base = pvRemap(saturate(shape * 1.6 + 0.12), 1 - pw, 1, 0, 1);
+    if (!full || base <= 0) return base * k.dens;
+    // the edges worn by a finer cellular octave (wisps where it is thin)
+    float det = lerp(0.45, pvWorley(q * 3.1 + drift * 0.7), saturate(1.5 - cpx * 3.1 * 2.5));
+    return saturate(pvRemap(base, det * 0.35, 1, 0, 1)) * k.dens;
+}
+float pvHG(float c, float g) { return (1 - g * g) / (12.566371 * pow(max(1 + g * g - 2 * g * c, 1e-4), 1.5)); }
+// in-scattered light (premultiplied by cover) and the cover along the ray from t0 to t1
+float4 pvCloudMarch(PvCloud k, float3 eye, float3 rd, float t0, float t1, float3 drift, float fpx, float3 L, float3 albedo,
+                    float strength, float R) {
+    float3 sunc = pvol[9].rgb, amb = pvol[10].rgb;
+    float norm = max(dot(amb + sunc * 0.8, float3(0.299, 0.587, 0.114)), 0.05);
+    int steps = (int)clamp(6 + 18 * strength * saturate(R / max(fpx * 6, 1e-3)), 5, 24);
+    float dt = (t1 - t0) / steps;
+    float cosang = dot(rd, L);
+    float3 acc = 0;
+    float T = 1;
+    float ls = R * 0.22;   // the light's steps toward the sun
+    [loop] for (int i = 0; i < steps; i++) {
+        float3 p = eye + rd * (t0 + (i + 0.5) * dt);
+        float c = pvCloudDensity(k, p, drift, fpx, true);
+        if (c <= 0.002) continue;
+        float od = 0;
+        [unroll] for (int j = 0; j < 3; j++) od += pvCloudDensity(k, p + L * ls * (j + 0.6), drift, fpx, false) * ls;
+        od *= k.ext;
+        float ms = 0, oa = 1, ob = 1, oc = 1;
+        [unroll] for (int o = 0; o < 3; o++) {
+            float ph = min(max(pvHG(cosang, 0.6 * oc), 0.6 * pvHG(cosang, 0.74 * oc)) * 12.566371, 2.5) +
+                       0.25 * pvHG(cosang, -0.3) * 12.566371;
+            ms += oa * exp(-od * ob) * ph;
+            oa *= 0.5;
+            ob *= 0.35;
+            oc *= 0.5;
+        }
+        float powder = lerp(1.0, saturate(1.0 - exp(-od * 2.0)) * 2.0, 0.5 * saturate(1.0 - cosang));
+        // the open sky above: dimmed by the cloud over the point, so tops glow and the underside goes deep
+        float above = pvCloudDensity(k, p + float3(0, R * 0.35, 0), drift, fpx, false);
+        float open = pow(saturate(1.0 - above * 1.4), 0.5);
+        float hf = saturate(0.5 + dot(p - k.c[0], float3(0, 1, 0)) / R);
+        float3 light = sunc * ms * powder * 0.55 + amb * (lerp(0.45, 1.1, hf) * open + 0.25);
+        float a = 1 - exp(-c * k.ext * dt);
+        acc += T * a * light / norm * albedo;
+        T *= 1 - a;
+        if (T < 0.01) break;
+    }
+    return float4(acc, 1 - T);
+}
+float4 ParticleVolume(float4 outc, float4 pos, float4 d0, float2 uv, float scene_w, uint prim) {
+    float strength = saturate(pvol[5].w);
+    // the pixel in the world: inverse(View x Projection) at the forward depth 1 - pos.z, taken as its far plane
+    // point less pos.z times the depth column, the same sum without 1 - pos.z: for a far card pos.z (reversed) is
+    // tiny and 1 - pos.z rounded to a few steps of float, so the place jumped from pixel to pixel and each 2 x 2
+    // block solved the puff a different middle, size and plane (a mesh of dots, the puffs' shading thrown off)
+    float4 h1 = float4(pos.x * pvol[7].x * 2 - 1, 1 - pos.y * pvol[7].y * 2, 1, 1);
+    float4 far1 = float4(dot(pvol[0], h1), dot(pvol[1], h1), dot(pvol[2], h1), dot(pvol[3], h1));
+    float4 wp = far1 - pos.z * float4(pvol[0].z, pvol[1].z, pvol[2].z, pvol[3].z);
+    float3 P = wp.xyz / (abs(wp.w) > 1e-12 ? wp.w : 1e-12);
+    float3 dx = ddx(P), dy = ddy(P);
+    float2 du = ddx(uv), dv = ddy(uv);
+    float fpx = min(max(length(dx), length(dy)), 1e4);   // world units a pixel
+    float3 eye = pvol[4].xyz;
+    float dist = distance(P, eye);
+    bool additive = pvol[6].z > 1.5;
+    bool one = pvol[7].w > 0.5;        // drawn with a source factor of one (premultiplied, or plain additive)
+    float mode = pvol[6].w;
+    float warm = pvol[7].z;
+    float t = pvol[4].w;
+    float3 wind = pvol[5].xyz;
+    float3 L = pvol[8].w > 0 ? pvol[8].xyz : float3(0, 1, 0);
+    // the card's background taken out (mode 3 keeps the card)
+    float vcol = additive ? max(d0.r, max(d0.g, d0.b)) : d0.a;
+    vcol = vcol > 0.004 ? vcol : 1;
+    float fl = saturate((additive ? pvol[6].x : pvol[6].y) * vcol);
+    float dens0 = additive ? max(outc.r, max(outc.g, outc.b)) : outc.a;
+    float keep = dens0 > 1e-4 ? saturate((dens0 - fl) / max(1 - fl, 1e-3)) / dens0 : 0;
+    float4 card = outc;
+    if (additive) card.rgb *= keep;
+    else card.a *= keep;
+    // the quad in the world: P = C + Tu (u - uc) + Tv (v - vc)
+    float det = du.x * dv.y - du.y * dv.x;
+    bool solved = abs(det) > 1e-14;
+    det = solved ? det : 1;
+    float3 Tu = (dx * dv.y - dy * du.y) / det, Tv = (dy * du.x - dx * dv.x) / det;
+    bool inside = all(uv > -0.02) && all(uv < 1.02);
+    float2 uc = inside ? float2(0.5, 0.5) : floor(uv) + 0.5;
+    float3 C = P + Tu * (uc.x - uv.x) + Tv * (uc.y - uv.y);
+    float lu = length(Tu), lv = length(Tv);
+    float R = 0.5 * min(lu, lv);
+    bool valid = solved && R > 1e-3 && R < 5000 && all(isfinite(C)) && dist < 20000 && fpx < 1e4;
+    float near_fx = 1 - smoothstep(8000, 16000, dist);
+    if (!valid || (mode > 2.5 && mode < 3.5)) return valid ? lerp(outc, card, near_fx) : outc;
+    // the object's colour: the picture's bright colour times the vertex colour, its fade the vertex alpha
+    float3 tint = pvol[11].rgb * (d0.a > 0 || any(d0.rgb > 0) ? d0.rgb : 1);
+    float fade = additive && !one ? d0.a : (additive ? 1 : d0.a * pvol[11].w);
+    float3 rd = normalize(P - eye);
+    float scene = scene_w < 1e8 ? scene_w * dist / max(pos.w, 1e-4) : 1e9;   // along the ray to what is behind
+    // each particle its own look, kept as it moves: its quad's place in the draw (two triangles a quad)
+    float seed = pvHash(float3((prim >> 1) * 1.37 + 0.5, 5.1, 2.3));
+    float4 res = 0;   // rgb the light (or colour) and a the cover, unpremultiplied for a blended draw
+    // every kind a volume marched front to back through its bounds: smoke and dust scatter the sun and sky (a
+    // shadow ray through themselves a step), fire, glows, shockwaves and tracers emit light by their heat
+    float3 N = normalize(cross(Tu, Tv) + 1e-9);
+    float3 ax = normalize((lu > lv ? Tu : Tv) + 1e-9);
+    float half = 0.5 * max(lu, lv);
+    float Rb = mode > 4.5 ? half : R;           // the bounds: a tracer's reach along its length
+    float3 oc = eye - C;
+    float b = dot(oc, rd), cc = dot(oc, oc) - Rb * Rb, hh = b * b - cc;
+    if (mode > 8.5 && mode < 9.5) {
+        res = pvObjects(eye, rd, C, R, scene, seed, t, fpx, pvol[5].y, tint, L);
+    } else if (mode > 5.5) {
+        res = pvGlow(mode, eye, rd, P, C, R, Tu, Tv, scene, seed, t, fpx, tint, warm, card, d0, additive);
+    } else if (hh > 0) {
+        float sq = sqrt(hh);
+        float t0 = max(-b - sq, 0.05), t1 = min(-b + sq, scene);
+        bool emissive = (mode > 0.5 && mode < 1.5) || mode > 3.5 || (warm > 0.5 && mode < 0.5);
+        if (t1 > t0 && !emissive && mode < 2.5) {
+            // smoke, mist and dust: the sky's clouds made small (pvCloudMarch); its albedo the picture's colour,
+            // lifted toward white (the sprite's colour has the game's lighting in it already)
+            float kind = mode > 1.5 ? 2 : (pvol[5].y > 0.5 ? 1 : 0);
+            // its own look from where it is (a smooth field), not from its triangle's index: the game sorts its
+            // particles anew each frame, and a look by index jumped from puff to puff (flicker)
+            float cseed = pvNoise(C / max(R * 3.0, 1e-3) + 0.37) * 3.0;
+            PvCloud k = pvCloudMake(C, R, cseed, kind);
+            // its shape churning slowly as it goes (the sprite itself carries it with the wind); mist slowest
+            float churn = kind > 0.5 && kind < 1.5 ? 0.015 : 0.06;
+            float3 drift = cseed * 5.7 + float3(0.3, -1.0, 0.6) * t * churn;
+            float3 albedo = lerp(float3(1, 1, 1), tint / max(max(tint.r, max(tint.g, tint.b)), 0.05), kind > 1.5 ? 0.7 : 0.35);
+            albedo *= kind > 1.5 ? 0.75 : (kind > 0.5 ? 1.0 : 0.85);
+            float4 cl = pvCloudMarch(k, eye, rd, t0, t1, drift, fpx, L, albedo, strength, R);
+            res = float4(pvFit(cl.rgb / max(cl.a, 1e-3)), cl.a);
+        } else if (t1 > t0) {
+            float cell = max(R * (mode > 1.5 && mode < 2.5 ? 0.3 : 0.6), fpx * 3);
+            // mist (cloud puffs): thin, soft and lit through, not a smoke puff's torn, self-shadowed body
+            bool mist = mode < 0.5 && pvol[5].y > 0.5 && !emissive;
+            // more steps the more of the screen it covers; each at its step's middle, the same for every pixel:
+            // a jitter per pixel (with nothing to average it over frames) shows as grain
+            int steps = (int)clamp(5 + 15 * strength * saturate(Rb / max(fpx * 8, 1e-3)), 4, 20);
+            float dt = (t1 - t0) / steps;
+            float jit = 0.5;
+            float sigma = (emissive ? 1.2 : (mist ? 1.3 : 3.6)) / R;
+            // the sun through it: scattered forward (Henyey-Greenstein, toward the camera when it is behind)
+            float cth = dot(rd, L), gg = mist ? 0.55 : 0.35;
+            float phase = min(lerp(1, (1 - gg * gg) / pow(max(1 + gg * gg - 2 * gg * cth, 1e-3), 1.5), 0.5), 3);
+            float rise = mode > 1.5 && mode < 2.5 ? 0.05 : 0.18 + 1.3 * warm;
+            float flick = 0.85 + 0.3 * pvNoise(float3(C.xz * 0.07, t * 7 + seed * 9));
+            float T = 1;
+            float3 col = 0;
+            // the wind leans the puff over downwind (a third of its size at most), its top more than its base
+            float3 wl = pvol[16].xyz * 0.05;
+            float wlen = length(wl);
+            wl = wlen > R * 0.3 ? wl * (R * 0.3 / wlen) : wl;
+            [loop] for (int k = 0; k < steps; ++k) {
+                float3 S = eye + rd * (t0 + (k + jit) * dt);
+                float3 l = (S - C - wl * saturate(0.5 + (S.y - C.y) / R)) / R;
+                float r2 = dot(l, l);
+                float3 nq = (S - C - wind * 0.6) / cell + seed * 17 - float3(0, t * rise, 0);
+                float n = pvFbm(nq, fpx / cell, 3);
+                float dens = 0, emit = 0;
+                if (mist) {
+                    // mist: a soft body, thickest in the middle, gently uneven
+                    dens = pow(saturate((1 - r2) * (0.75 + 0.5 * n)), 1.6);
+                } else if (mode < 0.5) {
+                    // smoke or fire: a billowing puff, denser in the middle, its surface torn by the noise
+                    dens = saturate((1 - r2) * 1.6 * (0.25 + 1.2 * n) - 0.35);
+                    emit = warm > 0.5 ? saturate(dens * 1.5 * (1.2 - 0.6 * sqrt(r2)) + 0.25 * (n - 0.5)) : 0;
+                } else if (mode < 1.5) {
+                    // a glow: hot gas, its core bright, shimmering
+                    dens = exp(-r2 * 5) * (0.6 + 0.8 * n);
+                    emit = dens;
+                } else if (mode < 2.5) {
+                    // debris dust: a dense, grainy cloud of dirt and splinters
+                    dens = saturate((1 - r2) * 2.0 * (0.15 + 1.5 * n) - 0.5);
+                } else if (mode < 4.5) {
+                    // a shockwave: a shell of hot gas round the card's plane
+                    float hgt = dot(l, N);
+                    float rad = length(l - N * hgt);
+                    float wv = 0.07 + 0.09 * n;
+                    dens = exp(-pow((rad - 0.78) / wv, 2) - pow(hgt / 0.12, 2)) * (0.5 + n);
+                    emit = dens;
+                } else {
+                    // a tracer: a filament of hot gas along its length
+                    float3 ls = S - C;
+                    float along = dot(ls, ax);
+                    float perp = length(ls - ax * along) / max(R * 0.55, fpx * 0.8);
+                    dens = exp(-perp * perp * 3) * saturate(1.3 - abs(along) / half) * (0.7 + 0.6 * n);
+                    emit = dens;
+                }
+                if (dens <= 0.003) continue;
+                float a = 1 - exp(-dens * sigma * dt);
+                float3 c;
+                if (emissive) {
+                    float heat = mode < 0.5 ? emit : saturate(emit * 1.3);
+                    float3 hot = mode < 0.5 ? pvFire(heat * 1.1) : lerp(tint, float3(1, 1, 1), saturate(heat * 1.2 - 0.3));
+                    c = hot * (0.35 + 2.2 * heat) * pvol[11].w * flick / max(sigma * R / 1.2, 1e-3) * (mode < 0.5 ? 1 : 1.6);
+                } else {
+                    // the sun's light through the puff toward it
+                    float3 ls = l + L * 0.5;
+                    float nl = pvFbm(nq + L * 0.5 * R / cell, fpx / cell, 2);
+                    float k2 = mode > 1.5 ? 2.0 : 1.6;
+                    float dl = mist ? pow(saturate((1 - dot(ls, ls)) * (0.75 + 0.5 * nl)), 1.6)
+                                    : saturate((1 - dot(ls, ls)) * k2 * (0.25 + 1.2 * nl) - 0.35);
+                    float sunT = exp(-dl * sigma * R * 0.5);
+                    // light scattered many times inside keeps a dense middle from going dark (most in mist)
+                    float multi = (mist ? 0.55 : 0.3) * (1 - sunT * 0.5);
+                    c = tint * pvLight((0.25 + 0.9 * sunT) * phase + multi, (mist ? 0.8 : 0.55) + 0.45 * saturate(1 - r2));
+                }
+                col += T * a * c;
+                T *= 1 - a;
+                if (T < 0.02) break;
+            }
+            float cover = 1 - T;
+            if (emissive) {
+                float3 light = col * (mode < 0.5 ? tint * 1.2 : 1);
+                res = additive ? float4(light, saturate(cover * 2)) : float4(light / max(cover, 1e-3), cover);
+            } else {
+                res = float4(pvFit(col / max(cover, 1e-3)), cover);
+            }
+        }
+    }
+    // to what the draw's blend wants: additive adds rgb (times alpha unless its source is one); blended over by
+    // alpha (premultiplied when its source is one)
+    float4 o;
+    if (additive) o = one ? float4(res.rgb * fade, 1) : float4(res.rgb, fade);
+    else o = one ? float4(res.rgb * res.a * fade, res.a * fade) : float4(res.rgb, res.a * fade);
+    // far away eased back to the card, its background taken out
+    float k = strength * near_fx;
+    return lerp(card, o, k);
+}
+)";
+
 const char* kEnvHlsl = R"(static float env_sel;
 static float3 env_dir, env_rgb;
 float4 envpick(float4 t, float3 d) {
@@ -1194,6 +2377,15 @@ bool ReadsConstant(const Tok& k, uint32_t index) {
     return constant && !relative && k.f(1, 13, 8) == index;
 }
 
+bool ReadsRelativeConstants(const std::vector<uint32_t>& prog) {
+    for (size_t n = 0; n + 4 <= prog.size(); n += 4) {
+        Tok k{&prog[n]};
+        bool constant = k.f(2, 26, 2) == kMuxConstant || k.f(2, 11, 2) == kMuxConstant || k.f(3, 28, 2) == kMuxConstant;
+        if (constant && k.f(3, 1, 1)) return true;
+    }
+    return false;
+}
+
 bool ReadsEyePosition(const std::vector<uint32_t>& prog) {
     for (size_t n = 0; n + 4 <= prog.size(); n += 4)
         if (ReadsConstant(Tok{&prog[n]}, 96 + 18)) return true;  // c18
@@ -1507,7 +2699,64 @@ std::string PixelHlsl(const PixelKey& k) {
             break;
         }
     }
-    if (k.text_stages) s += R"(
+    for (const auto& t : k.tex) {
+        if (t.art) {
+            s += kHudArtHlsl;
+            break;
+        }
+    }
+    if (k.text_stages & 0xFF0u) s += R"(
+// the high quality HUD (text_stages bits 4-7, a shape's 8-11): a premultiplied Catmull-Rom bicubic of the texels at the
+// screen's resolution, its colours exactly the texture's (no dark or light fringes), and for a shape (glyphs, frames,
+// symbols) its alpha's half way line redrawn sharp, one screen pixel of antialiasing. Shrunk on screen: the mips
+float hudAlphaAt(Texture2D t, SamplerState s, float2 uv, float2 gx, float2 gy) {
+    return t.SampleGrad(s, uv, gx, gy).a;
+}
+float4 hudSharp(Texture2D t, SamplerState s, float2 uv, float shape) {
+    uint tw, th;
+    t.GetDimensions(tw, th);
+    float2 size = float2(max(tw, 1u), max(th, 1u));
+    float2 p = uv * size - .5, f = frac(p);
+    float2 gx = ddx(uv), gy = ddy(uv);
+    float2 fw = fwidth(p);
+    float texels = max(fw.x, fw.y);  // texels a screen pixel
+    float4 mip = t.Sample(s, uv);
+    int2 base = int2(floor(p)) - 1, hi = int2(size) - 1;
+    // clamped inside the picture, wrapped where it repeats (a scrolling radar or map)
+    bool wrap = any(uv < -0.01) || any(uv > 1.01);
+    float2 w[4] = {f*(-.5+f*(1-.5*f)), 1+f*f*(-2.5+1.5*f), f*(.5+f*(2-1.5*f)), f*f*(-.5+.5*f)};
+    float4 c = 0;
+    float amin = 1, amax = 0;  // the alpha's range over the centre 2x2 texels: an edge's two sides
+    [unroll] for (int y = 0; y < 4; ++y) {
+        [unroll] for (int x = 0; x < 4; ++x) {
+            int2 q = base + int2(x, y);
+            q = clamp(wrap ? q - int2(floor(float2(q) / size) * size) : q, int2(0, 0), hi);
+            float4 v = t.Load(int3(q, 0));
+            c += float4(v.rgb * v.a, v.a) * (w[x].x * w[y].y);
+            if (x == 1 || x == 2) if (y == 1 || y == 2) { amin = min(amin, v.a); amax = max(amax, v.a); }
+        }
+    }
+    float a0 = saturate(c.a);
+    float3 rgb = c.a > 1e-3 ? saturate(c.rgb / c.a) : mip.rgb;
+    // shown at about its size or smaller the bicubic of level 0 aliases: toward the mips
+    float small = smoothstep(0.9, 1.4, texels);
+    rgb = lerp(rgb, mip.rgb, small);
+    a0 = lerp(a0, mip.a, small);
+    if (shape <= 0) {
+        // a picture (radar, map, panel art): the bicubic as it is
+        return float4(rgb, a0);
+    }
+    // a shape (glyphs, frames, symbols, needles, icons): the edge between its two sides' alphas drawn sharp at the
+    // screen's resolution, one screen pixel of antialiasing; a translucent face keeps its own alpha (an edge from
+    // 0 to 0.4 sharpens to 0.4, never to 1), and flat areas are untouched
+    float range = amax - amin;
+    float aw = max(fwidth(a0), 1e-3);
+    float a = amin + range * saturate((a0 - (amin + 0.5 * range)) / aw + 0.5);
+    float k = saturate(2.5 - texels) * smoothstep(0.1, 0.3, range);
+    return float4(rgb, lerp(a0, a, k));
+}
+)";
+    if (k.text_stages & 0xFu) s += R"(
 float4 hudText(Texture2D t, float2 uv, float2 size) {
     // Cubic coverage, with no video deinterlacing. Filter colour in premultiplied space.
     float2 p = uv * size - .5, f = frac(p);
@@ -1526,6 +2775,7 @@ float4 hudText(Texture2D t, float2 uv, float2 size) {
 }
 )";
     if (k.ground_cover) s += kGroundCoverHlsl;
+    if (k.ground_cover && k.grass_out) s += grass::kMaskHlsl;
     if (k.cloud) s += R"(
 float BankHash(float3 p) {
     p = frac(p * float3(.1031, .1030, .0973));
@@ -1566,7 +2816,9 @@ float4 MarchBank(float2 uv, float mask, float seed) {
 }
 )";
     if (k.env) s += kEnvHlsl;
+    // the scene's depth before the 3D particles, which collide with it
     if (k.soft) s += "Texture2D<float> soft_depth : register(t4);\n";
+    if (k.volume) s += k.soft ? std::string("#define PV_DEPTH 1\n") + kVolumeHlsl : std::string(kVolumeHlsl);
     if (k.material) {
         if (k.material & kMaterialAuto) s += "\n#define RS_DIFFUSE_MATERIAL 1\n";
         s += kMaterialHlsl;
@@ -1608,13 +2860,27 @@ float2 traceRelief(float2 uv, float4 pos) {
     return ray * (hit-.5);
 }
 )";
-    s += k.haze ? "float4 main(VOut i, bool front : SV_IsFrontFace, out float4 haze : SV_Target1) : SV_Target0 {\n"
+    {
+        std::string entry = k.haze ? "float4 main(VOut i, bool front : SV_IsFrontFace, out float4 haze : SV_Target1) : SV_Target0 {\n"
          : k.env ? "EnvOut main(VOut i, bool front : SV_IsFrontFace) {\n"
          : (k.material & kMaterialOut) ? "MatOut main(VOut i, bool front : SV_IsFrontFace) {\n"
                                        : (k.soft & kSoftGlow)
                                        // a glow: its depth pulled toward the camera, tested by the hardware as usual
                                        ? "float4 main(VOut i, bool front : SV_IsFrontFace, out float glow_depth : SV_Depth) : SV_Target {\n"
                                        : "float4 main(VOut i, bool front : SV_IsFrontFace) : SV_Target {\n";
+        // the tall grass mask after the colour (and the haze's or the material's target)
+        if (k.ground_cover && k.grass_out) {
+            size_t at = entry.find("SV_IsFrontFace") + std::strlen("SV_IsFrontFace");
+            entry.insert(at, F(", out uint4 grass_mask : SV_Target%u", k.grass_out));
+            entry += "    grass_mask = uint4(0, 0, 0, 0);\n";
+        }
+        // a 3D particle: which of the draw's triangles (each particle its own look); FXC wants it before the face
+        if (k.volume) {
+            size_t at = entry.find("bool front : SV_IsFrontFace");
+            entry.insert(at, "uint pv_prim : SV_PrimitiveID, ");
+        }
+        s += entry;
+    }
     s += "    float4 tc0 = i.tc0, tc1 = i.tc1, tc2 = i.tc2, tc3 = i.tc3;\n";
     if (k.alphatest && !k.cloud) s += R"(
     float maskCoverage = 0;
@@ -1695,8 +2961,13 @@ float2 traceRelief(float2 uv, float4 pos) {
             if (t.shadow)
                 body += F("float4 t%d = shadow(tex%d, smp%d, ", i, i, i) + TexUv(t, i, F("tc%d.xy / tc%d.w", i, i)) +
                         F(", tc%d.z / tc%d.w, %d, i.pos.xy, texsize[%d].xy);\n", i, i, t.shadow, i);
+            else if (t.kind == kTex2D && t.art)
+                body += F("float4 t%d = hudArt(%s, %u);\n", i, uv.c_str(), unsigned(t.art));
             else if (t.kind == kTex2D && (k.text_stages & (1u << i)))
                 body += F("float4 t%d = hudText(tex%d, %s, texsize[%d].xy);\n", i, i, uv.c_str(), i);
+            else if (t.kind == kTex2D && (k.text_stages & (16u << i)) && !(t.flags >> kMarkerShift))
+                body += F("float4 t%d = hudSharp(tex%d, smp%d, %s, %s);\n", i, i, i, uv.c_str(),
+                          (k.text_stages & (256u << i)) ? "1.0" : "0.0");
             else if (t.kind == kTex2D && (t.flags >> kMarkerShift))
                 body += F("float4 t%d = hudMarker(%s, %u);\n", i, uv.c_str(), unsigned(t.flags >> kMarkerShift));
             else if (t.kind == kTex2D && (t.flags & kTexWide))
@@ -1749,7 +3020,8 @@ float2 traceRelief(float2 uv, float4 pos) {
         // Replace the colour combiner and alpha test, keeping the game's fade.
         body = F("float4 outc = MarchBank(tc0.xy, saturate(tex0.Sample(smp0, tc0.xy).a), %u.0);\n", k.cloud);
         if (k.cloud != 4) body += "outc.a *= saturate(v0.a);\n";
-    } else if (k.alphatest) body += "alphatest(outc.a, maskCoverage, i.pos.xy);\n";
+    } else if (k.alphatest && !k.volume) body += "alphatest(outc.a, maskCoverage, i.pos.xy);\n";  // a volume's own edge
+    if (k.volume) body += "float pv_scene = 1e9;\n";
     if (k.soft) {
         // the scene's distance here from the depth copy. A z buffer reversed: d = 1 - z/w ~ near / w, so
         // w_scene = w * d / d_scene. A w buffer: d = zparams.x * (zparams.y / w - 1), so w = x y / (d + x).
@@ -1781,10 +3053,17 @@ float2 traceRelief(float2 uv, float4 pos) {
                     "    glow_depth = zparams.x != 0 ? saturate(zparams.x * (zparams.y / wp - 1)) : saturate(i.pos.z * wf / wp);\n";
         body += "    fade = fade * fade * (3 - 2 * fade);\n"
                 "    fade *= saturate((wf - 1.0) / max(deep, 2.0));\n";
+        if (k.volume) body += "    pv_scene = sd <= 0 ? 1e9 : ws;\n";
         if (k.soft & kSoftAlpha) body += "    outc.a *= fade;\n";
         if (k.soft & kSoftColour) body += "    outc.rgb *= fade;\n";
         if (k.soft & (kSoftMul | kSoftMul2)) body += F("    outc.rgb = lerp(%s, outc.rgb, fade);\n", neutral);
         body += "}\n";
+    }
+    if (k.volume) {
+        const bool tex2d = k.tex[0].kind == kTex2D && !k.tex[0].shadow;
+        std::string uv = tex2d ? TexUv(k.tex[0], 0, (k.programmable || (k.proj & 1)) ? "tc0.xy / tc0.w" : "tc0.xy")
+                               : std::string("float2(0.5, 0.5)");
+        body += "outc = ParticleVolume(outc, i.pos, i.d0, " + uv + ", pv_scene, pv_prim);\n";
     }
     if (k.relief) {
         // surface detail: the texture's brightness as height, its slope over a texel along u and v turned to screen
@@ -1859,6 +3138,8 @@ float2 traceRelief(float2 uv, float4 pos) {
     // intersections and airflow. The square root preserves small FP16 depths.
     if (k.haze == 2) body += "haze = float4(float2(1, sqrt(saturate(i.pos.z))) * (1 - fogin.a), 0, 1);\n";
     else if (k.haze) body += "haze = float4(1, sqrt(saturate(i.pos.z)), 0, saturate(outc.a));\n";
+    if (k.ground_cover && k.grass_out)
+        body += "grass_mask = grassMaskOut(groundAlbedo, i.wake_world, fogin.a, outc.rgb, i.pos.z);\n";
     if (k.material & kMaterialOut)
         body += "MatOut mo;\nmo.c = outc;\nmo.m = matpack(mat_n, mat_r, mat_m, i.pos.z);\nreturn mo;\n}\n";
     else if (k.env)

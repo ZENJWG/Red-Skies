@@ -11,12 +11,15 @@ struct RainMotion {
     Field fields[6]{};
     unsigned generation[6]{};
     float velocity[3]{};
+    float wind[3]{};  // the drops' drift (gpu/wind.h), units a second: they fall slanted, the way it blows
     bool active = false;
 
     void Update(const float* vp, const float* eye, const float* prev, float dt,
                 float aspect, bool cut, float* p) {
         if (cut || !active) {
+            const float w[3] = {wind[0], wind[1], wind[2]};
             *this = {};
+            for (int i=0;i<3;++i) wind[i] = w[i];
             for (int i=1; i<6; i+=2) fields[i].phase = 0.5f;
             active = true;
         } else {
@@ -27,7 +30,7 @@ struct RainMotion {
         // Rain falls along world -Y. The view rows also account for camera roll.
         const float inv = 1/std::max(1e-6f,std::sqrt(vp[12]*vp[12]+vp[13]*vp[13]+vp[14]*vp[14]));
         auto project = [&](int i) {
-            return (vp[i]*velocity[0]+vp[i+1]*(velocity[1]+13)+vp[i+2]*velocity[2])*inv;
+            return (vp[i]*(velocity[0]-wind[0])+vp[i+1]*(velocity[1]+13)+vp[i+2]*(velocity[2]-wind[2]))*inv;
         };
         float x = -0.5f*aspect*project(0), y = 0.5f*project(4), z = project(12);
         // Limit screen travel on boosts and fast free-camera moves without

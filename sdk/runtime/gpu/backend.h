@@ -125,6 +125,7 @@ struct RenderedEffects {
     bool water = false, reflections = false, raster = false, ao = false, gi = false, hiz = false;
     bool haze = false, blur = false, focus = false, bloom = false, rays = false;
     bool flare = false, exposure = false, film = false, boost = false, shockwave = false;
+    bool grass = false;  // tall grass blades drawn
     uint32_t debris = 0;
     uint32_t water_wakes = 0, air_wakes = 0, trails = 0, lights = 0;
     uint32_t meshes = 0, mapped = 0, fallback = 0, relief = 0, parallax = 0, particles = 0;

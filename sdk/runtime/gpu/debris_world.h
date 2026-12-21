@@ -41,6 +41,8 @@ Vec Eject(Vec p,Vec v);
 bool Sea();  // the last published snapshot has open water at height 0
 // a piece moved within the last few seconds: the next snapshot needs the world's meshes
 bool Busy(uint64_t frame);
+// the wind at p: the level's, and the planes' wakes in the air volume (their downwash, swirl and pull)
+Vec AirFlow(const airflow::Volume& air,Vec wind,Vec p);
 enum class Kind { Casing, Fragment, Spark };
 // Sweep a single simulation step. True means we replaced the native trajectory.
 bool Step(Vec from,Vec& to,Vec& velocity,float dt,Kind kind,uint32_t id=0);

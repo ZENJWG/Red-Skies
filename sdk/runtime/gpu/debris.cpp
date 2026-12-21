@@ -198,7 +198,7 @@ void Debris::Linger(uint32_t id) {
     std::erase_if(parts_, [id](const Part& p) { return p.src == id; });
 }
 
-void Debris::Update(float dt, const float wind[3]) {
+void Debris::Update(float dt, const float wind[3], const airflow::Volume* air, const std::vector<Blast>* blasts) {
     if (dt <= 0) return;
     for (Part& p : parts_) {
         p.age += dt;
@@ -208,8 +208,25 @@ void Debris::Update(float dt, const float wind[3]) {
             for (float& v : p.vel) v *= keep;
             p.heat = std::max(0.0f, 1.0f - p.age / p.life);
         } else {
-            // carried by the wind; embers flutter, smoke rises and slows
-            for (int k = 0; k < 3; k++) p.vel[k] = wind[k] + (p.vel[k] - wind[k]) * keep;
+            // carried by the wind, and the planes' wakes through it; embers flutter, smoke rises and slows
+            float w[3] = {wind[0], wind[1], wind[2]};
+            if (air && air->Count()) {
+                const shards::Vec f = shards::AirFlow(*air, shards::Read(wind), shards::Read(p.pos));
+                w[0] = f.x, w[1] = f.y, w[2] = f.z;
+            }
+            for (int k = 0; k < 3; k++) p.vel[k] = w[k] + (p.vel[k] - w[k]) * keep;
+            // a blast's ring of air, running out at 75 units a second, shoves what it passes away from it
+            if (blasts)
+                for (const Blast& b : *blasts) {
+                    if (b.age > 2.0f) continue;
+                    float d[3] = {p.pos[0] - b.pos[0], p.pos[1] - b.pos[1], p.pos[2] - b.pos[2]};
+                    const float r = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                    const float width = std::max(2.5f, b.size * 0.8f);
+                    if (r < width || r > (5.0f + b.size * 3.5f) * 1.6f) continue;
+                    const float x = (r - b.age * 75.0f) / width;
+                    const float push = 90.0f * std::exp(-x * x) * std::exp(-b.age * 1.2f) * std::min(1.0f, b.size / 3.0f + 0.3f) * dt / r;
+                    for (int k = 0; k < 3; k++) p.vel[k] += d[k] * push;
+                }
             p.vel[1] += p.rise * dt * (p.kind == kSmoke ? std::max(0.0f, 1.0f - p.age / (p.life * 0.6f)) : 1.0f);
             if (p.kind == kEmber) {
                 float f = p.size * 60.0f * dt;
@@ -228,6 +245,20 @@ void Debris::Update(float dt, const float wind[3]) {
             std::memcpy(p.vel,&v,12);
             // A hot spark is put out by the sea: its splash is queued, its glow ends.
             if (to.y<0 && shards::Sea()) p.age=p.life;
+        } else if ((p.kind==kEmber || p.kind==kDrop) && app::Get().debris_physics) {
+            // embers and drops hit the ground, rocks, buildings and planes and bounce or slide off them
+            shards::Vec sv=v;
+            if (shards::Step(from,to,sv,dt,shards::Kind::Spark)) std::memcpy(p.vel,&sv,12);
+            if (p.kind==kEmber && to.y<0 && shards::Sea()) p.age=p.life;
+        } else if (p.kind==kSmoke && app::Get().debris_physics) {
+            // a puff's underside rolls along what it meets instead of passing through it
+            const shards::Vec low{0,p.size*0.45f,0};
+            shards::Vec f=from-low, t2=to-low, sv=v;
+            if (shards::Step(f,t2,sv,dt,shards::Kind::Fragment)) {
+                to=t2+low;
+                // the wind keeps carrying it; only the push into the surface is taken away
+                p.vel[1]=std::max(p.vel[1],sv.y);
+            }
         }
         std::memcpy(p.pos,&to,12);
     }
@@ -301,6 +332,11 @@ V vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     float2 c = C[vid];
     float4 A = P[iid * 4], B = P[iid * 4 + 1], D = P[iid * 4 + 3];
     float r = A.w;
+    // a smoke puff is a volume round its centre: the quad covers its outline as seen from the camera
+    if (uint(B.w) == 2) {
+        float dc = max(length(A.xyz - eye.xyz), r * 1.05);
+        r *= 1.04 / sqrt(saturate(1.0 - (r / dc) * (r / dc)) + 0.05);
+    }
     float3 w;
     float sl = length(B.xyz);
     if (sl > r * 0.5) {
@@ -345,8 +381,6 @@ float4 psmain(V i) : SV_Target {
     uint kind = uint(B.w);
     float seed = frac(B.w);
     float r = A.w;
-    // the quad's corners outside a puff's disc: nothing to draw, before any texture is read
-    if (kind == 2 && dot(i.uv, i.uv) >= 1.0) discard;
     // what is in front: soft into it, and away from the camera's near plane
     float d = depth.Load(int3(i.pos.xy * scr.zw, 0));
     float dist = length(i.wpos - eye.xyz);
@@ -357,16 +391,25 @@ float4 psmain(V i) : SV_Target {
         float4 q = float4(dot(inv[0], hf), dot(inv[1], hf), dot(inv[2], hf), dot(inv[3], hf));
         sceneDist = length(q.xyz / q.w - eye.xyz);
     }
-    float soft = saturate((sceneDist - dist) / max(r * (kind == 2 ? 1.2 : 0.5), 0.5));
+    float soft = kind == 2 ? 1.0 : saturate((sceneDist - dist) / max(r * 0.5, 0.5));
     soft *= saturate((dist - 1.0) / max(r * 2.0, 2.0));
     float far = amb.w > 0 ? saturate(1.3 - dist / amb.w) : 1.0;
     if (soft * far <= 0.001) discard;
     float2 uv = i.uv;
     float t = sund.w;
     if (kind == 3) {
-        float alpha = saturate(1-dot(uv,uv))*soft*far*C.w*.8;
-        float3 water = sqrt(saturate(amb.rgb+sunc.rgb*sunc.w*.72))*float3(.78,.91,1);
-        return float4(water*alpha,alpha);
+        // a water drop: a small lit sphere, the sky in its rim and the sun's glint on it
+        float rr = dot(uv, uv);
+        if (rr >= 1.0) discard;
+        float3 view = normalize(i.wpos - eye.xyz);
+        float3 N = normalize(cright.xyz * uv.x + cup.xyz * uv.y - view * sqrt(1.0 - rr));
+        float3 L = normalize(sund.xyz);
+        float fres = 0.04 + 0.96 * pow(1.0 - saturate(dot(N, -view)), 5.0);
+        float spec = pow(saturate(dot(reflect(view, N), L)), 80.0) * 6.0;
+        float3 water = amb.rgb * float3(0.55, 0.7, 0.8) * (0.5 + 0.5 * saturate(dot(N, L))) + sunc.rgb * sunc.w * spec;
+        water += amb.rgb * fres * 1.2;
+        float alpha = (0.35 + 0.65 * fres) * soft * far * C.w;
+        return float4(pow(saturate(water), 1.0 / 2.2) * alpha, alpha);
     }
     if (kind == 0) {
         // a spark: a hot thin line, white at its head, its tail cooler
@@ -387,28 +430,55 @@ float4 psmain(V i) : SV_Target {
         float3 col = lerp(float3(0.55, 0.06, 0.01), float3(1.0, 0.5, 0.12), heat);
         return float4(col * g * flick * C.w * (0.8 + 1.4 * heat) * soft * far, 0);
     }
-    // smoke: a lit puff, torn at its edge, its shape turning slowly
-    float rr = length(uv);
-    if (rr >= 1.0) discard;
-    float n = fbm2(uv * 1.6 + seed * 17.0, t * 0.08 + seed * 5.0 + D.y * 1.5);
-    float dens = saturate((1.0 - rr) * 1.7 - 0.35 + (n - 0.5) * 1.1);
-    dens *= dens;
+    // smoke: a volume of its own, the ray through a torn, turning sphere of smoke marched to whatever stands behind
+    // it (a wall, the ground, a plane cuts it where it meets them), lit by the sun through itself and the sky
+    float3 rd = normalize(i.wpos - eye.xyz);
+    float3 oc = eye.xyz - A.xyz;
+    float pb = dot(oc, rd);
+    float ph = pb * pb - (dot(oc, oc) - r * r);
+    if (ph <= 0.0) discard;
+    ph = sqrt(ph);
+    float t0 = max(-pb - ph, 0.0), t1 = min(-pb + ph, sceneDist);
+    if (t1 <= t0) discard;
+    float near = saturate((t0 - 1.0) / max(r * 2.0, 2.0)) * 0.7 + 0.3 * saturate((dist - 1.0) / max(r * 2.0, 2.0));
+    float3 L = normalize(sund.xyz);
+    float sr = sin(D.z), cr = cos(D.z);
+    float3 drift = float3(seed * 17.0, seed * 5.0 - t * 0.12 - D.y * 1.5, seed * 11.0);
+    const int kSteps = 10;
+    float dtm = (t1 - t0) / kSteps;
+    float jit = hash13(float3(i.pos.xy, frac(t) * 61.0));
+    float T = 1.0;
+    float3 acc = 0;
+    float fwd = pow(saturate(dot(rd, L)), 6.0);
+    [loop] for (int k = 0; k < kSteps; k++) {
+        float3 p = eye.xyz + rd * (t0 + (k + jit) * dtm);
+        float3 q = (p - A.xyz) / r;
+        float rr = length(q);
+        float3 qr = float3(q.x * cr - q.z * sr, q.y, q.x * sr + q.z * cr);
+        float n = 0.65 * vnoise(qr * 2.1 + drift) + 0.35 * vnoise(qr * 4.3 - drift * 1.3);
+        float dens = saturate((1.0 - rr) * 1.9 - 0.32 + (n - 0.5) * 1.3);
+        if (dens <= 0.0) continue;
+        float3 qs = q + L * 0.45;
+        float3 qsr = float3(qs.x * cr - qs.z * sr, qs.y, qs.x * sr + qs.z * cr);
+        float ds = saturate((1.0 - length(qs)) * 1.9 - 0.32 + (vnoise(qsr * 2.1 + drift) - 0.5) * 1.3);
+        float shade = exp(-ds * C.w * 2.2);
+        float3 lit = amb.rgb * (0.75 + 0.25 * saturate(q.y + 0.5)) + sunc.rgb * sunc.w * shade * (0.8 + fwd * 1.6);
+        float3 col = C.rgb * lit;
+        // lit from within while the fire is in it
+        float heat = D.x * saturate(1.0 - rr * 1.2) * (0.6 + 0.4 * n);
+        col += float3(1.0, 0.42, 0.1) * heat * heat * 1.6;
+        float a = 1.0 - exp(-dens * C.w * 3.2 * dtm / r);
+        acc += T * a * col;
+        T *= 1.0 - a;
+        if (T < 0.02) break;
+    }
+    float alpha = (1.0 - T);
     // a puff filling much of the screen: thinner, so a close one is a veil and not a wall (and less to blend)
     float screen = r / max(dist, 1.0);
-    float a = saturate(dens * C.w * soft * far * saturate(1.6 - screen * 2.0));
-    if (a <= 0.002) discard;
-    float3 view = normalize(i.wpos - eye.xyz);
-    float3 N = normalize(cright.xyz * uv.x + cup.xyz * uv.y - view * sqrt(saturate(1.0 - rr * rr)));
-    float3 L = normalize(sund.xyz);
-    float lam = saturate(dot(N, L) * 0.55 + 0.45);
-    float fwd = pow(saturate(dot(view, L)), 6.0) * (1.0 - dens) * 1.5;  // the sun through its thin edge
-    float3 lit = amb.rgb * 0.9 + sunc.rgb * (lam * 0.9 + fwd) * sunc.w;
-    float3 lin = C.rgb * lit;
-    // lit from within while the fire is in it
-    float heat = D.x * saturate(1.0 - rr * 1.2) * (0.6 + 0.4 * n);
-    lin += float3(1.0, 0.42, 0.1) * heat * heat * 1.6;
-    float3 col = pow(saturate(lin), 1.0 / 2.2);
-    return float4(col * a, a);
+    alpha *= far * near * saturate(1.6 - screen * 2.0);
+    if (alpha <= 0.002) discard;
+    float3 colr = pow(saturate(acc / max(1.0 - T, 1e-4)), 1.0 / 2.2);
+    return float4(colr * alpha, alpha);
 }
 )";
 

@@ -16,6 +16,7 @@ struct TexInfo {
     uint8_t rect = 0;    // linear texture, coordinates in texels
     uint8_t shadow = 0;  // depth texture: 1 D24, 2 D16
     uint8_t flags = 0;   // kTexWide, kTexTarget; bits 0 and 1 are a backend extension's
+    uint8_t art = 0;     // the high quality HUD: the sprite drawn by hudArt (HudArt in d3d12.cpp), 0 none
 };
 enum : uint8_t {
     kTexWide = 4,    // an upscaled target shrunk by the pass: each tap averaged over console texels
@@ -77,6 +78,7 @@ struct PixelKey {
     uint32_t airflow = 0; // local wake pixel variant, only for blended world effects
     uint32_t text_stages = 0;  // bit per linear text texture
     uint32_t ground_cover = 0; // terrain albedo stage + 1, zero outside eligible draws
+    uint32_t grass_out = 0;    // with ground_cover: the tall grass mask (gpu/grass_blades.h) at SV_Target1 or 2
     // surface detail: an opaque world draw given relief from stage 0's texture, its brightness read as height and
     // lit from the sun's side on screen
     uint32_t relief = 0;
@@ -85,6 +87,10 @@ struct PixelKey {
     // (R normal x, G normal y up, B roughness, A metallic), lit by the sun and sky in its place (DrawConstants::matcam).
     // kMaterialOut: SV_Target1 (uint4) gets the bumped normal, roughness, metallic and depth for the effect lights
     uint32_t material = 0;
+    // 3D particles: a world effect's flat sprite drawn as a volume (DrawConstants::pvol): its card's background
+    // taken out, world space noise moving with the wind (licking flames, billowing smoke lit through by the sun,
+    // shimmering glows), different for every sprite
+    uint32_t volume = 0;
     bool operator==(const PixelKey& o) const;
 };
 
@@ -100,6 +106,8 @@ bool ReadsViewportOffset(const std::vector<uint32_t>& program);
 // the program reads c18, the eye's position: the title's env.h, which reflects the eye ray for a cube map. A program
 // that sends a cube only the normal (diffuse.h's lighting cubes) does not
 bool ReadsEyePosition(const std::vector<uint32_t>& program);
+// the program reads constants through a0 (c[a0.x + n]): a bone or matrix palette, each vertex moved by its own
+bool ReadsRelativeConstants(const std::vector<uint32_t>& program);
 // how the program makes oT0's x and y: one instruction writing both from an input register, as
 //   oT0.xy = A * B + C   (mov: no B or C; mul: no C; add: no B; mad: all three)
 // A the input register's lanes (a_lane, negated by a_neg), B and C lanes of one constant register (c, not relative).
@@ -216,6 +224,13 @@ struct DrawConstants {
     float surface_params[4];  // roughness, metallic, signed parallax depth, sample budget
     float mesh_depth[4];  // object-space reversed clip row when jitter.z is set
     float alpha_distance[4];  // mask stage, range weight, blend only, depth coverage (2 for foliage)
+    // PixelKey::volume: [0-3] clip to world; [4] eye, time; [5] the wind's drift (world units), strength; [6] the
+    // texture's background (colour, alpha) times the vertex colour's, kind (1 blended, 2 additive), glow;
+    // [7] 1 / target width and height, fire, a source factor of one; [8] toward the sun (world), sun known;
+    // [9] sun colour; [10] ambient; [11] the picture's bright colour, its brightness (or mean alpha)
+    // [12-15] the world to clip transform (rows, as [0-3]), to find a point in the scene's depth; [16] the wind's
+    // velocity (world units a second), the scene's depth bound (soft particles)
+    float pvol[17][4];
 };
 
 }  // namespace gpu

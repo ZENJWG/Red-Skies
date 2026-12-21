@@ -14,6 +14,8 @@ unsigned FoliageProfile(const Assembled& a);
 // Startup only: bounded decode of loose terrain replacements, with live layout validation deferred to Apply.
 void PrewarmLooseTerrain();
 // Replace a depth-tested triangle draw in place. Only save depth-writing originals.
-void Apply(Assembled& a, bool depth_write, const State& state, bool programmable);
+// skinned: the draw's vertex program moves each vertex by its own bones; only explicit OBJ edits apply to it,
+// never generated (refined, LOD, bundled detail) meshes or aliases
+void Apply(Assembled& a, bool depth_write, const State& state, bool programmable, bool skinned = false);
 }  // namespace meshpack
 }  // namespace gpu

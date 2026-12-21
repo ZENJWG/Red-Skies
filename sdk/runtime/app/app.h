@@ -19,22 +19,23 @@ inline constexpr uint32_t kFpsCapRefresh = 1;  // fps_cap: the monitor's refresh
 struct Settings {
     DisplayMode display_mode = DisplayMode::Borderless;
     uint32_t width = 0, height = 0;  // 0 is the desktop mode
-    uint32_t render_percent = 100;   // of the output height
-    uint32_t fps_cap = 240;           // 0 unlimited, kFpsCapRefresh the monitor's refresh rate
+    uint32_t render_percent = 75;    // of the output height
+    uint32_t fps_cap = 0;             // 0 unlimited, kFpsCapRefresh the monitor's refresh rate
     bool vsync = true;
     uint32_t interface_animations = 2;  // off, reduced, full
     uint32_t aniso = 16;              // 0 as the game asks
-    uint32_t sharpening = 25;         // AMD RCAS on the presented frame, 0 (off) to 100%
     bool original_aspect = false;    // 4:3 with bars at the sides on any output, the console told of a 4:3 TV
     uint32_t hud_scale = 80;        // the HUD's size in percent (50-200), each element in its own shape: corner and edge
                                      // elements grow from their corner or edge, the rest about their own centre
     uint32_t overlay_scale = 75;    // the FPS counter's and the notes' size in percent (50-300)
-    bool modern_target_markers = true;
+    bool modern_target_markers = true;  // the high quality HUD: markers and HUD sprites drawn by shaders, the rest by hudSharp
+    bool hud_texture_override = false;  // a texture pack's HUD images replace the high quality HUD's drawings
     bool fit_hud = true;             // wider than 4:3: 2D (HUD, menus) keeps its shape and 4:3 layout, centered
     bool upscale_videos = true;      // video frames and stills: bicubic and deinterlaced instead of bilinear
     uint32_t dump_video_format = 1;  // the launcher's dump writes the cutscenes as 0 their Bink files as they are, 1 MP4 (lossless)
     uint32_t dump_video_codec = 1;   // the launcher's dump writes the cutscenes as 0 H.264, 1 HEVC (H.265), 2 AV1
     bool replace_movies = true;      // movies\replacement\<movie>.mp4 beside the exe played in place of the movie (gpu/movies.h)
+    bool skip_intro = true;          // the game's intro movies (GameInfo::intro_movies) are not played at startup
     bool mesh_gpu_cache = true;
     bool rt_reuse_scene = true;
     uint32_t rt_light_divisor = 2;
@@ -45,17 +46,17 @@ struct Settings {
     uint32_t post_divisor = 2;
     uint32_t effect_light_budget = 48;
     uint32_t reflection_quality = 2;
-    uint32_t effects_profile = 0; // manual, balanced, performance
+    uint32_t effects_profile = 2; // manual, balanced, performance
     bool adaptive_effects = false;
-    uint32_t effects_gpu_budget = 10;
-    uint32_t mesh_quality = 1;        // normal model, low/medium/high
-    uint32_t mesh_lod_quality = 3;    // a lower preset, 3 disables distance switching
-    uint32_t mesh_lod_distance = 1500;  // game units from the nearest model bound
+    uint32_t effects_gpu_budget = 6;
+    uint32_t mesh_quality = 2;        // normal model, low/medium/high
+    uint32_t mesh_lod_quality = 1;    // a lower preset, 3 disables distance switching
+    uint32_t mesh_lod_distance = 1250;  // game units from the nearest model bound
     std::string clean_model;
     std::string upscale_model;
-    bool local_materials = false;
+    bool local_materials = true;
     bool material_replacements = false;
-    uint32_t material_ai = 0;          // building local materials: 0 rules only, 1 AI (PBRify, CLIP), 2 + Marigold, 3 Ultra (SigLIP 2, CLIPSeg regions)
+    uint32_t material_ai = 3;          // building local materials: 0 rules only, 1 AI (PBRify, CLIP), 2 + Marigold, 3 Ultra (SigLIP 2, CLIPSeg regions)
     bool pom = false;
     bool pom_invert = false;
     uint32_t pom_depth = 2;
@@ -66,7 +67,7 @@ struct Settings {
     bool normal_invert = false;
     uint32_t normal_radius = 1;
     bool delete_source_pngs = true;
-    bool local_meshes = false, local_textures = false;
+    bool local_meshes = true, local_textures = true;
     bool custom_meshes = true;       // OBJ overrides in meshes\replacement
     bool dump_meshes = false;        // original geometry to meshes\dumps during play
     bool custom_textures = true;     // images in textures\replacement\ beside the exe replace the game's
@@ -98,7 +99,13 @@ struct Settings {
     bool rt_shadows = true;           // ray traced sun shadows (DXR 1.1); F4 toggles them in game
     uint32_t rt_shadow_strength = 45;  // how much a ray traced shadow darkens, 0 to 100%
     bool rt_soft_shadows = true;       // penumbras from the sun's disc: sharp at contact, softer with distance
-    uint32_t rt_shadow_sun_size = 100;  // the sun's size for the soft shadows, % of the real one's (0.53 degrees)
+    uint32_t rt_shadow_sun_size = 75;   // the sun's size for the soft shadows, % of the real one's (0.53 degrees)
+    uint32_t rt_shadow_bias = 100;      // the shadow rays' offset off the surface, % of the computed one
+    uint32_t rt_shadow_filter = 100;    // the shadow edge filter's width, %; 0 the raw trace
+    uint32_t rt_shadow_grace = 15;      // frames a caster in view the game skipped keeps its shadow
+    uint32_t rt_shadow_memory = 30;     // seconds an off-screen caster keeps casting
+    uint32_t rt_shadow_memory_tris = 4; // millions of triangles kept for off-screen casters
+    uint32_t rt_cutout_detail = 128;    // the alpha tested casters' cut-out masks, texels across (64 to 512)
     bool rt_ao = true;                 // ray traced ambient occlusion (DXR 1.1; gpu/rt_gi.h)
     bool rt_gi = true;                 // ray traced one bounce diffuse global illumination
     uint32_t rt_ao_strength = 100;     // 0 to 300%
@@ -109,7 +116,7 @@ struct Settings {
     uint32_t cloud_top = 4000;
     uint32_t cirrus_coverage = 40;      // modern sky: the high, wispy cirrus layer, 0 to 100%
     bool sky_dome = true;               // modern sky: the level's own painted sky (the game's panorama) over it
-    uint32_t sky_dome_strength = 100;    // how much of it shows, 0 to 100%
+    uint32_t sky_dome_strength = 70;     // how much of it shows, 0 to 100%
     // the camera's effects after the world, before the HUD (gpu/post_fx.h)
     bool motion_blur = false;            // the world blurred along the camera's motion (not the plane it follows)
     uint32_t motion_blur_strength = 25; // 0 to 200%
@@ -122,6 +129,8 @@ struct Settings {
     uint32_t terrain_mist_strength = 100;  // 0 to 300%
     bool god_rays = true;               // shafts of sunlight through clouds, smoke and gaps
     uint32_t god_rays_strength = 50;    // 0 to 200%
+    bool particles_3d = false;          // held back for now (settings.cpp keeps it off); smoke, fire, sparks and glows drawn as lit, moving volumes, not flat cards
+    uint32_t particles_3d_strength = 100;  // how much of that look, 0 to 100%
     bool smoke_lighting = true;         // smoke and dust shaded by the sun: lit edges, darker cores, glowing against it
     bool surface_detail = true;         // relief from the textures themselves, lit from the sun's side
     uint32_t surface_detail_strength = 50;  // 0 to 200%
@@ -140,13 +149,22 @@ struct Settings {
     bool shockwaves = true;             // explosions send a ring of bent light out (with the effect lights)
     bool explosion_debris = true;       // sparks, embers and lingering smoke from explosions and fires (gpu/debris.h)
     bool debris_physics = true;
+    bool cpu_profile = false;  // core/sampler.h: a sampling profiler, its findings in the log every 15 s
     bool diagnostics = true;  // logs\*.log and the renderer's timing diagnostics; off writes no logs and skips the timers
-    uint32_t debris_lifetime = 4;       // multiplier for newly spawned fragments, casings and extra effects
+    uint32_t debris_lifetime = 10;      // multiplier for newly spawned fragments, casings and extra effects
     uint32_t debris_amount = 100;       // how many of them, 25 to 200%
     uint32_t light_halos = 100;         // lamps and fires glow through fog and haze, strongest at night, 0 to 200%
     bool glossy_planes = true;          // shiny surfaces reflect more at grazing angles (with ray traced reflections)
     bool water_caustics = true;         // modern water: rippling light on the seabed in the shallows, a sharper sun glitter
-    bool ground_cover = false;       // procedural terrain grass and moss
+    bool ground_cover = true;        // procedural terrain grass and moss
+    bool grass_blades = false;       // shelved, off and hidden for now. With ground_cover: tall grass, real blades near the camera (gpu/grass_blades.h)
+    uint32_t grass_height = 800;     // their height in percent (25-1500; 100 is about 0.5 to 1.1 m)
+    uint32_t grass_density = 100;    // in percent (25-800; 100 is 12 blades a clump, past 200 closer clumps)
+    uint32_t grass_distance = 1000;  // the farthest blade, metres (40-1000)
+    bool moss_blades = false;        // shelved, off and hidden for now. With ground_cover: 3D moss, cushions of small leaves (gpu/grass_blades.h)
+    uint32_t moss_height = 150;      // their height in percent (25-1500; 100 is about 4 to 10 cm)
+    uint32_t moss_density = 200;     // in percent (25-800; 100 is 20 leaves a cushion, past 200 closer cushions)
+    uint32_t moss_distance = 400;    // the farthest cushion, metres (10-500)
     uint32_t foliage_sway = 100;        // trees and bushes sway in the wind, 0 to 200%
     bool air_asset_wakes = true;       // detect elevated rigid moving assets not in the unit list
     uint32_t air_wake_budget = 8;      // local atmospheric wake capsules, 4 to 12
@@ -161,14 +179,14 @@ struct Settings {
     bool effect_lights = true;          // the game's fire, explosions, tracers and flashes light the world around them
     uint32_t effect_light_strength = 100;  // their light, 0 to 300%
     bool subtitles = true;              // subtitles from subtitles\subtitles_<lang>.txt (gpu/subtitles.h)
-    std::string subtitles_language = "auto";  // "auto": the dialogue's language; "en", "de", "fr"
+    std::string subtitles_language = "en";    // "auto": the dialogue's language; "en", "de", "fr"
     bool subtitles_positional = true;   // lines at their source in the world, or on the screen's edge toward it
     bool subtitle_speaker_names = true; // the speaker's name over the line
-    bool closed_captions = true;       // captions for sounds that are not lines or music ([explosion]...)
-    bool music_captions = true;         // a caption as a music track starts ([Intense battle music])
-    bool ui_captions = true;            // captions for the menus' own sounds ([menu selection]); with closed_captions
-    uint32_t subtitle_size = 120;       // 50 to 300%
-    uint32_t subtitle_background = 25;  // the box behind a line, 0 (none) to 100% opaque
+    bool closed_captions = false;      // captions for sounds that are not lines or music ([explosion]...)
+    bool music_captions = false;        // a caption as a music track starts ([Intense battle music])
+    bool ui_captions = false;           // captions for the menus' own sounds ([menu selection]); with closed_captions
+    uint32_t subtitle_size = 100;       // 50 to 300%
+    uint32_t subtitle_background = 10;  // the box behind a line, 0 (none) to 100% opaque
     bool modern_boost = true;           // the boost's heat haze and speed blur at full resolution in place of the game's
                                         // 256x256 shimmer (gpu/spray.h kBoostHlsl)
     bool lens_water = true;             // modern water on the lens in place of the game's droplets (gpu/spray.h)
@@ -187,11 +205,11 @@ struct Settings {
     uint32_t hdr_highlights = 60;       // HDR: how far the brightest parts reach past paper white, 0 to 100%
     bool fast_clouds = true;            // modern sky: half the sky's pixels traced each frame, the rest from the last
     bool modern_fog = true;             // with the modern sky: aerial perspective height fog in place of the game's fog
-    uint32_t fog_distance = 20000;          // modern fog: how far (game units) until the world is nearly gone; 0: the game's
+    uint32_t fog_distance = 10000;          // modern fog: how far (game units) until the world is nearly gone; 0: the game's
                                         // (times draw_distance)
     uint32_t horizon_haze = 50;         // modern fog: how far up the sky the haze reaches over the horizon, 0 (none) to
                                         // 100%; the sky at the horizon is the fog's, so the far sea's edge never shows
-    uint32_t draw_distance = 500;       // the game's draw distance (its camera's far value), 100 (original) to 500%;
+    uint32_t draw_distance = 200;       // the game's draw distance (its camera's far value), 100 (original) to 500%;
                                         // its fog reaches as far (src/common/draw_distance.cpp)
     bool rt_reflections = true;         // ray traced reflections on the modern water and in place of the game's env maps (DXR 1.1)
     bool modern_water = true;          // a simulated (FFT) ocean in place of the game's sea; F11
@@ -201,17 +219,17 @@ struct Settings {
     // temporal upscaling of the 3D world, the HUD drawn after it at the output's size (gpu/upscaler.h): "auto" picks
     // the GPU maker's own (NVIDIA DLSS, AMD FSR, Intel XeSS), or "dlss", "fsr", "xess", "off" (render_percent then)
     std::string upscaler = "auto";
-    std::string upscaler_quality = "native";  // "native" (DLAA / native AA: the default), "quality", "balanced", "performance",
+    std::string upscaler_quality = "quality";   // "native" (DLAA / native AA), "quality", "balanced", "performance",
                                                // "ultra_performance"
-    uint32_t upscaler_sharpness = 0;           // FSR and its RCAS: 0 to 100%
+    uint32_t upscaler_sharpness = 10;          // AMD RCAS, 0 (off) to 100%: FSR's own, else a pass on the presented frame
     // "auto" (2x), "2x" through "6x": the GPU maker's frame generation where it runs (needs an upscaler; read at start)
-    std::string frame_generation = "auto";
+    std::string frame_generation = "off";
     // whose: "auto" DLSS-G when available on NVIDIA, XeSS-FG on Intel, else FSR; or "dlss", "fsr", "xess"
     std::string frame_generator = "auto";
     // frame pacing and latency (the Frame pacing page)
     std::string low_latency = "on";      // off, on, boost: NVIDIA Reflex, AMD Anti-Lag 2 or Intel XeLL (gpu/low_latency.h)
     std::string frame_limiter = "auto";  // auto: the low latency driver holds the fps cap when it runs; precise: Pace's timer
-    bool vrr_cap = false;                // with VSync, cap at refresh - refresh^2/3600 (G-SYNC / FreeSync displays)
+    bool vrr_cap = true;                 // with VSync, cap at refresh - refresh^2/3600 (G-SYNC / FreeSync displays)
     uint32_t max_frame_latency = 2;      // frames the CPU may queue (1-3), waitable swap chain without a proxy swap chain
     bool timer_resolution = true;        // the finest Windows timer (0.5 ms) and no power throttling (EcoQoS)
     bool mmcss = true;                   // the game's and the renderer's threads in MMCSS's "Games" task
@@ -313,6 +331,9 @@ struct GameInfo {
     // xbe file name, SHA-1: other releases the executable runs, each from its own [xbe] named config
     std::vector<std::pair<const char*, const char*>> releases;
     const char* version = nullptr;  // the release, in the log's first line
+    // the movies the game plays before its start menu, by file name without folder or extension (lower case): with
+    // skip_intro each is skipped the first time it opens, as if its file were missing
+    std::vector<const char*> intro_movies;
 };
 extern const GameInfo kGame;
 

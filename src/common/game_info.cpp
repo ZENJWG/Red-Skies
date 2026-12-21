@@ -12,6 +12,7 @@
 #include "launcher.h"
 #include "speakers.h"
 #include "aircraft.h"
+#include "level_wind.h"
 #include "widescreen.h"
 
 #include <cstdlib>
@@ -58,6 +59,7 @@ void Startup() {
     frame_rate::Init();
     speakers::Init();  // radio lines' subtitles under the unit that says them
     aircraft::Init();  // the planes for the contrails
+    level_wind::Init();  // the level's Weather entity for the grass' wind
     // the plane shadow drawn into the 256x256 shadow map (docs/MODERN_RENDERER.md): ray traced shadows replace it
     gpu::g_rt_replaced_programs = {0x13B2B39CA78BD041ull};
     // the sky dome and its second part, the first two draws of a frame (docs/MODERN_RENDERER.md, Phase 4)
@@ -128,7 +130,6 @@ const app::GameInfo app::kGame = {
     .missing = L"Put the game in the assets folder: its disc image (.iso), or default.xbe with its folders beside it.",
     .images = {{"default.xbe", "RedSkies"}},  // each recompiled xbe and its exe, for title launches
     .options = {{"show_fps", &fps_overlay::g_show, nullptr},  // F2 toggles it in game
-                {"game_fps", nullptr, &frame_rate::g_fps},    // 30 (original) to 240
                 {"camera_sway", nullptr, &frame_rate::g_sway},  // turbulence sway of the camera, percent
                 {"alive_camera", &alive_cam::g_on, nullptr},             // the camera answers turns, guns, hits, boost
                 {"alive_camera_motion", nullptr, &alive_cam::g_motion},  // its turns, speed and drift, percent
@@ -170,4 +171,6 @@ const app::GameInfo app::kGame = {
     // sha1 bc4a99ad...); the code is otherwise the same, at the same addresses, so the same config runs both
     .releases = {{"default.xbe", "65f5d29d6ea165fdee110790040a569ca2aa6a5f"}},
     .version = CS_VERSION,  // the log's first line
+    // boot: the Microsoft Game Studios and FASA logos, then the attract movie before the start menu
+    .intro_movies = {"ms_game_studios", "fasalogo", "attractmode"},
 };

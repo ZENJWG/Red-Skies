@@ -74,6 +74,8 @@
 #include "gpu/texture.h"
 #include "gpu/meshpack.h"
 #include "gpu/foliage_material.h"
+#include "gpu/grass_blades.h"
+#include "gpu/wind.h"
 #include "gpu/upscale_resolution.h"
 #include "gpu/texturedumper.h"
 #include "gpu/vertex.h"
@@ -1079,6 +1081,22 @@ struct Tex {
     std::shared_ptr<const CutoutMask> mask;  // with cutout 1: level 0's alpha, for the ray traced shadows
     bool has_mean = false;  // small textures: level 0's mean colour, display values (an effect's light)
     float mean[3] = {};
+    // small textures: level 0's background, the brightness (largest channel) and alpha a few percent of its texels
+    // stay under: a particle card's floor, taken out by the 3D particles (PixelKey::volume) so no rectangle shows
+    float floor_rgb = 0, floor_a = 0;
+    // its alpha a shape (nearly all texels clear or solid, as a HUD's glyphs, frames and symbols): the high quality
+    // HUD redraws its outline sharp at the screen's resolution (hudSharp)
+    bool hud_shape = false;
+    // a particle's picture summed up for its 3D replacement (PixelKey::volume): the share of texels covered, their
+    // mean alpha, the colour of its bright part, its brightness near the top, and a ring (a shockwave: more at its
+    // rim than its middle)
+    float pt_cover = 1, pt_alpha = 1, pt_col[3] = {1, 1, 1}, pt_peak = 1;
+    bool pt_ring = false;
+    // what the effect is, from the game's own texture (ParticleKind): 0 unknown (judged by its picture), else the 3D
+    // particle mode + 1; its material (objects) and whether it burns
+    uint8_t pt_kind = 0, pt_sub = 0, pt_warm = 0;
+    uint64_t pt_key = 0;  // its texture pack key (dumps\...\WxH_key_format), for the 3D particles' log by texture
+    float floor_raw = 0;  // the background's brightness uncapped (a light's or a light shaft's grey card)
     bool foliage = false;   // cut out and green: leaves of a tree or bush (the foliage sway)
     const Tex* swap = nullptr;  // the texture pack's image drawn in its place
     uint64_t pack_key = 0;      // its pack image is still loading
@@ -1095,6 +1113,7 @@ struct Tex {
     uint8_t terrain_logged = 0xFF;  // the terrain base source last logged for this texture
     bool grass_material = false;
     HudMarker marker = kNoMarker;
+    uint8_t art = 0;            // the high quality HUD's drawing of it (kHudArts), 0 none
     uint32_t cloud = 0;
     unsigned lightning = 0;
     bool propwash = false;      // the game's propwash rings (ripples.tga), replaced by gpu/spray.h's spray
@@ -1137,6 +1156,7 @@ struct PsoKey {
     uint32_t layer;   // drawn into the propeller layer (PropLayer): its alpha the coverage, written whole
     uint32_t haze;    // coverage and depth of alpha-blended particles
     uint32_t mat;     // PixelKey::material with kMaterialOut: a second target, kMaterialFormat
+    uint32_t grass;   // PixelKey::grass_out: the tall grass mask at target 1 or 2 (gpu/grass_blades.h)
 };
 
 // Include the fixed pipeline state version in both the warmup and live cache keys.
@@ -1266,6 +1286,8 @@ struct Census {
     std::unordered_map<uint64_t, uint32_t> clears;        // by target console size, as targets
     void Add(Kind& k, uint32_t n) { k.draws++; k.prims += n; }
 };
+
+bool Invert4(const float* m, float* out);  // a general 4x4 inverse, row major (below)
 
 class D3D12Backend final : public Backend, public Context {
 public:
@@ -1531,7 +1553,7 @@ private:
     float TargetScale() const;  // host pixels per console pixel of the bound target
     struct ProgramFacts {
         std::vector<uint32_t> program;
-        bool viewport_offset = false, eye_position = false, has_uv = false;
+        bool viewport_offset = false, eye_position = false, has_uv = false, palette = false;
         TexcoordSource uv;
     };
     mutable std::unordered_map<uint64_t, ProgramFacts> program_facts_;
@@ -1795,6 +1817,9 @@ private:
     bool Reflections() const { return water_on_ && water_ && water_->Reflects() && rts_ && app::Get().rt_reflections && (!raster_active_ || app::Get().raster_sssr || app::Get().raster_planar); }
     void WaterReflect();
     bool drawing_2d_ = false;  // the stage textures being bound are a screen space draw's
+    bool drawing_pre_ = false;  // and pretransformed (the HUD's and menus' own 2D)
+    uint64_t hud_hq_[2] = {};   // stages drawn by the high quality HUD: pictures, shapes
+    bool hud_hq_logged_ = false;
     // a loading screen shows for few presents (the title is busy loading); a movie frame changes every one
     static constexpr uint64_t kGatherFrames = 3;
     // ray traced reflections in place of the game's environment maps (gpu/env_reflect.h), with RT reflections on
@@ -1814,6 +1839,7 @@ private:
     // after the world, before the frame's 2D or at its present: ray traced shadows, then the clouds' overlay
     void PostWorld() {
         CameraSpeedUpdate();
+        if (grass_frame_.have && !grass_frame_.applied) GrassApply();
         if (rts_frame_.have && !rts_frame_.applied) RtApply();
         if (!fx_frame_.have && (!fx_shown_.empty() || ((!stream_glows_.empty() || glow_pending_have_) && fx_last_rt_.data)) && up_frame_.have &&
             !fx_frame_.applied) {
@@ -1842,6 +1868,7 @@ private:
     }
     bool PostWorldDue(const Surface& rt) const {
         return (up_frame_.have && !up_frame_.applied && rt.data == up_frame_.rt.data) ||
+               (grass_frame_.have && !grass_frame_.applied && rt.data == grass_frame_.rt.data) ||
                (fx_frame_.have && !fx_frame_.applied && rt.data == fx_frame_.rt.data) ||
                (rts_frame_.have && !rts_frame_.applied && rt.data == rts_frame_.rt.data) ||
                (water_frame_.have && !water_frame_.reflected && rt.data == water_frame_.rt.data) ||
@@ -2091,6 +2118,54 @@ private:
     uint32_t mat_w_ = 0, mat_h_ = 0;
     uint64_t mat_frame_ = ~0ull;           // the frame it was cleared in
     float mat_cam_[6][4] = {};             // DrawConstants::matcam of the frame (the next frame's draws)
+    // tall grass (gpu/grass_blades.h): the mask the ground cover's draws write at the render size, cleared at the
+    // frame's first; the blades from it after the world (GrassApply)
+    ComPtr<ID3D12Resource> grass_tex_, grass_roots_, grass_args_;
+    D3D12_RESOURCE_STATES grass_state_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    D3D12_RESOURCE_STATES grass_roots_state_ = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    D3D12_RESOURCE_STATES grass_args_state_ = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    ComPtr<ID3D12RootSignature> grass_cs_root_, grass_root_;
+    ComPtr<ID3D12PipelineState> grass_cs_;
+    ComPtr<ID3D12CommandSignature> grass_sig_;
+    std::unordered_map<uint32_t, ComPtr<ID3D12PipelineState>> grass_psos_;  // by the target's format
+    bool grass_failed_ = false;
+    uint32_t grass_w_ = 0, grass_h_ = 0;
+    struct {
+        bool have = false, applied = false;
+        Surface rt, zs;
+    } grass_frame_;
+    // the wind the grass, the moss and the painted blades move in (gpu/wind.h), stepped once a frame, and the
+    // explosions they rock in, kept for 4 s (shocks_ holds them for 0.7)
+    WindModel wind_;
+    LevelWind level_wind_;
+    uint64_t wind_tick_ = ~0ull;
+    uint32_t wind_seed_ = 0, wind_seed_next_ = 0, wind_seed_frames_ = 0;
+    struct GrassBlast {
+        float pos[3], size;
+        double birth;
+    };
+    std::vector<GrassBlast> grass_blasts_;
+    double wind_anim_ = -1, cloud_off_[2] = {0, 0};
+    float cloud_dir_[2] = {0.8f, 0.6f};
+    void WindTick();
+    bool GrassBegin(const State& s);
+    bool GrassInit();
+    ID3D12PipelineState* GrassPipeline(DXGI_FORMAT fmt);
+    void GrassApply();
+    // the blades' own motion for the upscalers (grass_blades.h vsmotion): last frame's camera and time, and what this
+    // frame's draw needs to be drawn again into the motion target
+    float grass_prev_vp_[16] = {}, grass_prev_eye_[3] = {};
+    double grass_prev_time_ = 0;
+    uint64_t grass_prev_present_ = ~0ull;
+    struct {
+        uint64_t frame = ~0ull;
+        D3D12_GPU_VIRTUAL_ADDRESS cb = 0;
+        ID3D12Resource* depth = nullptr;
+        uint32_t blades = 0, leaves = 0;
+    } grass_motion_;
+    ComPtr<ID3D12PipelineState> grass_motion_pso_;
+    bool grass_motion_failed_ = false;
+    void GrassMotion(Target& ds, D3D12_CPU_DESCRIPTOR_HANDLE rtv, uint32_t w, uint32_t h);
     bool mat_cam_ok_ = false;
     // the planes' wakes (UpdateWakes): each one's path of the last seconds, as segments of stirred air, the
     // strongest of them (DrawConstants::wake) moving the next frame's blended effects
@@ -2171,6 +2246,118 @@ private:
         glow_pending_have_ = false;
     }
     void GlowTint(const State& s, const Assembled& a);
+    uint32_t volume_draws_ = 0;  // 3D particle draws since the last log
+    // blended world effects left as drawn (not turned into volumes): how many, the first one's blend and why
+    uint32_t volume_skipped_ = 0, volume_skip_blend_ = 0, volume_skip_why_ = 0, volume_next_log_ = 200;
+    // of those skipped, the ones blended as effects are (additive or over) kept by: 0 a render target, 1 a movie,
+    // 2 shore water, 3 propwash, 4 foliage, 5 a propeller disc, 6 a colour write mask, 7 not an add blend op
+    uint32_t volume_fx_kept_ = 0, volume_fx_why_ = 0;
+    uint32_t volume_kinds_[11] = {};  // of them by ParticleVolume's mode
+    // the same by the sprite's texture: what each became (or why it stayed 2D), for the log
+    struct VolumeTexStat {
+        uint32_t w = 0, h = 0, draws = 0, flat = 0;
+        uint8_t mode = 0, sub = 0, warm = 0, add = 0, table = 0, swap = 0;
+        uint32_t why = 0;  // left 2D: the reasons' bits (as volume_skip_why_, and 16 a cloud puff left to the sky)
+    };
+    std::unordered_map<uint64_t, VolumeTexStat> volume_tex_;
+    void VolumeTexNote(const State& s, bool made, float mode, float sub, float warm, bool add, uint32_t why);
+    void VolumeTexLog();
+    // a texture by its data address alone, a P8 texture's (keyed with its palette) too: the key found remembered, a
+    // miss for 30 frames, instead of a walk through every texture for each effect drawn
+    struct TexByDataEntry {
+        uint64_t key = 0;
+        uint64_t miss_at = 0;
+    };
+    std::unordered_map<uint32_t, TexByDataEntry> tex_by_data_;
+    const Tex* TexByData(uint32_t data) {
+        auto it = textures_.find(uint64_t(data));
+        if (it != textures_.end()) return &it->second;
+        if (tex_by_data_.size() > 8192) tex_by_data_.clear();
+        TexByDataEntry& e = tex_by_data_[data];
+        if (e.key) {
+            auto f = textures_.find(e.key);
+            if (f != textures_.end()) return &f->second;
+        } else if (e.miss_at && presents_ - e.miss_at < 30) {
+            return nullptr;
+        }
+        e = {};
+        const Tex* found = nullptr;
+        for (auto& [key, t] : textures_)
+            if (uint32_t(key) == data) e.key = key, found = &t;
+        if (!found) e.miss_at = presents_ + 1;
+        return found;
+    }
+    // 3D particles (PixelKey::volume): the frame's camera, time, wind drift and light, once a frame
+    uint64_t pvol_frame_ = ~0ull;
+    bool pvol_ok_ = false;
+    float pvol_[17][4] = {};
+    double pvol_drift_[3] = {};
+    double pvol_last_ = 0;
+    // the frame's camera taken from its own draws (the menus' hangar has no sky or upscaler record of one)
+    uint64_t pvcam_frame_ = ~0ull;
+    float pvcam_inv_[16] = {}, pvcam_vp_[16] = {}, pvcam_eye_[3] = {};
+    void PvolCamera(const State& s);
+    bool PvolFrame() {
+        if (pvol_frame_ == presents_) return pvol_ok_;
+        pvol_frame_ = presents_;
+        const app::Settings& st = app::Get();
+        float vp[16], inv[16], eye[3];
+        bool cam = false;
+        if (pvcam_frame_ == presents_) {
+            std::memcpy(inv, pvcam_inv_, sizeof(inv));
+            std::memcpy(vp, pvcam_vp_, sizeof(vp));
+            std::memcpy(eye, pvcam_eye_, sizeof(eye));
+            cam = true;
+        } else {
+            cam = WorldCamera(vp, inv, eye);
+        }
+        pvol_ok_ = st.particles_3d && st.particles_3d_strength > 0 && g_reversed_depth && cam;
+        if (!pvol_ok_) return false;
+        // the camera as the sprites are drawn: jittered for the temporal upscaler (before it, at the render size).
+        // Without it each pixel's place in the world was off by this frame's jitter, so every puff's middle, size and
+        // shape moved a little each frame, and the upscaler, finding nothing settle, drew a mesh of dots and streaks
+        if (up_ratio_ > 0 && !up_frame_.applied) {
+            float jvp[16], jinv[16];
+            depth_precision::JitterProjection(vp, jitter_clip_[0], jitter_clip_[1], jvp);
+            if (Invert4(jvp, jinv)) {
+                std::memcpy(vp, jvp, sizeof(jvp));
+                std::memcpy(inv, jinv, sizeof(jinv));
+            }
+        }
+        std::memcpy(pvol_[0], inv, sizeof(inv));
+        // the wind carries the noise: its drift summed frame by frame, so a turn of the wind turns it smoothly
+        WindTick();
+        const double now = anim_seconds_;
+        const double dt = std::clamp(now - pvol_last_, 0.0, 0.1);
+        pvol_last_ = now;
+        const float gusty = wind_.Speed() * (1.0f + wind_.GustNow(std::fmod(now, 6283.185307179586))) * 1.5f;
+        pvol_drift_[0] = std::fmod(pvol_drift_[0] + wind_.Dir()[0] * gusty * dt, 20000.0);
+        pvol_drift_[2] = std::fmod(pvol_drift_[2] + wind_.Dir()[1] * gusty * dt, 20000.0);
+        pvol_[4][0] = eye[0], pvol_[4][1] = eye[1], pvol_[4][2] = eye[2];
+        pvol_[4][3] = float(std::fmod(now, 1000.0));
+        pvol_[5][0] = float(pvol_drift_[0]), pvol_[5][1] = 0, pvol_[5][2] = float(pvol_drift_[2]);
+        std::memcpy(pvol_[12], vp, sizeof(vp));
+        pvol_[16][0] = wind_.Dir()[0] * gusty, pvol_[16][1] = 0, pvol_[16][2] = wind_.Dir()[1] * gusty;
+        pvol_[16][3] = 0;
+        pvol_[5][3] = float(std::min(st.particles_3d_strength, 100u)) / 100.0f;
+        float sun[3] = {0, 1, 0}, sc[3] = {0.55f, 0.53f, 0.48f}, amb[3] = {0.30f, 0.33f, 0.38f};
+        bool sun_ok = false;
+        if (rts_frame_.sun_valid) {
+            const float* l = rts_frame_.p.sun;
+            const float len = std::sqrt(l[0] * l[0] + l[1] * l[1] + l[2] * l[2]);
+            if (len > 1e-6f) {
+                for (int i = 0; i < 3; i++) {
+                    sun[i] = l[i] / len;
+                    sc[i] = std::pow(std::clamp(rts_frame_.sun_col[i], 0.0f, 1.0f), 2.2f);
+                    amb[i] = std::pow(std::clamp(rts_frame_.ambient[i], 0.0f, 1.0f), 2.2f);
+                }
+                sun_ok = true;
+            }
+        }
+        for (int i = 0; i < 3; i++) pvol_[8][i] = sun[i], pvol_[9][i] = sc[i], pvol_[10][i] = amb[i];
+        pvol_[8][3] = sun_ok ? 1.0f : 0.0f;
+        return true;
+    }
     void FxGlows();
     std::vector<GlowLight> fx_glows_;
     uint32_t fx_glow_count_ = 0;
@@ -2318,6 +2505,14 @@ private:
     std::vector<uint32_t> free_dsv_;
     ComPtr<ID3D12RootSignature> root_;
     std::unordered_map<uint64_t, ComPtr<ID3DBlob>> blobs_;
+    // a compiled shader into blobs_, never over one already there: draws keep raw pointers to the blobs, and two
+    // workers (or a worker and the draw itself) can finish the same source; replacing the first freed it under
+    // them (a crash building a pipeline from it). Only a failed compile's empty entry is taken over
+    ID3DBlob* KeepBlob(uint64_t hash, const ComPtr<ID3DBlob>& code) {
+        auto [it, added] = blobs_.try_emplace(hash, code);
+        if (!added && !it->second) it->second = code;
+        return it->second.Get();
+    }
     uint64_t shaders_compiled_ = 0, shaders_from_disk_ = 0, shaders_logged_ = 0;  // this run, for the log
     // the full-screen passes' shaders compiled into the disk cache on a thread of its own at start, while the intro
     // and menus play, so the first mission does not compile them mid-frame
@@ -2399,6 +2594,7 @@ private:
     static constexpr uint32_t kExitMaskRtv = kFgWorldRtv + 1;
     static constexpr uint32_t kExitHistoryRtv = kExitMaskRtv + 1;
     static constexpr uint32_t kHazeRtv = kExitHistoryRtv + 1;
+    static constexpr uint32_t kGrassRtv = kHazeRtv + 1;  // the tall grass mask (GrassBegin)
     static constexpr DXGI_FORMAT kHazeFormat = DXGI_FORMAT_R16G16_FLOAT;
     PropLayer haze_;
     bool BeginHaze(const State& s);
@@ -2751,7 +2947,7 @@ void D3D12Backend::CreateBackBufferViews() {
 void D3D12Backend::CreateHeaps() {
     srv_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSrvCount, true, srv_heap_);
     smp_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, kSamplerCount, true, smp_heap_);
-    rtv_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kHazeRtv + 1, false, rtv_heap_);  // includes HDR UI and the cinematic FG scene target
+    rtv_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kGrassRtv + 1, false, rtv_heap_);  // includes HDR UI and the cinematic FG scene target
 
     dsv_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, kDsvCount, false, dsv_heap_);
     CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 3, true, ui_heap_);
@@ -3299,9 +3495,9 @@ ID3DBlob* D3D12Backend::Compile(const std::string& src, const char* entry, const
     PerfScope perf_compile{g_perf.compile};
     if (ID3DBlob* cached = shader_cache::Load(hash, use_dxc)) {
         code.Attach(cached);
-        blobs_[hash] = code;
+        ID3DBlob* kept = KeepBlob(hash, code);
         shaders_from_disk_++;
-        return code.Get();
+        return kept;
     }
     g_perf.shaders++;
     frame_compiles_++;
@@ -3317,10 +3513,10 @@ ID3DBlob* D3D12Backend::Compile(const std::string& src, const char* entry, const
             FallBackToFxc();
             return Compile(src, entry, profile, hash);
         }
-        blobs_[hash] = code;
+        ID3DBlob* kept = KeepBlob(hash, code);
         shader_cache::Save(hash, true, code.Get());
         shaders_compiled_++;
-        return code.Get();
+        return kept;
     }
     HRESULT hr = D3DCompile(src.data(), src.size(), nullptr, nullptr, nullptr, entry, model,
                             D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &code, &err);
@@ -3331,10 +3527,10 @@ ID3DBlob* D3D12Backend::Compile(const std::string& src, const char* entry, const
         WarnShaderCompilerUnderWine();
         return nullptr;
     }
-    blobs_[hash] = code;
+    ID3DBlob* kept = KeepBlob(hash, code);
     shader_cache::Save(hash, false, code.Get());
     shaders_compiled_++;
-    return code.Get();
+    return kept;
 }
 
 ID3DBlob* D3D12Backend::CompileLater(uint64_t key, const std::string&, const std::function<std::string()>& make,
@@ -3350,9 +3546,9 @@ ID3DBlob* D3D12Backend::CompileLater(uint64_t key, const std::string&, const std
         if (ID3DBlob* cached = shader_cache::Load(hash, true)) {  // a file read: quick
             ComPtr<ID3DBlob> code;
             code.Attach(cached);
-            blobs_[hash] = code;
+            ID3DBlob* kept = KeepBlob(hash, code);
             shaders_from_disk_++;
-            return cached;
+            return kept;
         }
         PendingShader& job = pending_shaders_[key];
         job.hash = hash;
@@ -3374,9 +3570,9 @@ ID3DBlob* D3D12Backend::CompileLater(uint64_t key, const std::string&, const std
         async_failed_.insert(key);
         return nullptr;
     }
-    blobs_[hash] = code;
+    ID3DBlob* kept = KeepBlob(hash, code);
     shaders_compiled_++;
-    return code.Get();
+    return kept;
 }
 
 void D3D12Backend::CompileVsPs(const char* hlsl, const char* ps_entry, ID3DBlob*& vs, ID3DBlob*& ps,
@@ -3758,6 +3954,19 @@ void D3D12Backend::FillPipelineDesc(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps,
         aux.BlendOp = D3D12_BLEND_OP_ADD;
         aux.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN;
     }
+    if (k.grass && k.has_rt && k.grass < 3 && !k.env) {
+        // the tall grass mask (an integer target): written whole, never blended
+        d.BlendState.IndependentBlendEnable = TRUE;
+        auto& g = d.BlendState.RenderTarget[k.grass];
+        g = {};
+        g.SrcBlend = g.SrcBlendAlpha = D3D12_BLEND_ONE;
+        g.DestBlend = g.DestBlendAlpha = D3D12_BLEND_ZERO;
+        g.BlendOp = g.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+        g.LogicOp = D3D12_LOGIC_OP_NOOP;
+        g.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        d.NumRenderTargets = k.grass + 1;
+        d.RTVFormats[k.grass] = grass::kMaskFormat;
+    }
     d.DSVFormat = k.has_ds ? kDepthFormat : DXGI_FORMAT_UNKNOWN;
     d.SampleDesc.Count = 1;
 }
@@ -3815,6 +4024,7 @@ const D3D12Backend::ProgramFacts& D3D12Backend::Facts(const State& s) const {
     f.program = program;
     f.viewport_offset = ReadsViewportOffset(program);
     f.eye_position = ReadsEyePosition(program);
+    f.palette = ReadsRelativeConstants(program);
     f.has_uv = FindTexcoordSource(program, f.uv);
     return f;
 }
@@ -3948,6 +4158,11 @@ ID3D12Resource* D3D12Backend::BindTargetTexture(const State& s, int stage, const
     if (t.depth) info.shadow = ShadowDepthKind(d.format);
     info.kind = kTex2D;
     return t.res.Get();
+}
+
+// the high quality HUD draws this sprite (Tex::art) itself: on, and no texture pack image set to override it
+bool HudArtOn(const Tex& tx) {
+    return app::Get().modern_target_markers && !(app::Get().hud_texture_override && tx.swap);
 }
 
 bool SameTexture(const Tex& tx, const TextureDesc& d) {
@@ -4192,8 +4407,9 @@ std::shared_ptr<const CutoutMask> MakeCutoutMask(Host host, const std::vector<ui
     };
     if (alpha(0, 0) < 0) return nullptr;
     auto m = std::make_shared<CutoutMask>();
-    m->w = std::min(w, CutoutMask::kSize);
-    m->h = std::min(h, CutoutMask::kSize);
+    const uint32_t detail = std::clamp(app::Get().rt_cutout_detail, 32u, CutoutMask::kSize);
+    m->w = std::min(w, detail);
+    m->h = std::min(h, detail);
     m->alpha.resize(size_t(m->w) * m->h);
     for (uint32_t y = 0; y < m->h; y++)
         for (uint32_t x = 0; x < m->w; x++) {
@@ -4230,6 +4446,423 @@ static bool FoliageTexture(Host host, const std::vector<uint8_t>& px, uint32_t w
     return samples.IsFoliage();
 }
 
+// a texture's floor (Tex::floor_rgb, floor_a): the 4th percentile of its texels' brightest channel and of their alpha.
+// DXT blocks by their darker endpoint and lowest alpha, which can only underestimate it
+static void TextureFloor(Host host, const std::vector<uint8_t>& px, uint32_t w, uint32_t h, uint32_t pitch,
+                         float& floor_rgb, float& floor_a, bool& shape, float* raw = nullptr) {
+    floor_rgb = floor_a = 0;
+    if (raw) *raw = 0;
+    shape = false;
+    uint32_t hist_c[64] = {}, hist_a[64] = {}, n = 0;
+    auto add = [&](float c, float a) {
+        hist_c[std::min(63, int(c * 63.0f + 0.5f))]++;
+        hist_a[std::min(63, int(a * 63.0f + 0.5f))]++;
+        n++;
+    };
+    auto c565 = [](uint16_t v, float o[3]) {
+        o[0] = float(v >> 11) / 31.0f, o[1] = float((v >> 5) & 63) / 63.0f, o[2] = float(v & 31) / 31.0f;
+    };
+    if (host == Host::BGRA8) {
+        if (px.size() < size_t(pitch) * (h - 1) + size_t(w) * 4) return;
+        for (uint32_t y = 0; y < h; y++)
+            for (uint32_t x = 0; x < w; x++) {
+                const uint8_t* q = &px[size_t(y) * pitch + size_t(x) * 4];
+                add(std::max({q[0], q[1], q[2]}) / 255.0f, q[3] / 255.0f);
+            }
+    } else if (host == Host::BC1 || host == Host::BC2 || host == Host::BC3) {
+        const size_t block = host == Host::BC1 ? 8 : 16, colour = host == Host::BC1 ? 0 : 8;
+        const uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4;
+        if (px.size() < size_t(bw) * bh * block) return;
+        for (uint32_t by = 0; by < bh; by++)
+            for (uint32_t bx = 0; bx < bw; bx++) {
+                const uint8_t* b = &px[(size_t(by) * bw + bx) * block];
+                float c0[3], c1[3];
+                c565(uint16_t(b[colour] | b[colour + 1] << 8), c0);
+                c565(uint16_t(b[colour + 2] | b[colour + 3] << 8), c1);
+                float lo = std::min(std::max({c0[0], c0[1], c0[2]}), std::max({c1[0], c1[1], c1[2]}));
+                float a = 1;
+                if (host == Host::BC2) {
+                    a = 1;
+                    for (int i = 0; i < 16; i++) a = std::min(a, float((b[i / 2] >> ((i & 1) * 4)) & 15) / 15.0f);
+                } else if (host == Host::BC3) {
+                    a = std::min(b[0], b[1]) / 255.0f;
+                } else if (uint16_t(b[0] | b[1] << 8) <= uint16_t(b[2] | b[3] << 8)) {
+                    a = 0;  // three colours and transparent black: some texels may be cut
+                    lo = 0;
+                }
+                add(lo, a);
+            }
+    } else {
+        return;
+    }
+    if (!n) return;
+    auto percentile = [&](const uint32_t* hist, uint32_t want) {
+        uint32_t sum = 0;
+        for (int i = 0; i < 64; i++)
+            if ((sum += hist[i]) >= want) return float(i) / 63.0f;
+        return 1.0f;
+    };
+    // a flat texture (a plain white card the vertices colour) has no background to take out; a high floor is the
+    // effect itself, kept
+    auto pick = [&](const uint32_t* hist) {
+        const float lo = percentile(hist, std::max(1u, n / 25)), hi = percentile(hist, std::max(1u, n - n / 25));
+        return hi - lo < 0.3f ? 0.0f : std::min(lo, 0.4f);
+    };
+    floor_rgb = pick(hist_c);
+    floor_a = pick(hist_a);
+    if (raw) {
+        const float lo = percentile(hist_c, std::max(1u, n / 25)), hi = percentile(hist_c, std::max(1u, n - n / 25));
+        *raw = hi - lo < 0.3f ? 0.0f : std::min(lo, 0.8f);
+    }
+    // a shape: some clear and some solid texels, under 12% between (its edges' antialiasing)
+    uint32_t clear = 0, solid = 0, mid = 0;
+    for (int i = 0; i < 64; i++) (i < 8 ? clear : i > 55 ? solid : mid) += hist_a[i];
+    shape = clear > n / 50 && solid > n / 50 && mid * 100 < n * 12;
+}
+
+// the high quality HUD's sprites drawn by hudArt (kHudArtHlsl): the original's key (texturedumper::KeyOf), its art
+struct HudArt { uint64_t key; uint8_t art; };
+constexpr HudArt kHudArts[] = {
+    {0x0a2dbaf78d18cf05ull, 1},  // dial_frame
+    {0x2ca33155374640eeull, 2},  // dial_frame_aa
+    {0xf34c854d3f84317full, 3},  // dial_MP_frame
+    {0xdf5584e6e8167ff2ull, 4},  // map_frame
+    {0xf0000e3b1de1c8fbull, 5},  // dial_bkg
+    {0x49cbc470024888c2ull, 6},  // dial_halfcircle
+    {0x54c3c3669e9dee52ull, 7},  // dial_halfcircle2
+    {0xdf85ef4545f44c5eull, 8},  // dial_halfcircle_mask
+    {0x83b394d6ee3033d9ull, 9},  // dial_halfcircle2_mask
+    {0x327163ed00cd959dull, 10},  // map_mask
+    {0x42578ee07391f35cull, 11},  // meters_boss_frame
+    {0x5d9821ce93fc01e4ull, 12},  // meters_boss_healthmask
+    {0xc3d22759e83754caull, 13},  // HUD_topbar
+    {0x831afaaf171ce29cull, 14},  // HUD_bottombar
+    {0x77562eb29f267183ull, 15},  // HUD_White_0
+    {0xc83c0fe2376e169dull, 16},  // HUD_White_1
+    {0x0a6dbc3af1072445ull, 17},  // HUD_White_2
+    {0x9a9f8308f5e31fb0ull, 18},  // HUD_White_3
+    {0xf26d352d10aa6b4eull, 19},  // HUD_White_4
+    {0x6d88dce4b45e41f9ull, 20},  // HUD_White_5
+    {0x3a19c82b31d883efull, 21},  // HUD_White_6
+    {0xc1282cb098150eccull, 22},  // HUD_White_7
+    {0x6c0b4251c5c138b6ull, 23},  // HUD_White_8
+    {0x0bba75b61014a4fdull, 24},  // HUD_White_9
+    {0x36fc040cc7cae255ull, 25},  // score
+    {0x374a8420c7c1773cull, 26},  // radar_friendbase
+    {0x60a882ac5dbff232ull, 27},  // radar_neutralbase
+    {0xaa40677115e3d3f6ull, 28},  // radar_enemybase
+    {0x54bf9cdcf325ea85ull, 29},  // map_repair
+    {0x684853f1d7272e7aull, 30},  // map_pandora
+    {0x6cee0fd742858f48ull, 31},  // map_plane
+    {0x6fae499661552d8aull, 32},  // map_AAgun
+    {0x8108658866b62879ull, 33},  // map_rob
+    {0xf9c607ae761caa7cull, 34},  // map_race
+    {0x557bafee949141bcull, 35},  // map_objective
+    {0x60d7d66cd294bc02ull, 36},  // map_enemy
+    {0x7affb59f00120553ull, 37},  // map_activity
+    {0xb83dc2817c5b8306ull, 38},  // map_blip
+    {0xb55d065f0b9e208cull, 39},  // map_Obj_blip
+    {0x0423a7bab062dd89ull, 40},  // icon_plane
+    {0x75bf59a20161dad1ull, 41},  // icon_race
+    {0x825994a486acca68ull, 42},  // icon_aagun
+    {0x9d48c16f226e774aull, 43},  // icon_repair
+    {0xd47429773eded1f1ull, 44},  // icon_rob
+    {0xeecf93cdc7d4f21bull, 45},  // icon_base
+    {0x40c03e5c9ae700beull, 46},  // icon_circle
+    {0x505a45eab1cc57b7ull, 47},  // icon_crate
+    {0xec67f431ad0edbf4ull, 48},  // icon_info
+    {0xf6a1391384594d14ull, 49},  // icon_sheriff
+    {0x0d079201aa16d87eull, 50},  // ammo_shotgun
+    {0x1875d7273a17bdbcull, 51},  // ammo_none
+    {0x1c391ee6bc67e847ull, 52},  // ammo_rocket
+    {0x354f168c2b436ecbull, 53},  // ammo_chainrocket
+    {0x7334f5a8ea9f23bfull, 54},  // ammo_rocketcluster
+    {0x73a23f59d50f4e2cull, 55},  // ammo_cannon
+    {0x87f54c99b470c816ull, 56},  // ammo_armorpierce
+    {0x8b52cb61069f4bb0ull, 57},  // ammo_tesla
+    {0x8ba4dfb338367f0aull, 58},  // ammo_airtorpedo
+    {0x8c1bbebc10eaec4aull, 59},  // ammo_detonator
+    {0x9c4ef769d2a55791ull, 60},  // ammo_concussion
+    {0x9f9d24a8923d53a5ull, 61},  // ammo_machinegun
+    {0xe5c0261c849b1486ull, 62},  // ammo_gatling
+    {0x6175d92eed39ad7dull, 63},  // separator
+    {0x2d2556b67c905a74ull, 64},  // pausemenu_frame
+    {0xdc69ed9ecec51c6aull, 65},  // threat_indicator
+    {0xc9042a8ff9422a64ull, 66},  // zoom_overlay
+};
+uint8_t FindHudArt(uint64_t key) {
+    for (const HudArt& a : kHudArts)
+        if (a.key == key) return a.art;
+    return 0;
+}
+
+// The game's particle textures by what they show (keyed as the texture packs key them, from dumps/names.txt), so
+// each effect is replaced by its own kind of 3D effect: smoke, mist and spray volumes; fire and explosions burning
+// volumes; dust clouds; lights (lamps, flares, strobes, beacons, glows) and sparks that light the scene; electric
+// arcs; light shafts; shockwave shells; tracer filaments; and solid objects for debris (rock, dirt clods, wood,
+// shell casings, glass, water drops). Mode as in ParticleVolume; sub the object's material; warm a burning one
+struct ParticleKind {
+    uint64_t key;
+    uint8_t mode, sub, warm;
+};
+constexpr ParticleKind kParticleKinds[] = {
+    {0x007c10934abf2659ull, 3, 0, 0},  // damage_small1.tga
+    {0x04fa19fcec1da04bull, 8, 0, 0},  // bolt!4.tga
+    {0x07b3abe35e22a2c7ull, 0, 0, 0},  // extrusion_smoke2.tga
+    {0x08f1edc25a481bfaull, 8, 0, 0},  // lightninghit1.tga
+    {0x093e85503a2aae91ull, 0, 0, 1},  // extrusion_fire2.tga
+    {0x0a37c355776f9105ull, 0, 1, 0},  // cloudpuff.tga (sub 1: mist)
+    {0x0b7a7961a5a94666ull, 3, 0, 0},  // decal_grass_crater.tga
+    {0x0bacac1c3f42f9c1ull, 0, 0, 1},  // 15_frame!6.tga
+    {0x0bda355fba66bcc5ull, 3, 0, 0},  // waterfall2.tga (falling streaks: the card)
+    {0x0c55a982d0b570a8ull, 0, 0, 1},  // 15_frame!12.tga
+    {0x110afbda08a0d777ull, 2, 0, 0},  // blast_dirt1.tga
+    {0x144723ebb7a5f2fbull, 0, 0, 1},  // 15_frame!8.tga
+    {0x159d64cb42e53436ull, 10, 0, 0},  // lightcone.tga
+    {0x1bcee3d2fba4e40cull, 0, 0, 1},  // fireball_a!8.tga
+    {0x1e607c5f08d37f08ull, 2, 0, 0},  // duststorm.tga
+    {0x20a1922e5804a775ull, 4, 0, 0},  // firering_add.tga
+    {0x231bc66a4cbd8881ull, 0, 0, 1},  // 15_frame!5.tga
+    {0x259aa12fae2c2afdull, 0, 0, 1},  // 15_frame!7.tga
+    {0x29b090f8936c29b0ull, 0, 0, 1},  // 15_frame!4.tga
+    {0x2bc0ce7ce4306a0aull, 0, 0, 0},  // splash2.tga
+    {0x31d6ce17281586d9ull, 0, 0, 1},  // fireball_a!7.tga
+    {0x3a67c96143db8b90ull, 3, 0, 0},  // ripples.tga
+    {0x3b0222cf2c05d0cdull, 0, 0, 1},  // fireball_a!3.tga
+    {0x3b33d7c868128345ull, 3, 0, 0},  // decal_dirt_crater.tga
+    {0x3b761087ef39164cull, 3, 0, 0},  // waterfall1.tga (falling streaks: the card)
+    {0x499166e4c77497ccull, 8, 0, 0},  // bolt!0.tga
+    {0x4d56f88377654f77ull, 8, 0, 0},  // bolt!7.tga
+    {0x5166cad5d68d4c1aull, 0, 0, 0},  // bullet_water.tga
+    {0x558d733348ca4360ull, 0, 0, 1},  // 15_frame!10.tga
+    {0x5d8898343d308de6ull, 4, 0, 0},  // firering.tga
+    {0x5ff15eb015af27a2ull, 8, 0, 0},  // bolt!1.tga
+    {0x6247d56470ff3c1aull, 0, 0, 1},  // extrusion_fire1.tga
+    {0x6254858d4cbcea3bull, 0, 0, 1},  // aa_flak_flame.tga
+    {0x67ea1bd4d86ea6edull, 3, 0, 0},  // decal_rock.tga
+    {0x6b3eb88095f68b94ull, 3, 0, 0},  // decal_brickwall_aagun.tga
+    {0x6ccbb7f1ef0f30c8ull, 3, 0, 0},  // decal_brickwall.tga
+    {0x79f7d38df63d714cull, 3, 0, 0},  // boatwake2.tga (foam on the water: the card)
+    {0x7a27661e42ab08fdull, 3, 0, 0},  // damage_small2.tga
+    {0x7ef9666b74122f49ull, 0, 0, 1},  // fireball_a!5.tga
+    {0x80761dc0b97230eeull, 0, 0, 1},  // fireball_a!0.tga
+    {0x8947701f125b2a88ull, 0, 0, 1},  // fireball_a!1.tga
+    {0x8d6ac0b3ef7c4093ull, 8, 0, 0},  // bolt!2.tga
+    {0x95a5e14ca84f8132ull, 0, 0, 1},  // blast1.tga
+    {0x96cbbf6b5f0fbccaull, 0, 0, 1},  // 15_frame!9.tga
+    {0x98556debbe2f6f5full, 0, 1, 0},  // cloudpuff2.tga
+    {0x9f265093fbc605f9ull, 0, 0, 1},  // 15_frame!13.tga
+    {0xa90f6e21f2ae6ddeull, 3, 0, 0},  // pa__faneffect.tga
+    {0xa9c9543300f7c443ull, 8, 0, 0},  // bolt!6.tga
+    {0xab4d53e5b2c527adull, 6, 0, 0},  // corona.tga
+    {0xae2d097633a14764ull, 0, 0, 1},  // fireball_a!6.tga
+    {0xaeb786450b06a0acull, 4, 0, 0},  // shockwave_blue.tga
+    {0xaf2ad1cad1e55fdbull, 6, 0, 0},  // flare_blue.tga
+    {0xb2b78397f82946daull, 0, 0, 1},  // fireball_a!2.tga
+    {0xb70d3b7e3727c143ull, 4, 0, 0},  // shockwave1.tga
+    {0xb9d766732065d89cull, 8, 0, 0},  // bolt!5.tga
+    {0xbc119e6434e98695ull, 0, 0, 1},  // 15_frame!3.tga
+    {0xc7e65f5360e73636ull, 0, 0, 0},  // splash1.tga
+    {0xcd78aab0f144125aull, 0, 0, 1},  // 15_frame!0.tga
+    {0xcff291803c0dab30ull, 0, 0, 0},  // extrusion_smoke1.tga
+    {0xd51c0ee0de25e9bfull, 8, 0, 0},  // bolt!3.tga
+    {0xd5c923a76c87a671ull, 0, 0, 1},  // fireball2.tga
+    {0xd6dff7b34fcd9f26ull, 6, 0, 0},  // flare_red.tga
+    {0xd9efde214923dd33ull, 0, 0, 1},  // 15_frame!11.tga
+    {0xdade2ddd1d2df1b9ull, 0, 0, 1},  // fireball7.tga
+    {0xdbc52fcbace5105aull, 3, 0, 0},  // decal_cement.tga
+    {0xe1164129da735004ull, 0, 0, 1},  // 15_frame!1.tga
+    {0xe67948f221d82513ull, 0, 0, 1},  // fireball_a!4.tga
+    {0xe881cf24832bc76cull, 3, 0, 0},  // boatwake1.tga (foam on the water: the card)
+    {0xeed762c28640c06eull, 0, 0, 1},  // blast4.tga
+    {0xf10ea38bee496298ull, 8, 0, 0},  // lightningbolt.tga
+    {0xf563205f85690845ull, 0, 0, 1},  // 15_frame!2.tga
+    {0xf95acf4361e65bd6ull, 0, 0, 0},  // blast3.tga (dark dirt smoke, not fire)
+    {0x182574a762242606ull, 5, 0, 0},  // tracer_aagun_flak.tga
+    {0x24c2970d2f6956e2ull, 5, 0, 0},  // tracer_gatling.tga
+    {0x347939b286a47c4eull, 5, 0, 0},  // tracer_orange!1.tga
+    {0x4e1a62ec15ebab46ull, 5, 0, 0},  // tracer!2.tga
+    {0x4e3b4340214108efull, 5, 0, 0},  // tracer!0.tga
+    {0x5f01637815961cabull, 5, 0, 0},  // tracer_orange!0.tga
+    {0x63a7f229a87e707aull, 5, 0, 0},  // tracer!1.tga
+    {0xaa590b7c46dcda64ull, 5, 0, 0},  // tracer_orange!3.tga
+    {0xf3f223492f9b6e60ull, 5, 0, 0},  // tracer_orange!2.tga
+    {0xf88e0dbf27f69313ull, 5, 0, 0},  // tracer_machinegun.tga
+    {0xfa1eebe452fa51aaull, 5, 0, 0},  // tracer!3.tga
+    {0xb4ca6c62a9a588dbull, 6, 0, 0},  // holedmg_glow.tga
+    {0xc0a3d3bddff914edull, 10, 0, 0},  // pa_projectionlight.tga
+    {0x5b6ee57f98f115f3ull, 3, 0, 0},  // tornado_small.tga (a tall funnel: the card)
+    {0x08a8572eea07cfd1ull, 9, 3, 0},  // flakshell2.tga
+    {0x218d1fcd3cd3244full, 6, 0, 0},  // beacon_white.tga
+    {0x3c16abf02eeb699dull, 9, 3, 0},  // flakshell.tga
+    {0x52b28124121881c7ull, 9, 0, 0},  // rock1.tga
+    {0x74b0fb3d812a7118ull, 6, 0, 0},  // pa_roomglow.tga
+    {0xaecf2460c5a9a689ull, 9, 0, 0},  // wep_debris_edge.tga
+    {0x00a473be985a9989ull, 6, 0, 0},  // strobe_white.tga
+    {0x04fb843faf36c6baull, 0, 0, 0},  // burst3.tga (a flak burst's lingering white smoke, not fire)
+    {0x05c72a52a696b788ull, 9, 0, 0},  // debris_rock_grey1.tga
+    {0x09a849444e630565ull, 1, 0, 1},  // muzzle_machine_side.tga
+    {0x0bc07a86fcc21cc0ull, 0, 0, 0},  // smoke4.tga
+    {0x0d15fa8af0c4583dull, 7, 0, 0},  // sparks1.tga
+    {0x0f2a11c5b7e6a025ull, 2, 0, 0},  // bullet_dirt.tga
+    {0x1358bbdd61ab5220ull, 1, 0, 1},  // flakflash.tga
+    {0x15b0b8bb304f017bull, 6, 0, 0},  // rocketflare.tga
+    {0x1acdf2bf0d59fc70ull, 1, 0, 1},  // boost.tga
+    {0x1c122cd784e5c3c9ull, 1, 0, 1},  // rocketexhaust_ap.tga
+    {0x1f39ab99eb9c9d99ull, 0, 0, 1},  // fireball3.tga
+    {0x24e13a0389b11d5bull, 0, 0, 1},  // fireball.tga
+    {0x24e6c22e6724062full, 3, 0, 0},  // decal_blast1.tga
+    {0x281a51f32d14e817ull, 2, 0, 0},  // bullet_grass.tga
+    {0x289360b1c1c9b3d4ull, 0, 0, 0},  // smoke2.tga
+    {0x2e83a1d941b5ed6dull, 0, 0, 1},  // fireball0.tga
+    {0x30a6949a8ed3d214ull, 2, 0, 0},  // bullet_wood.tga
+    {0x31ecefc42d46f1a8ull, 1, 0, 1},  // muzzle_rocket_end.tga
+    {0x3282fe1a497d1bb3ull, 3, 0, 0},  // mask_far.tga
+    {0x33105b9940901956ull, 0, 0, 0},  // smoke0.tga
+    {0x33ba89dde9b39ad7ull, 0, 0, 1},  // fire_flame1.tga
+    {0x376b5f4f1a824f65ull, 6, 0, 0},  // pa_greenglow.tga
+    {0x3985325012578ef1ull, 0, 0, 0},  // smoke5.tga
+    {0x39bd8437fd59b9a8ull, 3, 0, 0},  // decal_default.tga
+    {0x3e69a3c883c7cb87ull, 1, 0, 1},  // muzzle_rocket_side.tga
+    {0x47dba1ba245189e3ull, 0, 0, 0},  // smoke7.tga
+    {0x4864d25d227362a7ull, 0, 0, 0},  // aaflak_smoke_fire.tga
+    {0x4ae40d94de36a69bull, 0, 0, 0},  // fire_smoke1.tga
+    {0x4fda74378247a3dbull, 1, 0, 1},  // muzzle_machine_end.tga
+    {0x50424be537323ccbull, 0, 0, 0},  // smoke10.tga
+    {0x533665257c3e44b8ull, 1, 0, 1},  // muzzle_flak_end.tga
+    {0x55fdf1053a92ddfbull, 9, 4, 0},  // bullet_glass2.tga
+    {0x5665e98c7351b152ull, 6, 0, 0},  // pa_blueglow.tga
+    {0x58f4922eafc84a85ull, 9, 0, 0},  // debris_rock_red1.tga
+    {0x5c9f175aaf544fb9ull, 9, 4, 0},  // bullet_glass.tga
+    {0x60f33e5c65f69779ull, 6, 0, 0},  // strobe_yellow.tga
+    {0x6338a7d60ac0b11cull, 0, 0, 1},  // fireball1.tga
+    {0x638a4e8c68db5084ull, 1, 0, 1},  // muzzleglow1.tga
+    {0x674fc965e43c05d1ull, 1, 0, 1},  // muzzle_flak_side.tga
+    {0x6a39bca86dba7a06ull, 0, 0, 1},  // blast2.tga
+    {0x6ae56cddc3ed9783ull, 6, 0, 0},  // pa_yellowglow.tga
+    {0x72ad36a6b965df8full, 6, 0, 0},  // headlight.tga
+    {0x76329f0da1b92b68ull, 0, 0, 0},  // smoke6.tga
+    {0x79b22192f409b36bull, 6, 0, 0},  // flare.tga
+    {0x7ec29ba05694d601ull, 6, 0, 0},  // strobe_streetlight.tga
+    {0x804b73307d0030c4ull, 3, 0, 0},  // mask_near.tga
+    {0x825356bb31dc4118ull, 9, 5, 0},  // waterdrop2.tga
+    {0x83be9da1fb8a648cull, 3, 0, 0},  // feather.tga
+    {0x867dc5d99f9c6384ull, 0, 0, 1},  // fire_flame2.tga
+    {0x8b81018182b99649ull, 0, 0, 0},  // smoke9.tga
+    {0x9ae2caa9d882800eull, 6, 0, 0},  // strobe_red.tga
+    {0x9bbbdde3bccf18b3ull, 1, 0, 1},  // muzzle_machine_end!1.tga
+    {0x9e4232b2ce80ed2full, 6, 0, 0},  // strobe_blue.tga
+    {0xa0aa1b70522cb6cbull, 0, 0, 0},  // smoke11.tga
+    {0xa2651379461af16aull, 6, 0, 0},  // strobe_green.tga
+    {0xa3a62f6fa6a0c06aull, 0, 0, 1},  // fireball4.tga
+    {0xace701fe451cd268ull, 3, 0, 0},  // bullet.tga
+    {0xaf145bebb4d91825ull, 1, 0, 0},  // burst1.tga (a flak burst's white flash: glowing gas)
+    {0xb1e196ae077451d0ull, 0, 0, 1},  // fireball6.tga
+    {0xb926406dabe7c11cull, 0, 0, 0},  // smoke8.tga
+    {0xba6c43026eae830aull, 9, 0, 0},  // bullet_rock_debris.tga
+    {0xbac17de026ee0badull, 1, 0, 1},  // muzzle_gun40_end.tga
+    {0xbc68688774d9b176ull, 7, 0, 0},  // spark1.tga
+    {0xc2784165bd3be4a5ull, 9, 5, 0},  // waterdrop.tga
+    {0xc654a6b1fa353c42ull, 0, 0, 0},  // splash.tga
+    {0xc893c23dc32c7680ull, 1, 0, 1},  // muzzle_machine_end!0.tga
+    {0xcc85264be4732feeull, 9, 2, 0},  // debris_wood.tga
+    {0xd64226fc40a5ff06ull, 5, 0, 0},  // tracer1.tga
+    {0xd7d38bb640b85a65ull, 1, 0, 1},  // muzzle_gun40_side.tga
+    {0xdd5e8f40f8fc1038ull, 6, 0, 0},  // rocketflare_red.tga
+    {0xde0c215b797221a2ull, 3, 0, 0},  // decal_zepbag.tga
+    {0xe22fc76dafc9402aull, 6, 0, 0},  // rocketflareorange.tga
+    {0xe828c0963dddc07bull, 6, 0, 0},  // rocketflare_blue.tga
+    {0xe9d7aa46ba172249ull, 0, 0, 0},  // smoke3.tga
+    {0xeff7ebdc0c8466bcull, 2, 0, 0},  // bullet_cement.tga
+    {0xf3b270b9ed996196ull, 9, 3, 0},  // shell_70mm.tga
+    {0xf43bed19dc5718a9ull, 0, 0, 1},  // burst2.tga
+    {0xf501a0a5a55054c9ull, 0, 0, 1},  // fireball5.tga
+    {0xf7617bad9a24013cull, 0, 0, 0},  // smoke1.tga
+    {0xfdb392be42762290ull, 9, 1, 0},  // dirt_debris.tga
+    {0xfe4e39083b679a0bull, 7, 0, 0},  // sparks2.tga
+    {0xff59058777123ad7ull, 0, 1, 0},  // cloudpuff3.tga
+    {0x62c76293be3e5c01ull, 6, 0, 0},  // particle.tga
+    {0x1249aa2993ce4e2bull, 6, 0, 0},  // particle2.tga
+};
+
+static const ParticleKind* FindParticleKind(uint64_t key) {
+    for (const ParticleKind& k : kParticleKinds)
+        if (k.key == key) return &k;
+    return nullptr;
+}
+
+// Tex::pt_*: what a particle's picture looks like, so a 3D object can be drawn in its place
+static void ParticleStats(Host host, const std::vector<uint8_t>& px, uint32_t w, uint32_t h, uint32_t pitch, Tex& tx) {
+    double cov = 0, asum = 0, n = 0, csum[3] = {}, wsum = 0, mid[2] = {}, rim[2] = {}, midn = 0, rimn = 0;
+    uint32_t hist[64] = {};
+    auto add = [&](float x, float y, float r, float g, float b, float a) {
+        const float m = std::max({r, g, b});
+        n++;
+        if (a > 0.1f) cov++, asum += a;
+        const float wgt = a * m;
+        csum[0] += r * wgt, csum[1] += g * wgt, csum[2] += b * wgt, wsum += wgt;
+        hist[std::min(63, int(m * a * 63.0f + 0.5f))]++;
+        const float dx = x / float(w) - 0.5f, dy = y / float(h) - 0.5f, rr = std::sqrt(dx * dx + dy * dy);
+        if (rr < 0.15f) mid[0] += a, mid[1] += m * a, midn++;
+        else if (rr > 0.3f && rr < 0.48f) rim[0] += a, rim[1] += m * a, rimn++;
+    };
+    auto c565 = [](uint16_t v, float o[3]) {
+        o[0] = float(v >> 11) / 31.0f, o[1] = float((v >> 5) & 63) / 63.0f, o[2] = float(v & 31) / 31.0f;
+    };
+    if (host == Host::BGRA8) {
+        if (px.size() < size_t(pitch) * (h - 1) + size_t(w) * 4) return;
+        for (uint32_t y = 0; y < h; y++)
+            for (uint32_t x = 0; x < w; x++) {
+                const uint8_t* q = &px[size_t(y) * pitch + size_t(x) * 4];
+                add(x + 0.5f, y + 0.5f, q[2] / 255.0f, q[1] / 255.0f, q[0] / 255.0f, q[3] / 255.0f);
+            }
+    } else if (host == Host::BC1 || host == Host::BC2 || host == Host::BC3) {
+        const size_t block = host == Host::BC1 ? 8 : 16, colour = host == Host::BC1 ? 0 : 8;
+        const uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4;
+        if (px.size() < size_t(bw) * bh * block) return;
+        for (uint32_t by = 0; by < bh; by++)
+            for (uint32_t bx = 0; bx < bw; bx++) {
+                const uint8_t* b = &px[(size_t(by) * bw + bx) * block];
+                float c0[3], c1[3];
+                c565(uint16_t(b[colour] | b[colour + 1] << 8), c0);
+                c565(uint16_t(b[colour + 2] | b[colour + 3] << 8), c1);
+                float a = 1;
+                if (host == Host::BC2) {
+                    a = 0;
+                    for (int i = 0; i < 16; i++) a += float((b[i / 2] >> ((i & 1) * 4)) & 15) / 15.0f / 16.0f;
+                } else if (host == Host::BC3) {
+                    a = (b[0] + b[1]) / 510.0f;
+                } else if (uint16_t(b[0] | b[1] << 8) <= uint16_t(b[2] | b[3] << 8)) {
+                    a = 0.5f;
+                }
+                add(bx * 4 + 2.0f, by * 4 + 2.0f, 0.5f * (c0[0] + c1[0]), 0.5f * (c0[1] + c1[1]),
+                    0.5f * (c0[2] + c1[2]), a);
+            }
+    } else {
+        return;
+    }
+    if (!n) return;
+    tx.pt_cover = float(cov / n);
+    tx.pt_alpha = cov > 0 ? float(asum / cov) : 0.0f;
+    if (wsum > 1e-6) {
+        for (int c = 0; c < 3; c++) tx.pt_col[c] = float(csum[c] / wsum);
+    }
+    uint32_t want = uint32_t(n - n / 20), sum = 0;
+    tx.pt_peak = 1;
+    for (int i = 0; i < 64; i++)
+        if ((sum += hist[i]) >= want) {
+            tx.pt_peak = std::max(float(i) / 63.0f, 0.05f);
+            break;
+        }
+    // a ring: its rim at least twice as dense as its middle, by alpha or by brightness
+    if (midn > 0 && rimn > 0) {
+        for (int k = 0; k < 2; k++) {
+            const double cm = mid[k] / midn, cr = rim[k] / rimn;
+            if (cr > 0.12 && cr > 2.2 * cm) tx.pt_ring = true;
+        }
+    }
+}
+
 void D3D12Backend::UploadTexture(Tex& tx, const TextureDesc& d, const FormatInfo& fi, const uint8_t* p,
                                  const uint32_t* colours, bool same) {
     D3D12_RESOURCE_STATES st = same ? D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COPY_DEST;
@@ -4251,6 +4884,11 @@ void D3D12Backend::UploadTexture(Tex& tx, const TextureDesc& d, const FormatInfo
                     tx.has_mean = st.ok;
                     std::memcpy(tx.mean, st.mean, sizeof(tx.mean));
                 }
+                if (uint64_t(d.width) * d.height <= 1024 * 1024 && !d.cube && d.depth <= 1)
+                    TextureFloor(fi.host, px, std::max(d.width, 1u), std::max(d.height, 1u), pitch, tx.floor_rgb,
+                                 tx.floor_a, tx.hud_shape, &tx.floor_raw);
+                if (uint64_t(d.width) * d.height <= 512 * 512 && !d.cube && d.depth <= 1)
+                    ParticleStats(fi.host, px, std::max(d.width, 1u), std::max(d.height, 1u), pitch, tx);
             }
             if (ext_) ext_->Decoded(d, fi, f, l, px, pitch, tx.flags);
             UploadTextureLevel(tx, f, l, px, pitch);
@@ -4368,6 +5006,13 @@ ID3D12Resource* D3D12Backend::BindGuestTexture(const State& s, int stage, const 
                     case 0xd6b57e00aa6b01b7ull: tx.marker = kFriendlyGunsight; break;
                 }
             }
+            tx.art = 0;
+            if (!d.cube && d.depth <= 1 && !fi.depth && !colours &&
+                ((d.width == d.height && (d.width == 4 || d.width == 16 || d.width == 32 || d.width == 128 ||
+                                          d.width == 256 || d.width == 512)) ||
+                 (d.width == 128 && d.height == 32) || (d.width == 16 && d.height == 128) ||
+                 (d.width == 512 && d.height == 128) || (d.width == 64 && d.height == 256)))
+                tx.art = FindHudArt(texturedumper::KeyOf(d, p, nullptr));
             if (d.format == 0x0C && !d.cube && d.depth <= 1 && d.width == d.height &&
                 (d.width == 128 || d.width == 256 || d.width == 512 || d.width == 1024)) {
                 const auto key = texturedumper::KeyOf(d, p, nullptr);
@@ -4376,6 +5021,19 @@ ID3D12Resource* D3D12Backend::BindGuestTexture(const State& s, int stage, const 
                 if (key == 0xf10ea38bee496298ull) tx.lightning = 2; // LightningBolt
             }
             tx.propwash = tx.shore = tx.shore_foam = tx.prop_disc = false;
+            // the particle textures' kinds: the sizes they come in (16x64 tracers to 256x512 tornado)
+            tx.pt_kind = tx.pt_sub = tx.pt_warm = 0;
+            tx.pt_key = 0;
+            if (!d.cube && d.depth <= 1 && !colours && d.width <= 256 && d.height <= 512 &&
+                ((d.width == d.height && d.width >= 32) || (d.width == 16 && d.height == 64) ||
+                 (d.width == 256 && d.height == 512))) {
+                tx.pt_key = texturedumper::KeyOf(d, p, nullptr);
+                if (const ParticleKind* pkd = FindParticleKind(tx.pt_key)) {
+                    tx.pt_kind = uint8_t(pkd->mode + 1);
+                    tx.pt_sub = pkd->sub;
+                    tx.pt_warm = pkd->warm;
+                }
+            }
             if (d.format == 0x0F && !d.cube && d.depth <= 1 &&
                 ((d.width == 128 && d.height == 128) || (d.width == 256 && d.height == 256) ||
                  (d.width == 32 && d.height == 512) || (d.width == 512 && d.height == 1024) ||
@@ -4430,8 +5088,25 @@ ID3D12Resource* D3D12Backend::BindGuestTexture(const State& s, int stage, const 
     const Tex& drawn = movie ? *movie : tx.swap ? *tx.swap : tx;
     // Live XFONT surfaces change every time a string changes. Never replace a score by a snapshot.
     if (drawing_2d_ && d.format == 0x1D && d.linear && d.height <= 128 && !tx.swap &&
-        app::Get().custom_textures && !d.cube && d.depth <= 1)
+        app::Get().custom_textures && !app::Get().modern_target_markers && !d.cube && d.depth <= 1)
         stages.text_stages |= 1u << stage;
+    // the high quality HUD: every other HUD and menu picture (radar, maps, panels, gauges, fonts, icons) drawn by
+    // hudSharp, a premultiplied bicubic of its texels at the screen's resolution, its alpha shapes' outlines sharp;
+    // in flight a HUD piece drawn in 3D without a depth test too, if small (not the sky)
+    else if (drawing_2d_ && app::Get().modern_target_markers && !tx.marker && !(tx.art && HudArtOn(tx)) && !movie && !fi.depth && !d.cube && d.depth <= 1 &&
+             d.width <= 1024 && d.height <= 1024 &&
+             (drawing_pre_ || (g_hud_scaling.load(std::memory_order_relaxed) && d.width * d.height <= 256 * 256))) {
+        stages.text_stages |= 1u << (4 + stage);
+        // the original's alpha decides: a texture pack's image of it has the same shape
+        if (tx.hud_shape) stages.text_stages |= 1u << (8 + stage);
+        hud_hq_[tx.hud_shape ? 1 : 0]++;
+        if (!hud_hq_logged_ && hud_hq_[0] + hud_hq_[1] >= 2000) {
+            hud_hq_logged_ = true;
+            LOGR("high quality HUD: %llu HUD textures drawn so far, %llu of them shapes (edges at screen resolution), "
+                 "%llu pictures (bicubic)", (unsigned long long)(hud_hq_[0] + hud_hq_[1]),
+                 (unsigned long long)hud_hq_[1], (unsigned long long)hud_hq_[0]);
+        }
+    }
     stages.cutout[stage] = tx.cutout;
     stages.foliage[stage] = tx.foliage && !tx.cliff;
     stages.mat[stage] = tx.mat;
@@ -4462,8 +5137,10 @@ ID3D12Resource* D3D12Backend::BindGuestTexture(const State& s, int stage, const 
     FillTextureView(drawn, d, stages.sv[stage]);
     if (fi.depth) info.shadow = ShadowDepthKind(d.format);
     if (ext_) ext_->Sampled(d, nullptr, tx.flags, info);
-    if (drawing_2d_ && tx.marker && app::Get().modern_target_markers)
+    // the shader's drawing, unless the texture pack's image is to override it (hud_texture_override)
+    if (drawing_2d_ && tx.marker && app::Get().modern_target_markers && !(app::Get().hud_texture_override && tx.swap))
         info.flags |= uint8_t(tx.marker << kMarkerShift);
+    if (drawing_2d_ && tx.art && HudArtOn(tx)) info.art = tx.art;
     return drawn.res.Get();
 }
 
@@ -4839,7 +5516,7 @@ bool D3D12Backend::JoinShader(uint64_t key) {
     auto code = it->second.job.get();
     if (code) {
         uint64_t hash = it->second.hash;
-        blobs_[hash] = code;
+        KeepBlob(hash, code);
         shader_src_[key] = hash;
         ++shaders_compiled_;
     } else {
@@ -6063,6 +6740,28 @@ void D3D12Backend::CensusDump(const State& s, const Assembled& a, uint32_t count
 }
 
 // a general 4x4 inverse, row major; false when singular
+bool Invert4(const float* m, float* out);
+
+// the camera of the frame from a programmable world draw: View x Projection = c0-c3 x inverse(World c14-c17), its
+// inverse, and the eye (where clip x, y and w are 0)
+void D3D12Backend::PvolCamera(const State& s) {
+    float wvp[16], world[16], inv_world[16], vp[16], inv[16];
+    for (int r = 0; r < 4; r++)
+        for (int c = 0; c < 4; c++) {
+            wvp[r * 4 + c] = s.vsc[size_t(96 + r)][size_t(c)];
+            world[r * 4 + c] = s.vsc[size_t(96 + 14 + r)][size_t(c)];
+        }
+    if (!Invert4(world, inv_world)) return;
+    MatMul(wvp, inv_world, vp);
+    if (!Invert4(vp, inv) || !(std::fabs(inv[14]) > 1e-12f)) return;
+    for (float v : inv)
+        if (!std::isfinite(v)) return;
+    std::memcpy(pvcam_inv_, inv, sizeof(inv));
+    std::memcpy(pvcam_vp_, vp, sizeof(vp));
+    for (int r = 0; r < 3; r++) pvcam_eye_[r] = inv[r * 4 + 2] / inv[14];
+    pvcam_frame_ = presents_;
+}
+
 bool Invert4(const float* m, float* out) {
     double a[4][8];
     for (int r = 0; r < 4; r++)
@@ -6172,7 +6871,9 @@ void D3D12Backend::RtCollect(const State& s, const Assembled& a, const Assembled
     std::shared_ptr<const CutoutMask> mask;
     // Terrain alpha mixes surface layers. Using it as a foliage mask
     // punches holes in the shadow caster even on solid, depth-writing rock.
-    const bool rock = stages.cliff_surface;
+    // Ground layers too: their alpha is the blend between layers, not cut out holes, and as a mask it cut patches
+    // out of the shadows the ground and what stands on it casts
+    const bool rock = stages.cliff_surface || stages.terrain_base || stages.ground[0];
     if (!rock && (k.blend || pk.alphatest) && stages.cutout[0] != 0) {
         if (!pk.alphatest || !stages.mask[0] || !*stages.mask[0]) return reject(7);
         mask = *stages.mask[0];
@@ -6347,6 +7048,9 @@ CloudConstants D3D12Backend::SkyClouds() const {
     double t = anim_seconds_;
     Weather w = weather_init_ ? weather_ : WeatherFromSky(SkyStats{});
     CloudConstants c = ModernSky::Constants(t, w);
+    // the wind aloft (WindTick): the clouds' drift, their tops' lean, the mist with them
+    c.wind_x = float(cloud_off_[0]), c.wind_z = float(cloud_off_[1]);
+    c.shear_x = cloud_dir_[0], c.shear_z = cloud_dir_[1];
     c.level_horizon[3] = std::max(c.level_horizon[3], water_night_);
     if (!sky_on_ || !sky_ || !sky_->Ready()) c.on = 0;
     // the terrain mist, by the level's weather: some on the high ground in any weather, much more when it is grey,
@@ -7593,15 +8297,7 @@ void D3D12Backend::FxCollect(const State& s, const Assembled& a, const DrawShade
     // the texture's colour: an effect without one (a flat additive quad) is skipped
     TextureDesc d;
     if (!s.textures[0] || !Describe(s.textures[0], d)) return;
-    const Tex* tx = nullptr;
-    for (uint64_t key : {uint64_t(d.data)}) {
-        auto it = textures_.find(key);
-        if (it != textures_.end()) tx = &it->second;
-    }
-    if (!tx) {  // a P8 texture: keyed by its palette too
-        for (auto& [key, t] : textures_)
-            if (uint32_t(key) == d.data) tx = &t;
-    }
+    const Tex* tx = TexByData(d.data);  // a P8 texture: keyed by its palette too
     if (!tx || !tx->has_mean) return;
     // the world matrix: the program's c14-c16 (rows on column vectors), else the fixed function World (row vectors)
     float w[12];
@@ -7646,7 +8342,9 @@ void D3D12Backend::FxCollect(const State& s, const Assembled& a, const DrawShade
     if (coloured)
         for (int c = 0; c < 4; c++) tint[c] = float(vc[c] / coloured);
     if (k.src != 0x302 && k.src != 0x303) tint[3] = 1;  // the alpha weighs the colour only when the blend reads it
-    if (k.dst != 1) {
+    // light adds to what is behind it: additive, or a screen blend (a lamp's halo, a glow)
+    const bool adds = k.dst == 1 || (k.dst == 0x301 && k.src == 1);
+    if (!adds) {
         // alpha blended: only fire gives light, bright and warm (not smoke, dust, clouds or spray)
         float r = tx->mean[0] * tint[0], g = tx->mean[1] * tint[1], b = tx->mean[2] * tint[2];
         if (!(r > 0.4f && r > b * 1.6f && g > b * 1.1f)) {
@@ -7689,16 +8387,16 @@ void D3D12Backend::FxCollect(const State& s, const Assembled& a, const DrawShade
     // units across, which as a light reaching 485 washed the whole hangar out flat tan, its textures lost). The
     // game's fire is many small sprites (5 to 10 units), a burning zeppelin's too; a flash or explosion (additive)
     // can be larger
-    if (size > (k.dst != 1 ? 40.0f : 400.0f)) {
+    if (size > (!adds ? 40.0f : 400.0f)) {
         static uint32_t told = 0;
         if (told++ < 8)
             LOGR("effect lights: a %s effect %.0f units across at %.0f %.0f %.0f left unlit (too large for a flame)",
-                 k.dst != 1 ? "blended" : "additive", size, l.pos[0], l.pos[1], l.pos[2]);
+                 !adds ? "blended" : "additive", size, l.pos[0], l.pos[1], l.pos[2]);
         return;
     }
     // Estimate the actual transverse width of a streak in world space.
     // The length of a diagonal tracer is not the diameter of a fireball.
-    if (k.dst==1 && got>=3 && got<=48 && size>3) {
+    if (adds && got>=3 && got<=48 && size>3) {
         using namespace shards;
         Vec center=Read(l.pos), axis{};
         float span=0,width=0;
@@ -7720,8 +8418,8 @@ void D3D12Backend::FxCollect(const State& s, const Assembled& a, const DrawShade
     if (l.streak) gain *= .42f;
     for (int c = 0; c < 3; c++) l.col[c] *= gain;
     l.power = bright * gain * l.reach;
-    l.brief = k.dst == 1 && size > 60.0f;
-    l.fire = k.dst != 1;
+    l.brief = adds && size > 60.0f;
+    l.fire = !adds;
     if (FxAdd(l) && !fx_frame_.have) {
         fx_frame_.have = true;
         fx_frame_.rt = s.rt;
@@ -7737,12 +8435,7 @@ void D3D12Backend::GlowTint(const State& s, const Assembled& a) {
     bool known = false;
     TextureDesc d;
     if (s.textures[0] && Describe(s.textures[0], d)) {
-        const Tex* tx = nullptr;
-        auto it = textures_.find(uint64_t(d.data));
-        if (it != textures_.end()) tx = &it->second;
-        if (!tx)
-            for (auto& [key, t] : textures_)
-                if (uint32_t(key) == d.data) tx = &t;
+        const Tex* tx = TexByData(d.data);
         if (tx && tx->has_mean) {
             for (int c = 0; c < 3; c++) rgb[c] = tx->mean[c];
             known = true;
@@ -7853,6 +8546,18 @@ static float small_of(float reach) { return 1.0f - std::clamp((reach - 40.0f) / 
 
 // after the world: the gathered lights (the strongest kFxLights) over the world's colour, by its depth
 // this frame's gathered lights into the shown ones: matched by nearness, eased, faded
+// smooth 1D value noise, 0 to 1: a flame light's flicker
+static float FlameNoise(double x) {
+    const double i = std::floor(x);
+    const float f = float(x - i), s = f * f * (3 - 2 * f);
+    auto hash = [](double v) {
+        uint32_t h = uint32_t(int64_t(v)) * 0x9E3779B1u;
+        h ^= h >> 15, h *= 0x85EBCA77u, h ^= h >> 13;
+        return float(h & 0xFFFF) / 65535.0f;
+    };
+    return hash(i) + (hash(i + 1) - hash(i)) * s;
+}
+
 void D3D12Backend::FxSmooth() {
     SpanScope span_{this, "effect lights: smoothing"};
     float dt = std::clamp(float(anim_dt_), 0.0f, 0.1f);
@@ -7956,6 +8661,8 @@ void D3D12Backend::FxSmooth() {
     std::erase_if(fx_shown_, [](const FxShown& o) { return o.fade <= 0 && !o.met; });
     // what is drawn: the shown lights, faded, the strongest first
     fx_lights_.clear();
+    const bool st3d = app::Get().particles_3d && app::Get().particles_3d_strength > 0;
+    const float k3d = float(std::min(app::Get().particles_3d_strength, 100u)) / 100.0f;
     for (const FxShown& o : fx_shown_) {
         if (o.fade <= 0) continue;
         FxLight l = o.l;
@@ -7972,6 +8679,24 @@ void D3D12Backend::FxSmooth() {
             const float flick = 0.78f + 0.22f * std::sin(a * 41.0f + ph) * std::sin(a * 23.0f + ph * 0.6f);
             f *= env * (a < 0.05f ? 1.0f : flick);
             l.reach *= 0.45f + 0.55f * std::sqrt(env);
+        }
+        // 3D particles: a flame's light lives as its flames do, flickering with them (slow swells, quick licks),
+        // its colour the flames' own (deep orange, yellower as it flares), its reach breathing a little
+        if (st3d && !l.brief && !l.lamp) {
+            const float r = l.col[0], g = l.col[1], b = l.col[2];
+            if (l.fire || (r > b * 1.6f && r >= g)) {
+                const float ph = float(o.id % 97) * 3.1f;
+                const double t = std::fmod(anim_seconds_, 1000.0);
+                const float n = 0.55f * FlameNoise(t * 5.0 + ph) + 0.30f * FlameNoise(t * 11.0 + ph * 1.7) +
+                                0.15f * FlameNoise(t * 23.0 + ph * 0.3);
+                const float lum = std::max({r, g, b});
+                const float heat = 0.5f + 0.45f * n;
+                const float flame[3] = {1.0f, 0.28f + 0.42f * heat, 0.04f + 0.22f * heat * heat};
+                const float flick = 1.0f + k3d * 0.65f * (n - 0.5f);
+                for (int c = 0; c < 3; c++) l.col[c] = (l.col[c] + (flame[c] * lum - l.col[c]) * 0.6f * k3d) * flick;
+                l.power *= flick;
+                l.reach *= 1.0f + k3d * 0.12f * (n - 0.5f);
+            }
         }
         for (float& c : l.col) c *= f;
         l.power *= f;
@@ -8359,9 +9084,15 @@ void D3D12Backend::DebrisApply() {
              debris_.Count());
     }
     debris_bursts_.clear(), debris_fires_.clear(), debris_linger_.clear();
-    Weather wx = weather_init_ ? weather_ : Weather{};
-    float wind[3] = {0.8f * wx.wind * 1.5f, 0.0f, 0.6f * wx.wind * 1.5f};
-    debris_.Update(dt, wind);
+    // the level's wind with its gusts (gpu/wind.h), the planes' wakes and the explosions' blasts
+    WindTick();
+    const float gusty = wind_.Speed() * (1.0f + wind_.GustNow(std::fmod(anim_seconds_, 6283.185307179586))) * 1.5f;
+    float wind[3] = {wind_.Dir()[0] * gusty, 0.0f, wind_.Dir()[1] * gusty};
+    std::vector<Debris::Blast> blasts;
+    for (const GrassBlast& gb : grass_blasts_)
+        blasts.push_back({{gb.pos[0], gb.pos[1], gb.pos[2]}, gb.size, float(anim_seconds_ - gb.birth)});
+    const bool wakes = wake_updated_ == presents_ && st.effect_wake && air_volume_.Count();
+    debris_.Update(dt, wind, wakes ? &air_volume_ : nullptr, &blasts);
     if (!debris_.Count() || !cam) return;
     // the frame as the camera effects get it: upscaled, the output with the depth at the render size (read scaled)
     const bool post = post_frame_.have;
@@ -8440,6 +9171,352 @@ void D3D12Backend::DebrisApply() {
     cl_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     cl_->DrawInstanced(6, n, 0, 0);
     rendered_.debris = n;
+    binds_ = {};
+    bound_rt_ = bound_ds_ = nullptr;
+}
+
+namespace {
+std::string GrassSource() {
+    char head[48];
+    std::snprintf(head, sizeof head, "#define WAKE_ROWS %u\n", kWakeRows);
+    return std::string(head) + grass::kHead + airflow::kKernelHlsl + grass::kBody + grass::kCompute + grass::kDraw;
+}
+}  // namespace
+
+// the tall grass' root signatures, the clumps' pass, the indirect draw's signature and the buffers, made once
+bool D3D12Backend::GrassInit() {
+    if (grass_cs_ && grass_sig_ && grass_roots_ && grass_args_ && grass_root_) return true;
+    if (grass_failed_) return false;
+    auto fail = [&](const char* why) {
+        LOGW("grass: %s: tall grass off", why);
+        grass_failed_ = true;
+        return false;
+    };
+    auto make_root = [&](const D3D12_ROOT_PARAMETER* p, UINT n, ComPtr<ID3D12RootSignature>& out) {
+        D3D12_ROOT_SIGNATURE_DESC rsd{};
+        rsd.NumParameters = n;
+        rsd.pParameters = p;
+        ComPtr<ID3DBlob> blob, err;
+        return SUCCEEDED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)) &&
+               SUCCEEDED(dev_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&out)));
+    };
+    // the clumps' pass: b0, the mask at t0, the clumps (u0) and the draw's arguments (u1)
+    D3D12_DESCRIPTOR_RANGE mask{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0};
+    D3D12_ROOT_PARAMETER cp[4] = {};
+    cp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    cp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    cp[1].DescriptorTable.NumDescriptorRanges = 1;
+    cp[1].DescriptorTable.pDescriptorRanges = &mask;
+    cp[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+    cp[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+    cp[3].Descriptor.ShaderRegister = 1;
+    if (!make_root(cp, 4, grass_cs_root_)) return fail("its compute root signature failed");
+    // the blades: b0, the clumps at t1 and the kind (0 grass, 1 moss) at b1
+    D3D12_ROOT_PARAMETER gp[3] = {};
+    gp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    gp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    gp[1].Descriptor.ShaderRegister = 1;
+    gp[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+    gp[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    gp[2].Constants.ShaderRegister = 1;
+    gp[2].Constants.Num32BitValues = 1;
+    gp[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+    if (!make_root(gp, 3, grass_root_)) return fail("its root signature failed");
+    uint64_t h;
+    ID3DBlob* cs = Compile(GrassSource(), "csmain", "cs_5_0", h);
+    if (!cs) return fail("its clumps' shader did not compile");
+    D3D12_COMPUTE_PIPELINE_STATE_DESC cd{};
+    cd.pRootSignature = grass_cs_root_.Get();
+    cd.CS = {cs->GetBufferPointer(), cs->GetBufferSize()};
+    if (FAILED(dev_->CreateComputePipelineState(&cd, IID_PPV_ARGS(&grass_cs_)))) return fail("its clumps' pipeline failed");
+    D3D12_INDIRECT_ARGUMENT_DESC arg{};
+    arg.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
+    D3D12_COMMAND_SIGNATURE_DESC sd{};
+    sd.ByteStride = sizeof(D3D12_DRAW_ARGUMENTS);
+    sd.NumArgumentDescs = 1;
+    sd.pArgumentDescs = &arg;
+    if (FAILED(dev_->CreateCommandSignature(&sd, nullptr, IID_PPV_ARGS(&grass_sig_)))) return fail("its draw signature failed");
+    D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+    D3D12_RESOURCE_DESC rd = BufferDesc(2ull * grass::kCapacity * grass::kRootBytes);  // grass, then moss
+    rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    D3D12_RESOURCE_DESC ad = BufferDesc(2 * sizeof(D3D12_DRAW_ARGUMENTS));
+    ad.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    grass_roots_state_ = grass_args_state_ = D3D12_RESOURCE_STATE_COMMON;
+    if (FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, grass_roots_state_, nullptr,
+                                             IID_PPV_ARGS(&grass_roots_))) ||
+        FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &ad, grass_args_state_, nullptr,
+                                             IID_PPV_ARGS(&grass_args_))))
+        return fail("its buffers could not be made");
+    LOGR("grass: tall grass and moss ready (%u clumps of each a frame at most)", grass::kCapacity);
+    return true;
+}
+
+ID3D12PipelineState* D3D12Backend::GrassPipeline(DXGI_FORMAT fmt) {
+    auto& slot = grass_psos_[uint32_t(fmt)];
+    if (slot) return slot.Get();
+    ID3DBlob *vs, *ps;
+    const std::string src = GrassSource();
+    CompileVsPs(src.c_str(), "psmain", vs, ps);
+    if (!vs || !ps) {
+        LOGW("grass: the blades' shaders did not compile: tall grass off");
+        grass_failed_ = true;
+        return nullptr;
+    }
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC d = FullScreenPipelineDesc(vs, ps, fmt);
+    d.pRootSignature = grass_root_.Get();
+    // the colour alone: the target's alpha stays the ground's
+    d.BlendState.RenderTarget[0].RenderTargetWriteMask =
+        D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE;
+    d.DepthStencilState.DepthEnable = TRUE;
+    d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+    d.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER;  // the frame's depth is reversed
+    d.DSVFormat = kDepthFormat;
+    if (FAILED(dev_->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&slot)))) {
+        LOGW("grass: the blades' pipeline failed: tall grass off");
+        grass_failed_ = true;
+        return nullptr;
+    }
+    return slot.Get();
+}
+
+// the wind, stepped once a frame (gpu/wind.h): the level's Weather entity (read again every second), the sea's wind,
+// and a seed from the level's sky for a direction of its own (taken once it has held for two seconds, so a sky fading
+// in does not reset the wind each frame)
+void D3D12Backend::WindTick() {
+    if (wind_tick_ == presents_) return;
+    const bool first = wind_tick_ == ~0ull;
+    wind_tick_ = presents_;
+    if ((first || presents_ % 60 == 0) && g_level_wind) {
+        LevelWind lw;
+        const bool had = level_wind_.have;
+        level_wind_ = g_level_wind(lw) ? lw : LevelWind{};
+        if (level_wind_.have != had)
+            LOGR("grass: wind from the level's Weather: %s", level_wind_.have ? "yes" : "no, the sky's own");
+    }
+    uint32_t seed = 2166136261u;
+    if (weather_init_)
+        for (int c = 0; c < 3; c++)
+            for (float f : {weather_.zenith[c], weather_.horizon[c]}) seed = (seed ^ uint32_t(std::clamp(f, 0.0f, 1.0f) * 12.0f)) * 16777619u;
+    if (seed != wind_seed_) {
+        if (seed != wind_seed_next_) wind_seed_next_ = seed, wind_seed_frames_ = 0;
+        if (first || ++wind_seed_frames_ > 120) wind_seed_ = seed;
+    }
+    const float sky = weather_init_ ? weather_.wind : float(app::Get().water_wind);
+    wind_.Update(std::fmod(anim_seconds_, 6283.185307179586), level_wind_, sky, wind_seed_);
+    const double now = anim_seconds_;
+    // the explosions: each shock (0.7 s) kept as a blast for 4 s, by its birth on the animation clock
+    for (const Shock& sk : shocks_) {
+        const double birth = now - sk.age;
+        const float size = std::clamp(sk.size, 1.0f, 40.0f);
+        bool known = false;
+        for (GrassBlast& gb : grass_blasts_) {
+            float d2 = 0;
+            for (int c = 0; c < 3; c++) d2 += (gb.pos[c] - sk.pos[c]) * (gb.pos[c] - sk.pos[c]);
+            if (std::fabs(gb.birth - birth) < 0.5 && d2 < (size * 2 + 5) * (size * 2 + 5)) {
+                known = true;
+                gb.size = std::max(gb.size, size);
+                break;
+            }
+        }
+        if (!known && grass_blasts_.size() < grass::kBlasts)
+            grass_blasts_.push_back({{sk.pos[0], sk.pos[1], sk.pos[2]}, size, birth});
+    }
+    std::erase_if(grass_blasts_, [&](const GrassBlast& gb) { return now - gb.birth > 4.0 || gb.birth > now + 1.0; });
+    // the clouds (and the mist the sky marches with them) drift with the wind aloft: a little faster than at the
+    // ground and veered 17 degrees, moved on by the frame's time so a change of direction or speed does not jump
+    const double step = wind_anim_ < 0 ? 0.0 : std::clamp(now - wind_anim_, 0.0, 0.25);
+    wind_anim_ = now;
+    const float aloft = wind_.Angle() + 0.3f, cloud_speed = std::clamp(wind_.Speed() * 1.35f, 4.0f, 45.0f);
+    cloud_dir_[0] = std::cos(aloft), cloud_dir_[1] = std::sin(aloft);
+    for (int k = 0; k < 2; k++) {
+        cloud_off_[k] = std::fmod(cloud_off_[k] + cloud_dir_[k] * cloud_speed * step, 40000.0);
+        if (cloud_off_[k] < 0) cloud_off_[k] += 40000.0;
+    }
+}
+
+// after the world, before the ray traced shadows and the upscale: the clumps from the mask, then their blades
+void D3D12Backend::GrassApply() {
+    SpanScope span_{this, "grass"};
+    grass_frame_.applied = true;
+    const app::Settings& st = app::Get();
+    if (!st.ground_cover || !(st.grass_blades || st.moss_blades) || !grass_tex_ || grass_failed_) return;
+    Target* rt = FindTarget(grass_frame_.rt, false);
+    Target* ds = FindTarget(grass_frame_.zs, true);
+    if (!rt || !ds || !rt->res || !ds->res || rt->w != grass_w_ || rt->h != grass_h_ || ds->w != rt->w || ds->h != rt->h)
+        return;
+    float vp[16], inv[16], eye[3];
+    if (!WorldCamera(vp, inv, eye) || !GrassInit()) return;
+    ID3D12PipelineState* pso = GrassPipeline(rt->fmt);
+    if (!pso) return;
+    // a pixel's angle: one pixel up from the screen's middle
+    auto unproject = [&](float x, float y, float out[3]) {
+        float hv[4] = {x, y, 0.5f, 1};
+        float q[4];
+        for (int r = 0; r < 4; r++) q[r] = inv[r * 4] * hv[0] + inv[r * 4 + 1] * hv[1] + inv[r * 4 + 2] * hv[2] + inv[r * 4 + 3];
+        for (int r = 0; r < 3; r++) out[r] = q[r] / q[3];
+    };
+    float c0[3], cy[3];
+    unproject(0, 0, c0);
+    unproject(0, 2.0f / float(rt->h), cy);
+    float span = 0, depth = 0;
+    for (int c = 0; c < 3; c++) span += (cy[c] - c0[c]) * (cy[c] - c0[c]), depth += (c0[c] - eye[c]) * (c0[c] - eye[c]);
+    if (!(depth > 1e-8f) || !(span > 0)) return;
+    const float pixel = std::sqrt(span / depth);
+    // a block a thread: 6 pixels at 1080, fewer threads at a lower render size
+    const uint32_t S = std::max(5u, (rt->h * 6 + 540) / 1080);  // 6 at 1080: the finer grids reach further
+    const uint32_t gw = (rt->w + S - 1) / S, gh = (rt->h + S - 1) / S;
+    // a kind is off when its clumps are 0 (kindc .w): the clumps' pass skips it
+    // density: blades (leaves) a clump up to 200%, past it the clumps closer together (the cell shrinks as the root)
+    const uint32_t gd = std::clamp(st.grass_density, 25u, 800u), md = std::clamp(st.moss_density, 25u, 800u);
+    const uint32_t blades = st.grass_blades ? std::clamp((12u * std::min(gd, 200u) + 50) / 100, 3u, 24u) : 0u;
+    const uint32_t leaves = st.moss_blades ? std::clamp((20u * std::min(md, 200u) + 50) / 100, 4u, 40u) : 0u;
+    const float grass_cell = 0.32f / std::sqrt(std::max(1.0f, float(gd) / 200.0f));
+    const float moss_cell = 0.12f / std::sqrt(std::max(1.0f, float(md) / 200.0f));
+    const float sway = float(st.foliage_sway) * 0.01f;
+    WindTick();
+    const double t = std::fmod(anim_seconds_, 6283.185307179586);
+    const double now = anim_seconds_;
+    const uint32_t rows = grass::kHeadRows + kWakeRows;
+    Alloc cb = Upload(rows * 16, 256);
+    float* p = reinterpret_cast<float*>(cb.cpu);
+    std::memset(p, 0, rows * 16);
+    std::memcpy(p, vp, sizeof(vp));
+    std::memcpy(p + 16, inv, sizeof(inv));
+    p[32] = eye[0], p[33] = eye[1], p[34] = eye[2], p[35] = float(t);
+    p[36] = float(rt->w), p[37] = float(rt->h), p[38] = 1.0f / float(rt->w), p[39] = 1.0f / float(rt->h);
+    p[40] = float(S), p[41] = float(gw), p[42] = float(gh), p[43] = float(grass::kCapacity);
+    // kindc: the nearest clumps' cell (metres), the height scale, the farthest clump, blades (leaves) a clump
+    p[44] = grass_cell, p[45] = float(std::clamp(st.grass_height, 25u, 1500u)) * 0.01f;
+    p[46] = float(std::clamp(st.grass_distance, 40u, 1000u)), p[47] = float(blades);
+    p[48] = moss_cell, p[49] = float(std::clamp(st.moss_height, 25u, 1500u)) * 0.01f;
+    p[50] = float(std::clamp(st.moss_distance, 10u, 500u)), p[51] = float(leaves);
+    // windc, wind2: the direction, the speed, the sway; the gusts' fronts' speed, a pixel's angle, the blasts
+    p[52] = wind_.Dir()[0], p[53] = wind_.Dir()[1], p[54] = wind_.Speed(), p[55] = sway;
+    p[56] = std::max(4.0f, wind_.Speed() * 1.6f), p[57] = pixel, p[58] = float(grass_blasts_.size());
+    if (up_ratio_ > 0 && !up_frame_.applied) p[60] = jitter_clip_[0], p[61] = jitter_clip_[1];
+    for (int i = 0; i < WindModel::kGusts; i++) {
+        const WindModel::Gust& g = wind_.Gusts()[i];
+        p[64 + i * 4] = g.start, p[65 + i * 4] = g.duration, p[66 + i * 4] = g.power;
+    }
+    for (size_t i = 0; i < grass_blasts_.size(); i++) {
+        const GrassBlast& gb = grass_blasts_[i];
+        float* q = p + 76 + i * 8;
+        q[0] = gb.pos[0], q[1] = gb.pos[1], q[2] = gb.pos[2], q[3] = gb.size;
+        q[4] = float(now - gb.birth);
+    }
+    // last frame's camera and the time since, for the motion pass (this frame's when the last was not drawn)
+    const bool prev_ok = grass_prev_present_ + 1 == presents_ && now > grass_prev_time_ && now - grass_prev_time_ < 0.25;
+    std::memcpy(p + 140, prev_ok ? grass_prev_vp_ : vp, sizeof(vp));
+    for (int c = 0; c < 3; c++) p[156 + c] = prev_ok ? grass_prev_eye_[c] : eye[c];
+    p[159] = prev_ok ? float(now - grass_prev_time_) : 0.0f;
+    std::memcpy(grass_prev_vp_, vp, sizeof(vp));
+    std::memcpy(grass_prev_eye_, eye, sizeof(eye));
+    grass_prev_time_ = now;
+    grass_prev_present_ = presents_;
+    if (st.effect_wake && wake_frame_ == presents_ + 1 && wake_camera_ok_)
+        std::memcpy(p + grass::kHeadRows * 4, wake_c_, sizeof(wake_c_));
+    // the mask for the clumps' pass
+    uint32_t slot = AllocSrvSlots(1);
+    D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
+    sv.Format = grass::kMaskFormat;
+    sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    sv.Texture2D.MipLevels = 1;
+    dev_->CreateShaderResourceView(grass_tex_.Get(), &sv, Cpu(srv_heap_.Get(), slot, srv_inc_));
+    // the draws' arguments: each kind's vertices, no clumps yet
+    Transition(grass_args_.Get(), grass_args_state_, D3D12_RESOURCE_STATE_COPY_DEST);
+    Alloc a0 = Upload(2 * sizeof(D3D12_DRAW_ARGUMENTS), 16);
+    const D3D12_DRAW_ARGUMENTS init[2] = {{blades * grass::kVertsPerBlade, 0, 0, 0}, {leaves * grass::kVertsPerBlade, 0, 0, 0}};
+    std::memcpy(a0.cpu, init, sizeof(init));
+    cl_->CopyBufferRegion(grass_args_.Get(), 0, a0.res, a0.off, sizeof(init));
+    Transition(grass_args_.Get(), grass_args_state_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    Transition(grass_roots_.Get(), grass_roots_state_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    Transition(grass_tex_.Get(), grass_state_, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    cl_->SetComputeRootSignature(grass_cs_root_.Get());
+    cl_->SetPipelineState(grass_cs_.Get());
+    cl_->SetComputeRootConstantBufferView(0, cb.gpu);
+    cl_->SetComputeRootDescriptorTable(1, Gpu(srv_heap_.Get(), slot, srv_inc_));
+    cl_->SetComputeRootUnorderedAccessView(2, grass_roots_->GetGPUVirtualAddress());
+    cl_->SetComputeRootUnorderedAccessView(3, grass_args_->GetGPUVirtualAddress());
+    cl_->Dispatch((gw + 7) / 8, (gh + 7) / 8, 1);
+    Transition(grass_roots_.Get(), grass_roots_state_, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    Transition(grass_args_.Get(), grass_args_state_, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+    // the blades and leaves, depth tested and written into the world: moss first, under the grass
+    Transition(rt->res.Get(), rt->state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    Transition(ds->res.Get(), ds->state, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    D3D12_CPU_DESCRIPTOR_HANDLE rh = View(*rt);
+    D3D12_CPU_DESCRIPTOR_HANDLE dh = Cpu(dsv_heap_.Get(), ds->view, dsv_inc_);
+    cl_->OMSetRenderTargets(1, &rh, FALSE, &dh);
+    SetFullViewport(rt->w, rt->h);
+    cl_->SetGraphicsRootSignature(grass_root_.Get());
+    cl_->SetPipelineState(pso);
+    cl_->SetGraphicsRootConstantBufferView(0, cb.gpu);
+    cl_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    for (uint32_t kind : {1u, 0u}) {
+        if (!(kind ? leaves : blades)) continue;
+        cl_->SetGraphicsRoot32BitConstant(2, kind, 0);
+        cl_->SetGraphicsRootShaderResourceView(
+            1, grass_roots_->GetGPUVirtualAddress() + uint64_t(kind) * grass::kCapacity * grass::kRootBytes);
+        cl_->ExecuteIndirect(grass_sig_.Get(), 1, grass_args_.Get(), kind * sizeof(D3D12_DRAW_ARGUMENTS), nullptr, 0);
+    }
+    rendered_.grass = true;
+    grass_motion_ = {presents_, cb.gpu, ds->res.Get(), blades, leaves};
+    // the console path binds everything again
+    cl_->SetGraphicsRootSignature(root_.Get());
+    binds_ = {};
+    bound_rt_ = bound_ds_ = nullptr;
+}
+
+// the blades' motion (grass_blades.h vsmotion/psmotion) over the camera's, into the upscalers' motion target at w x h:
+// the frame's grass drawn again, depth tested against itself (a little bias: another shader's arithmetic) and not
+// written
+void D3D12Backend::GrassMotion(Target& ds, D3D12_CPU_DESCRIPTOR_HANDLE rtv, uint32_t w, uint32_t h) {
+    if (grass_motion_.frame != presents_ || grass_motion_.depth != ds.res.Get() || ds.w != w || ds.h != h ||
+        grass_failed_ || grass_motion_failed_ || !grass_root_)
+        return;
+    grass_motion_.frame = ~0ull;
+    if (!grass_motion_pso_) {
+        const std::string src = GrassSource();
+        uint64_t hv, hp;
+        ID3DBlob* vs = Compile(src, "vsmotion", "vs_5_0", hv);
+        ID3DBlob* ps = Compile(src, "psmotion", "ps_5_0", hp);
+        if (!vs || !ps) {
+            LOGW("grass: the motion pass did not compile: the blades' sway is left out of the upscaler's motion");
+            grass_motion_failed_ = true;
+            return;
+        }
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC d = FullScreenPipelineDesc(vs, ps, DXGI_FORMAT_R16G16_FLOAT);
+        d.pRootSignature = grass_root_.Get();
+        d.DepthStencilState.DepthEnable = TRUE;
+        d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+        d.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;  // reversed
+        d.RasterizerState.DepthBias = 16;
+        d.RasterizerState.SlopeScaledDepthBias = 0.5f;
+        d.DSVFormat = kDepthFormat;
+        if (FAILED(dev_->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&grass_motion_pso_)))) {
+            LOGW("grass: the motion pass's pipeline failed: the blades' sway is left out of the upscaler's motion");
+            grass_motion_failed_ = true;
+            return;
+        }
+        LOGR("grass: the blades' own motion goes to the upscaler");
+    }
+    SpanScope span_{this, "grass motion"};
+    Transition(ds.res.Get(), ds.state, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    D3D12_CPU_DESCRIPTOR_HANDLE dh = Cpu(dsv_heap_.Get(), ds.view, dsv_inc_);
+    cl_->OMSetRenderTargets(1, &rtv, FALSE, &dh);
+    SetFullViewport(w, h);
+    cl_->SetGraphicsRootSignature(grass_root_.Get());
+    cl_->SetPipelineState(grass_motion_pso_.Get());
+    cl_->SetGraphicsRootConstantBufferView(0, grass_motion_.cb);
+    cl_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    for (uint32_t kind : {1u, 0u}) {
+        if (!(kind ? grass_motion_.leaves : grass_motion_.blades)) continue;
+        cl_->SetGraphicsRoot32BitConstant(2, kind, 0);
+        cl_->SetGraphicsRootShaderResourceView(
+            1, grass_roots_->GetGPUVirtualAddress() + uint64_t(kind) * grass::kCapacity * grass::kRootBytes);
+        cl_->ExecuteIndirect(grass_sig_.Get(), 1, grass_args_.Get(), kind * sizeof(D3D12_DRAW_ARGUMENTS), nullptr, 0);
+    }
+    cl_->SetGraphicsRootSignature(root_.Get());
     binds_ = {};
     bound_rt_ = bound_ds_ = nullptr;
 }
@@ -8992,6 +10069,11 @@ void D3D12Backend::PostFxApply() {
                 std::memcpy(p, inv, sizeof(inv));
                 p[16] = eye[0], p[17] = eye[1], p[18] = eye[2], p[19] = rain_amount_;
                 p[20] = 1.0f / float(rt->w), p[21] = 1.0f / float(rt->h), p[22] = sx, p[23] = sy;
+                {
+                    WindTick();
+                    const float gusty = wind_.Speed() * (1.0f + wind_.GustNow(std::fmod(anim_seconds_, 6283.185307179586)));
+                    rain_motion_.wind[0] = wind_.Dir()[0] * gusty, rain_motion_.wind[2] = wind_.Dir()[1] * gusty;
+                }
                 rain_motion_.Update(vp, eye, post_prev_eye_, dt, aspect, cut, p);
                 for (int c = 0; c < 3; c++) p[28 + c] = std::pow(std::clamp(weather_.horizon[c], 0.0f, 1.0f), 2.2f);
                 ID3D12Resource* srcs[3] = {colour, ds->res.Get(), nullptr};
@@ -9608,6 +10690,7 @@ void D3D12Backend::Upscale() {
     DXGI_FORMAT fmt[3] = {DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS, kBgra, kBgra};
     PassN(kUpscaleHlsl, "psdepth", DXGI_FORMAT_R32_FLOAT, depth_rtv, w, h, src, fmt, p, 20, -1);
     PassN(kUpscaleHlsl, "psmotion", DXGI_FORMAT_R16G16_FLOAT, motion_rtv, w, h, src, fmt, p, 20, -1);
+    if (!reset) GrassMotion(*ds, motion_rtv, w, h);  // the swaying blades' own motion over the camera's
     constexpr D3D12_RESOURCE_STATES kRead =
         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     Transition(rt->res.Get(), rt->state, kRead);
@@ -9901,7 +10984,9 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
         source_geom.index_src=a.index_src; source_geom.index16=a.index16; source_geom.index_count=a.index_count;
         source_geom.draw_count=a.draw_count; source_geom.base_vertex=a.base_vertex;
         SpanScope mesh_span{this,"mesh replacements"};
-        meshpack::Apply(a, SimpleState(s, kMZWriteEnable) != 0, s, sh.prog);
+        // a skinned model (its program picks each vertex's bones through a0): no generated meshes, they would
+        // mix vertices bound to different bones into stretched slabs
+        meshpack::Apply(a, SimpleState(s, kMZWriteEnable) != 0, s, sh.prog, sh.prog && Facts(s).palette);
     }
     const Assembled& coast_geom = a.mesh_terrain ? source_geom : a;
     // The shared DXR scene always sees the exact raster geometry. The original
@@ -9924,6 +11009,7 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     DrawTextures stages;
     // screen space: pretransformed, or drawn without a depth test (the HUD, menus, text and loading screens)
     drawing_2d_ = a.pretransformed || !s.rs[kRsZEnable];
+    drawing_pre_ = a.pretransformed;
     // a texture dumped now goes to the folder of what this draw is (texture_dump_sorted): 2D in flight the HUD, else a
     // menu's; a 3D effect (blended, no depth written: smoke, fire, sparks, glows) a particle; the rest the world's
     if (app::Get().dump_textures)
@@ -10101,7 +11187,8 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     // (alpha blends) or its colour (additive with a source of ONE) where it meets the scene behind it
     pk.soft = 0;
     pk.smoke = 0;
-    bool translucent = false, vertex_fog = false, particle = false;
+    bool translucent = false, vertex_fog = false, particle = false, vol_add = false, vol_one = false;
+    pk.volume = 0;
     bool wake_draw = false;  // a blended effect the planes' wakes move
     pk.pom = pk.relief = 0;
     pk.material = 0;
@@ -10114,6 +11201,7 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
         KeyBlend(s, bk);
         KeyDepthStencil(s, a, bk);
         vertex_fog = bk.zwrite && s.rs[kRsFogEnable] && (!ModernFog() || MissionDome());
+        if (sh.prog && pvcam_frame_ != presents_ && fx.particles_3d) PvolCamera(s);
         if (!pk.env && bk.blend && !bk.zwrite && !stages.cliff_surface) {
             // D3DBLEND: 0 zero, 1 one, 0x300 src colour, 0x301 inverse src colour, 0x302 src alpha, 0x303 inverse src
             // alpha, 0x306 dest colour
@@ -10149,6 +11237,51 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
                         !stages.propwash[0] && !stages.propwash[1];
             // smoke: drawn over what is behind it by its alpha (fire and flashes are mostly additive)
             if (fx.smoke_lighting && bk.src == 0x302 && over) pk.smoke = 1;
+            // 3D particles: the world's sprites (smoke, fire, sparks, flashes, glows, lamp halos) drawn as volumes;
+            // a screen blend (ONE, INVSRCCOLOR: the lamps' halos and light cones) takes the volume's light as an
+            // additive one does
+            const bool screen_fx = screen && bk.src == 1 && BlendOp(bk.op) == D3D12_BLEND_OP_ADD && (bk.wmask & 7) == 7 &&
+                                   !stages.rt[0] && !stages.movie[0] && !stages.shore[0] && !stages.shore[1] &&
+                                   !stages.propwash[0] && !stages.propwash[1] && !stages.shore_foam[0] &&
+                                   !stages.foliage[0] && !stages.prop_disc[0] && !stages.prop_disc[1];
+            // only the game's particle textures (the ParticleKind table) and its lights' glows: a blended world
+            // surface guessed at from its picture was made one too (lava as burning smoke, neon signs as tracers,
+            // a ship's glass as a shockwave, plain translucent geometry as smoke puffs)
+            bool known = glow_sprite;
+            if (!known) {
+                TextureDesc td0;
+                if (s.textures[0] && Describe(s.textures[0], td0))
+                    if (const Tex* t0x = TexByData(td0.data)) known = t0x->pt_kind != 0;
+            }
+            const bool vol_blend = (((particle || glow_sprite) && (add || over)) || screen_fx) && known;
+            if (vol_blend && fx.particles_3d && a.topology == Topology::Triangles && !stages.cloud[0] &&
+                stages.lightning != 1 && PvolFrame()) {
+                pk.volume = 1;
+                pk.smoke = 0;  // its own light through the puff in place of the smoke lighting
+                vol_add = add || screen;
+                vol_one = bk.src == 1;
+            } else if (fx.particles_3d) {
+                // why: 1 its blend, 2 a cloud layer, 4 lightning, 8 no camera this frame
+                const uint32_t why = (vol_blend ? 0u : 1u) | (stages.cloud[0] ? 2u : 0u) |
+                                     (stages.lightning == 1 ? 4u : 0u) |
+                                     (vol_blend && !stages.cloud[0] && stages.lightning != 1 ? 8u : 0u);
+                if (volume_skipped_++ == 0) volume_skip_blend_ = (bk.src << 16) | bk.dst;
+                volume_skip_why_ |= why;
+                if ((add || over || screen) && (bk.src == 0x302 || bk.src == 1))
+                    VolumeTexNote(s, false, 0, 0, 0, add || screen,
+                                  why | ((bk.wmask & 7) != 7 ? 32u : 0u) | (stages.prop_disc[0] ? 64u : 0u) |
+                                      (stages.rt[0] ? 128u : 0u) | (stages.shore[0] ? 256u : 0u) | (known ? 0u : 512u));
+                if ((add || over) && (bk.src == 0x302 || bk.src == 1) && !vol_blend) {
+                    volume_fx_kept_++;
+                    volume_fx_why_ |= (stages.rt[0] ? 1u : 0u) | (stages.movie[0] ? 2u : 0u) |
+                                      (stages.shore[0] || stages.shore[1] || stages.shore_foam[0] ? 4u : 0u) |
+                                      (stages.propwash[0] || stages.propwash[1] ? 8u : 0u) |
+                                      (stages.foliage[0] ? 16u : 0u) |
+                                      (stages.prop_disc[0] || stages.prop_disc[1] ? 32u : 0u) |
+                                      ((bk.wmask & 7) != 7 ? 64u : 0u) |
+                                      (BlendOp(bk.op) != D3D12_BLEND_OP_ADD ? 128u : 0u);
+                }
+            }
         }
         // surface detail: an opaque world draw at the frame's size whose stage 0 is a plain 2D texture at tc0
         const TexInfo& t0 = stages.info[0];
@@ -10197,14 +11330,16 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     if (sky_on_ && sky_ && sky_->Ready() && !a.pretransformed && !pk.env && stages.cloud[0] &&
         stages.info[0].kind == kTex2D && !stages.info[0].shadow &&
         bound_rt_ && bound_rt_->gw == guest_w_ && bound_rt_->gh == guest_h_) {
-        pk.cloud = stages.cloud[0];
-        pk.smoke = pk.material = pk.relief = pk.pom = pk.soft = 0;
-        wake_draw = fx.effect_wake != 0 && !sh.quad && bound_ds_;
-        static uint32_t reported = 0;
-        if (!(reported & (1u << pk.cloud))) {
-            reported |= 1u << pk.cloud;
-            LOGR("modern sky: marching original cloud layer %u in local coordinates", pk.cloud);
+        // the game's cloud puffs: the modern sky's volumetric clouds and terrain mist (world space, marched once,
+        // lit as clouds) stand for them; the sprites marched one by one in their own texture's space swam, flickered
+        // and showed coloured rims, and cost their overdraw
+        static bool told = false;
+        if (!told) {
+            told = true;
+            LOGR("modern sky: the game's cloud puff sprites left to the volumetric clouds and terrain mist");
         }
+        VolumeTexNote(s, false, 0, 0, 0, false, 16);
+        return;
     }
     // Cloud banks use source-over and disable depth writes in build_key below.
     // Select the layer before compiling so these pixels never write a second
@@ -10215,12 +11350,21 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
         !pk.env && !(pk.material & kMaterialOut) && !sh.quad && BeginHaze(s))
         pk.haze = (translucent || pk.cloud) ? 1u : 2u;
     pk.airflow = wake_draw ? 1u : 0u;
+    // tall grass: the ground cover's draws write its mask beside their colour (and the haze's or material's target)
+    pk.grass_out = pk.ground_cover && !pk.env && GrassBegin(s) ? (((pk.material & kMaterialOut) || pk.haze) ? 2u : 1u) : 0u;
     // a material map or the surface detail is an extra on an opaque draw that is drawn in any case: its shader and
     // pipeline are made on a worker and the draw shown without the extra meanwhile, never a frame held for it (the
     // stutters where a new area's materials met the frame: several shaders and pipelines compiled in it)
-    bool extra = (pk.material || pk.relief || pk.pom) && !may_wait && dxc_ && fx.async_shaders;
+    // so are the high quality HUD's drawings and a 3D particle's volume where the draw cannot wait (the HUD, a smaller
+    // target): the sprite drawn as it is for the frames they take, not a frame held 200-450 ms for their compile
+    bool hud_art = false;
+    for (const TexInfo& t : pk.tex) hud_art = hud_art || t.art;
+    bool extra = (pk.material || pk.relief || pk.pom || pk.volume || hud_art) && !may_wait && dxc_ && fx.async_shaders;
     auto plain = [&] {
         pk.material = 0;
+        pk.volume = 0;
+        for (TexInfo& t : pk.tex) t.art = 0;
+        if (pk.grass_out) pk.grass_out = pk.haze ? 2u : 1u;
         pk.pom = pk.relief = 0;
         extra = false;
         sh.pkey = Hash(&pk, sizeof(pk));
@@ -10262,6 +11406,7 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
         k.env = pk.env && k.has_rt ? 1 : 0;
         k.haze = k.has_rt && !to_layer ? pk.haze : 0;
         k.mat = (pk.material & kMaterialOut) && k.has_rt ? 1 : 0;
+        k.grass = k.has_rt && !k.env && !to_layer ? pk.grass_out : 0;
     };
     build_key();
     auto pipeline = [&]() -> ID3D12PipelineState* {
@@ -10310,7 +11455,8 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     // additive effects, and alpha blended ones that look like fire (the boost's afterburner flame, burning wrecks)
     if (glow_sprite && glow_pending_have_) GlowTint(s, a);
     if (glow_next) {
-    } else if (k.blend && (k.dst == 1 || k.dst == 0x303) && !k.zwrite && !a.pretransformed &&
+    } else if (k.blend && (k.dst == 1 || k.dst == 0x303 || (k.dst == 0x301 && k.src == 1)) && !k.zwrite &&
+               !a.pretransformed &&
         ((!fx_frame_.applied && app::Get().effect_lights) ||
          (!post_frame_.applied && k.dst == 0x303 && app::Get().contrails && app::Get().vapour_trails)))
         FxCollect(s, a, sh, k);
@@ -10348,6 +11494,58 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
         c.wake[kWakeRows-1][3] = k.src==1 ? 2.0f : 1.0f;
         wake_draws_++;
     }
+    if (pk.volume && bound_rt_) {
+        std::memcpy(c.pvol, pvol_, sizeof(c.pvol));
+        TextureDesc td;
+        // the 3D effect drawn in the sprite's place (ParticleVolume): 0 smoke or fire, 1 glowing gas, 2 dust,
+        // 3 the card kept (a damage decal, a rain streak), 4 a shockwave's shell, 5 a tracer's filament, 6 a light,
+        // 7 sparks, 8 an electric arc, 9 solid objects (debris), 10 a light shaft
+        float mode = glow_sprite ? 6.0f : 0.0f, warm = 0.0f, sub = 0.0f;
+        c.pvol[11][0] = c.pvol[11][1] = c.pvol[11][2] = 0.8f;
+        c.pvol[11][3] = 1.0f;
+        if (s.textures[0] && Describe(s.textures[0], td)) {
+            if (const Tex* tx = TexByData(td.data)) {
+                const bool streak = td.width >= 2 * td.height || td.height >= 2 * td.width;
+                const float* col = tx->pt_col;
+                const bool fire = col[0] > 0.25f && col[0] > col[2] * 1.5f && col[1] > col[2] * 0.9f;
+                if (tx->pt_kind) {
+                    // the game's own texture says what it is
+                    mode = float(tx->pt_kind - 1);
+                    sub = float(tx->pt_sub);
+                    warm = float(tx->pt_warm);
+                    if (mode == 5.0f && !streak) mode = 6.0f;  // a tracer's head seen end on: its light
+                } else if (tx->pt_ring) mode = 4.0f;
+                else if (streak) mode = vol_add ? 5.0f : 3.0f;
+                else if (tx->hud_shape && !vol_add) mode = tx->pt_cover < 0.55f ? 2.0f : 3.0f;
+                else if (glow_sprite) mode = 6.0f;
+                else if (vol_add && !fire) mode = 1.0f;
+                else warm = fire ? 1.0f : 0.0f;
+                for (int k = 0; k < 3; k++) c.pvol[11][k] = std::clamp(col[k], 0.02f, 1.0f);
+                c.pvol[11][3] = vol_add ? 1.0f : std::clamp(tx->pt_alpha, 0.2f, 1.0f);
+                c.pvol[6][0] = tx->floor_rgb;
+                c.pvol[6][1] = tx->floor_a;
+                if (tx->swap) {  // the pack's image in its place: its background too
+                    c.pvol[6][0] = std::max(c.pvol[6][0], tx->swap->floor_rgb);
+                    c.pvol[6][1] = std::max(c.pvol[6][1], tx->swap->floor_a);
+                }
+                // a light's or a light shaft's card: its grey background taken out whole (no rectangle)
+                if (mode == 6.0f || mode == 10.0f)
+                    c.pvol[6][0] = std::max(c.pvol[6][0], tx->swap ? std::max(tx->floor_raw, tx->swap->floor_raw)
+                                                                    : tx->floor_raw);
+            }
+        }
+        c.pvol[6][2] = vol_add ? 2.0f : 1.0f;
+        c.pvol[6][3] = mode;
+        c.pvol[7][0] = 1.0f / float(std::max(bound_rt_->w, 1u));
+        c.pvol[7][1] = 1.0f / float(std::max(bound_rt_->h, 1u));
+        c.pvol[7][2] = warm;
+        c.pvol[7][3] = vol_one ? 1.0f : 0.0f;
+        c.pvol[5][1] = sub;
+        c.pvol[16][3] = pk.soft ? 1.0f : 0.0f;  // the scene's depth bound: the effect collides with it
+        volume_kinds_[std::min(int(mode), 10)]++;
+        volume_draws_++;
+        VolumeTexNote(s, true, mode, sub, warm, vol_add, 0);
+    }
     if (pk.ground_cover) {
         static_assert(airflow::kMax*3+1 <= 69);
         if (fx.effect_wake && wake_frame_ == presents_+1 && wake_camera_ok_)
@@ -10359,7 +11557,9 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
         c.wake[69][1] = float(farTier);
         c.wake[69][2] = std::max(50.f,float(fx.mesh_lod_distance));
         c.wake[70][0] = float(std::fmod(anim_seconds_,6283.185307179586));
-        c.wake[70][1] = weather_init_ ? weather_.wind : float(fx.water_wind);
+        WindTick();
+        c.wake[69][3] = wind_.Angle();  // the painted blades' wind: the level's direction, its speed with the gusts now
+        c.wake[70][1] = wind_.Speed() * (1.0f + wind_.GustNow(std::fmod(anim_seconds_, 6283.185307179586)));
         c.wake[70][2] = float(fx.foliage_sway)*.01f;
         c.wake[70][3] = 1.f;
     }
@@ -10455,12 +11655,14 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
         DrawGeometry(a);
         cl_->OMSetRenderTargets(1, rh, FALSE, &dh);
         env_frame_.have = true;
-    } else if (k.mat || k.haze) {
-        // A material or a translucent coverage layer beside the colour.
-        D3D12_CPU_DESCRIPTOR_HANDLE rh[2] = {Cpu(rtv_heap_.Get(), bound_rt_->view, rtv_inc_),
-                                             Cpu(rtv_heap_.Get(), k.haze ? kHazeRtv : kMaterialRtv, rtv_inc_)};
+    } else if (k.mat || k.haze || k.grass) {
+        // A material or a translucent coverage layer beside the colour, then the tall grass mask.
+        D3D12_CPU_DESCRIPTOR_HANDLE rh[3] = {Cpu(rtv_heap_.Get(), bound_rt_->view, rtv_inc_)};
+        UINT n = 1;
+        if (k.mat || k.haze) rh[n++] = Cpu(rtv_heap_.Get(), k.haze ? kHazeRtv : kMaterialRtv, rtv_inc_);
+        if (k.grass) rh[n++] = Cpu(rtv_heap_.Get(), kGrassRtv, rtv_inc_);
         D3D12_CPU_DESCRIPTOR_HANDLE dh = Cpu(dsv_heap_.Get(), bound_ds_->view, dsv_inc_);
-        cl_->OMSetRenderTargets(2, rh, FALSE, &dh);
+        cl_->OMSetRenderTargets(n, rh, FALSE, &dh);
         DrawGeometry(a);
         cl_->OMSetRenderTargets(1, rh, FALSE, &dh);
     } else {
@@ -10643,6 +11845,51 @@ bool D3D12Backend::MaterialBegin() {
     return true;
 }
 
+// tall grass (gpu/grass_blades.h): its mask at the bound target's size, cleared and taken for the frame by its first
+// ground cover draw. A later target of the frame's size (the world after a reflection) takes it over: the last is the
+// world the blades are drawn into
+bool D3D12Backend::GrassBegin(const State& s) {
+    const app::Settings& st = app::Get();
+    if (!st.ground_cover || !(st.grass_blades || st.moss_blades) || grass_failed_ || grass_frame_.applied || !bound_rt_ ||
+        !bound_ds_ ||
+        bound_rt_ == up_swapped_)
+        return false;
+    const uint32_t w = bound_rt_->w, h = bound_rt_->h;
+    if (!w || !h || bound_ds_->w != w || bound_ds_->h != h) return false;
+    bool latched = grass_frame_.have && grass_frame_.rt.data == s.rt.data && grass_frame_.zs.data == s.zs.data;
+    if (grass_tex_ && (grass_w_ != w || grass_h_ != h)) {
+        Release(std::move(grass_tex_));
+        grass_tex_.Reset();
+        latched = false;
+    }
+    if (!grass_tex_) {
+        D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+        D3D12_RESOURCE_DESC td = Texture2DDesc(grass::kMaskFormat, w, h);
+        td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        D3D12_CLEAR_VALUE cv{grass::kMaskFormat, {0, 0, 0, 0}};
+        grass_state_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        if (FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, grass_state_, &cv,
+                                                 IID_PPV_ARGS(&grass_tex_)))) {
+            grass_tex_.Reset();
+            grass_failed_ = true;
+            LOGW("grass: the %ux%u mask could not be made: tall grass off", w, h);
+            return false;
+        }
+        grass_w_ = w;
+        grass_h_ = h;
+        dev_->CreateRenderTargetView(grass_tex_.Get(), nullptr, Cpu(rtv_heap_.Get(), kGrassRtv, rtv_inc_));
+    }
+    Transition(grass_tex_.Get(), grass_state_, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    if (!latched) {
+        const float zero[4] = {0, 0, 0, 0};
+        cl_->ClearRenderTargetView(Cpu(rtv_heap_.Get(), kGrassRtv, rtv_inc_), zero, 0, nullptr);
+        grass_frame_.have = true;
+        grass_frame_.rt = s.rt;
+        grass_frame_.zs = s.zs;
+    }
+    return true;
+}
+
 // a material map at t4: a map without alpha (BC1) reads metallic 0, not the opaque 1 its blocks give. A map saved as
 // sRGB was given its linear format when it was read (texturedumper ReadPackImage)
 void D3D12Backend::BindMaterialMap(const Tex& m) {
@@ -10734,6 +11981,69 @@ void D3D12Backend::BindSoftDepth() {
              "left as they were %u (a blend of %X / %X)",
              soft_draws_, soft_copies_, soft_w_, soft_h_, soft_kinds_[0], soft_kinds_[1], soft_other_ >> 16,
              soft_other_ & 0xFFFF);
+    }
+    if (soft_draws_ >= volume_next_log_) {
+        volume_next_log_ = soft_draws_ < 1000 ? 1000 : soft_draws_ * 4;
+        LOGR("3d particles: %u sprites replaced so far: %u smoke or fire, %u glowing gas, %u dust, %u shockwaves, "
+             "%u tracers, %u lights, %u sparks, %u electric arcs, %u debris objects, %u light shafts; %u kept as drawn "
+             "(decals); %u blended effects left 2D (first a blend of %X / %X; reasons %s%s%s%s)", volume_draws_,
+             volume_kinds_[0], volume_kinds_[1], volume_kinds_[2], volume_kinds_[4], volume_kinds_[5],
+             volume_kinds_[6], volume_kinds_[7], volume_kinds_[8], volume_kinds_[9], volume_kinds_[10],
+             volume_kinds_[3], volume_skipped_,
+             volume_skip_blend_ >> 16, volume_skip_blend_ & 0xFFFF, (volume_skip_why_ & 1) ? "blend " : "",
+             (volume_skip_why_ & 2) ? "cloud " : "", (volume_skip_why_ & 4) ? "lightning " : "",
+             (volume_skip_why_ & 8) ? "no-camera" : "");
+        LOGR("3d particles: of those left 2D, %u additive or alpha blended (kept for: %s%s%s%s%s%s%s%s); the rest "
+             "multiply decals, shadows and screen passes", volume_fx_kept_,
+             (volume_fx_why_ & 1) ? "render target " : "", (volume_fx_why_ & 2) ? "movie " : "",
+             (volume_fx_why_ & 4) ? "shore " : "", (volume_fx_why_ & 8) ? "propwash " : "",
+             (volume_fx_why_ & 16) ? "foliage " : "", (volume_fx_why_ & 32) ? "propeller " : "",
+             (volume_fx_why_ & 64) ? "write mask " : "", (volume_fx_why_ & 128) ? "blend op" : "");
+        VolumeTexLog();
+    }
+}
+
+void D3D12Backend::VolumeTexNote(const State& s, bool made, float mode, float sub, float warm, bool add,
+                                 uint32_t why) {
+    TextureDesc td;
+    if (!s.textures[0] || !Describe(s.textures[0], td)) return;
+    const Tex* tx = TexByData(td.data);
+    const uint64_t key = tx && tx->pt_key ? tx->pt_key : (uint64_t(td.width) << 48 | uint64_t(td.height) << 32 | 0xFFFFFFFFull);
+    if (volume_tex_.size() >= 512 && !volume_tex_.contains(key)) return;
+    VolumeTexStat& v = volume_tex_[key];
+    v.w = td.width, v.h = td.height;
+    v.table = tx && tx->pt_kind ? 1 : 0;
+    v.swap = tx && tx->swap ? 1 : 0;
+    v.add = add ? 1 : 0;
+    if (made) {
+        v.draws++;
+        v.mode = uint8_t(mode), v.sub = uint8_t(sub), v.warm = uint8_t(warm);
+    } else {
+        v.flat++;
+        v.why |= why;
+    }
+}
+
+// the sprites by texture, most drawn first: the key is the dump's (textures\dumps\...\WxH_key_format.png; a key
+// of ffffffff: no particle-sized texture), its mode as ParticleVolume's (0 smoke/fire, 1 glowing gas, 2 dust,
+// 3 card, 4 shockwave, 5 tracer, 6 light, 7 sparks, 8 arc, 9 objects, 10 shaft)
+void D3D12Backend::VolumeTexLog() {
+    std::vector<std::pair<uint64_t, VolumeTexStat>> all(volume_tex_.begin(), volume_tex_.end());
+    std::sort(all.begin(), all.end(), [](const auto& a, const auto& b) {
+        return a.second.draws + a.second.flat > b.second.draws + b.second.flat;
+    });
+    LOGR("3d particles by texture (%zu textures; 3D draws / 2D draws, mode sub warm, blend, table: from the "
+         "ParticleKind table or guessed, pack: a texture pack image):", all.size());
+    const size_t n = std::min<size_t>(all.size(), 48);
+    for (size_t i = 0; i < n; i++) {
+        const auto& [key, v] = all[i];
+        const uint32_t y = v.why;
+        LOGR("  %ux%u_%016llx: 3D %u, 2D %u, mode %u sub %u warm %u, %s, %s%s; 2D for:%s%s%s%s%s%s%s%s%s%s%s", v.w, v.h,
+             static_cast<unsigned long long>(key), v.draws, v.flat, v.mode, v.sub, v.warm,
+             v.add ? "additive" : "alpha", v.table ? "table" : "guessed", v.swap ? ", pack" : "",
+             (y & 1) ? " blend" : "", (y & 2) ? " cloud-puff" : "", (y & 4) ? " lightning" : "", (y & 16) ? " not-drawn(modern-sky-clouds)" : "",
+             (y & 8) ? " no-camera" : "", (y & 32) ? " write-mask" : "", (y & 64) ? " propeller" : "",
+             (y & 128) ? " render-target" : "", (y & 256) ? " shore" : "", (y & 512) ? " not-a-particle" : "", y ? "" : " -");
     }
 }
 
@@ -11233,7 +12543,9 @@ void D3D12Backend::BlitFrame(Target& t, D3D12_CPU_DESCRIPTOR_HANDLE bb) {
     // upscaling is the temporal upscaler's (DLSS, FSR 4, XeSS: gpu/upscaler.h), on the 3D world; a frame still
     // smaller than the output here is stretched by the blit. Sharpening is AMD's RCAS on the frame at the output's size
     uint32_t ow = uint32_t(std::max(std::lround(vw), 1l)), oh = uint32_t(std::max(std::lround(vh), 1l));
-    bool rcas = s.sharpening > 0;
+    // FSR sharpened the frame itself (upscaler_sharpness, its RCAS): the pass is for the others and no upscaler
+    const uint32_t sharpening = up_ && up_used_ && up_->Kind() == UpscalerKind::Fsr ? 0 : s.upscaler_sharpness;
+    bool rcas = sharpening > 0;
     // a pass whose shader or pipeline can't be made falls back to the plain blit, never an undrawn target
     if (rcas && !EnsurePassPipeline(kFsrHlsl, "rcas", kBgra, -1)) rcas = false;
     ID3D12Resource* out = rcas ? PostTarget(0, ow, oh) : nullptr;
@@ -11268,7 +12580,7 @@ void D3D12Backend::BlitFrame(Target& t, D3D12_CPU_DESCRIPTOR_HANDLE bb) {
     binds_ = {};
     if (rcas) {
         // 0 to 100% is 2 to 0 stops below the strongest
-        float stops = 2.0f * (1.0f - float(std::min(s.sharpening, 100u)) / 100.0f);
+        float stops = 2.0f * (1.0f - float(std::min(sharpening, 100u)) / 100.0f);
         float c[20] = {std::exp2(-stops), 0, x0, y0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, gamma_ ? 1.0f : 0.0f, 0, 0, 0};
         FsrPass("rcas", out, kBgra, c);
     } else {
@@ -11614,6 +12926,7 @@ void D3D12Backend::ReleaseOldTextures() {
 }
 
 void D3D12Backend::ResetFrame() {
+    WindTick();  // the wind steps every frame, whatever uses it
     Frame& f = CurrentFrame();
     if (f.fence && CompletedFence() < f.fence) {
         auto perf_wait = PerfClock::now();
@@ -12100,8 +13413,9 @@ void D3D12Backend::Present(const Surface& front) {
         float vp[16],inv[16],eye[3];
         if (app::Get().debris_physics && WorldCamera(vp,inv,eye)) {
             world->sea=water_drawn_ || kernel::g_level_sea.load();
-            const float wind=weather_init_ ? weather_.wind : float(app::Get().water_wind);
-            world->wind={.8f*wind,0,.6f*wind};
+            WindTick();
+            const float wind=wind_.Speed()*(1.0f+wind_.GustNow(std::fmod(anim_seconds_,6283.185307179586)));
+            world->wind={wind_.Dir()[0]*wind,0,wind_.Dir()[1]*wind};
             if (wake_frame_==presents_+1) world->air=air_volume_;
             count=CraftSnapshot();
             auto* geometry=RtScene() && rts_ ? rts_.get() : coast_geometry_.get();
@@ -12126,6 +13440,7 @@ void D3D12Backend::Present(const Surface& front) {
         LOGR("spray: %zu moving objects, %zu trails, strongest %.2f; lens wet %.2f", spray_.Objects(), spray_.Trails(),
              spray_.Strongest(), lens_wet_);
     spray_frame_ = {};
+    grass_frame_ = {};
     post_frame_ = {};
     lens_game_last_ = lens_game_;
     lens_game_ = 0;
@@ -12226,7 +13541,7 @@ void D3D12Backend::HarvestWorkers() {
         }
         ComPtr<ID3DBlob> code = p->second.job.get();
         if (code) {
-            blobs_[p->second.hash] = code;
+            KeepBlob(p->second.hash, code);
             // A late DXC result must not replace the FXC stage after a compiler switch.
             if (dxc_) shader_src_[p->first] = p->second.hash;
             shaders_compiled_++;

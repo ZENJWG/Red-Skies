@@ -66,14 +66,15 @@ void Load() {
     s.interface_animations = std::min(2u, t["interface_animations"].value_or(s.interface_animations));
     s.vsync = t["vsync"].value_or(s.vsync);
     s.aniso = t["anisotropic_filtering"].value_or(s.aniso);
-    s.sharpening = std::min(t["sharpening"].value_or(s.sharpening), 100u);
     s.original_aspect = t["original_aspect"].value_or(s.original_aspect);
     s.modern_target_markers = t["modern_target_markers"].value_or(s.modern_target_markers);
+    s.hud_texture_override = t["hud_texture_override"].value_or(s.hud_texture_override);
     s.fit_hud = t["fit_hud"].value_or(s.fit_hud);
     s.hud_scale = std::clamp(t["hud_scale"].value_or(s.hud_scale), 50u, 200u);
     s.overlay_scale = std::clamp(t["overlay_scale"].value_or(s.overlay_scale), 50u, 300u);
     s.upscale_videos = t["upscale_videos"].value_or(s.upscale_videos);
     s.replace_movies = t["replace_movies"].value_or(s.replace_movies);
+    s.skip_intro = t["skip_intro"].value_or(s.skip_intro);
     s.dump_video_codec = std::min(t["dump_video_codec"].value_or(s.dump_video_codec), 2u);
     s.dump_video_format = std::min(t["dump_video_format"].value_or(s.dump_video_format), 1u);
     s.mesh_quality = std::clamp(t["mesh_quality"].value_or(s.mesh_quality), 0u, 2u);
@@ -136,6 +137,12 @@ void Load() {
     s.rt_shadow_strength = std::min(t["rt_shadow_strength"].value_or(s.rt_shadow_strength), 100u);
     s.rt_soft_shadows = t["rt_soft_shadows"].value_or(s.rt_soft_shadows);
     s.rt_shadow_sun_size = std::clamp(t["rt_shadow_sun_size"].value_or(s.rt_shadow_sun_size), 25u, 1000u);
+    s.rt_shadow_bias = std::clamp(t["rt_shadow_bias"].value_or(s.rt_shadow_bias), 10u, 400u);
+    s.rt_shadow_filter = std::min(t["rt_shadow_filter"].value_or(s.rt_shadow_filter), 200u);
+    s.rt_shadow_grace = std::clamp(t["rt_shadow_grace"].value_or(s.rt_shadow_grace), 3u, 240u);
+    s.rt_shadow_memory = std::clamp(t["rt_shadow_memory"].value_or(s.rt_shadow_memory), 5u, 300u);
+    s.rt_shadow_memory_tris = std::clamp(t["rt_shadow_memory_tris"].value_or(s.rt_shadow_memory_tris), 1u, 32u);
+    s.rt_cutout_detail = std::clamp(t["rt_cutout_detail"].value_or(s.rt_cutout_detail), 64u, 512u);
     s.subtitles = t["subtitles"].value_or(s.subtitles);
     s.subtitles_language = t["subtitles_language"].value_or(s.subtitles_language);
     s.subtitles_positional = t["subtitles_positional"].value_or(s.subtitles_positional);
@@ -172,6 +179,9 @@ void Load() {
     s.god_rays = t["god_rays"].value_or(s.god_rays);
     s.god_rays_strength = std::min(t["god_rays_strength"].value_or(s.god_rays_strength), 200u);
     s.smoke_lighting = t["smoke_lighting"].value_or(s.smoke_lighting);
+    // 3D particles: held back while their look is reworked: off whatever the file says (not offered in the menus)
+    s.particles_3d = false;
+    s.particles_3d_strength = std::min(t["particles_3d_strength"].value_or(s.particles_3d_strength), 100u);
     s.surface_detail = t["surface_detail"].value_or(s.surface_detail);
     s.surface_detail_strength = std::min(t["surface_detail_strength"].value_or(s.surface_detail_strength), 200u);
     s.material_maps = t["material_maps"].value_or(s.material_maps);
@@ -186,12 +196,20 @@ void Load() {
     s.explosion_debris = t["explosion_debris"].value_or(s.explosion_debris);
     s.debris_physics = t["debris_physics"].value_or(s.debris_physics);
     s.diagnostics = t["diagnostics"].value_or(s.diagnostics);
+    s.cpu_profile = t["cpu_profile"].value_or(s.cpu_profile);
     s.debris_lifetime = std::clamp(t["debris_lifetime"].value_or(s.debris_lifetime), 1u, 10u);
     s.debris_amount = std::clamp(t["debris_amount"].value_or(s.debris_amount), 25u, 200u);
     s.light_halos = std::min(t["light_halos"].value_or(s.light_halos), 200u);
     s.glossy_planes = t["glossy_planes"].value_or(s.glossy_planes);
     s.water_caustics = t["water_caustics"].value_or(s.water_caustics);
     s.ground_cover = t["ground_cover"].value_or(s.ground_cover);
+    // grass_blades and moss_blades: shelved, off whatever the file says (not in the launcher for now)
+    s.grass_height = std::clamp(t["grass_height"].value_or(s.grass_height), 25u, 1500u);
+    s.grass_density = std::clamp(t["grass_density"].value_or(s.grass_density), 25u, 800u);
+    s.grass_distance = std::clamp(t["grass_distance"].value_or(s.grass_distance), 40u, 1000u);
+    s.moss_height = std::clamp(t["moss_height"].value_or(s.moss_height), 25u, 1500u);
+    s.moss_density = std::clamp(t["moss_density"].value_or(s.moss_density), 25u, 800u);
+    s.moss_distance = std::clamp(t["moss_distance"].value_or(s.moss_distance), 10u, 500u);
     s.foliage_sway = std::min(t["foliage_sway"].value_or(s.foliage_sway), 200u);
     s.air_asset_wakes = t["air_asset_wakes"].value_or(s.air_asset_wakes);
     s.air_wake_budget = std::clamp(t["air_wake_budget"].value_or(s.air_wake_budget), 4u, 12u);
@@ -247,6 +265,9 @@ void Load() {
         s.upscaler_quality != "ultra_performance")
         s.upscaler_quality = "quality";
     s.upscaler_sharpness = std::min(t["upscaler_sharpness"].value_or(s.upscaler_sharpness), 100u);
+    // the old Graphics > Sharpening (sharpening, the presented frame's RCAS) is the same setting now: the stronger
+    // of the two is kept, and the next save drops the old key
+    if (auto old = t["sharpening"].value<uint32_t>()) s.upscaler_sharpness = std::max(s.upscaler_sharpness, std::min(*old, 100u));
     s.frame_generation = t["frame_generation"].value_or(s.frame_generation);
     if (s.frame_generation != "auto" && s.frame_generation != "2x" && s.frame_generation != "3x" &&
         s.frame_generation != "4x" && s.frame_generation != "5x" && s.frame_generation != "6x")
@@ -307,14 +328,15 @@ toml::table Table() {
                   {"interface_animations", int64_t(s.interface_animations)},
                   {"vsync", s.vsync},
                   {"anisotropic_filtering", int64_t(s.aniso)},
-                  {"sharpening", int64_t(s.sharpening)},
                   {"original_aspect", s.original_aspect},
                   {"modern_target_markers", s.modern_target_markers},
+                  {"hud_texture_override", s.hud_texture_override},
                   {"fit_hud", s.fit_hud},
                   {"hud_scale", int64_t(s.hud_scale)},
                   {"overlay_scale", int64_t(s.overlay_scale)},
                   {"upscale_videos", s.upscale_videos},
                   {"replace_movies", s.replace_movies},
+                  {"skip_intro", s.skip_intro},
                   {"dump_video_codec", int64_t(s.dump_video_codec)},
                   {"dump_video_format", int64_t(s.dump_video_format)},
                   {"mesh_quality", s.mesh_quality},
@@ -372,6 +394,12 @@ toml::table Table() {
                   {"rt_shadow_strength", int64_t(s.rt_shadow_strength)},
                   {"rt_soft_shadows", s.rt_soft_shadows},
                   {"rt_shadow_sun_size", int64_t(s.rt_shadow_sun_size)},
+                  {"rt_shadow_bias", int64_t(s.rt_shadow_bias)},
+                  {"rt_shadow_filter", int64_t(s.rt_shadow_filter)},
+                  {"rt_shadow_grace", int64_t(s.rt_shadow_grace)},
+                  {"rt_shadow_memory", int64_t(s.rt_shadow_memory)},
+                  {"rt_shadow_memory_tris", int64_t(s.rt_shadow_memory_tris)},
+                  {"rt_cutout_detail", int64_t(s.rt_cutout_detail)},
                   {"subtitles", s.subtitles},
                   {"subtitles_language", s.subtitles_language},
                   {"subtitles_positional", s.subtitles_positional},
@@ -412,6 +440,8 @@ toml::table Table() {
                   {"god_rays", s.god_rays},
                   {"god_rays_strength", s.god_rays_strength},
                   {"smoke_lighting", s.smoke_lighting},
+                  {"particles_3d", s.particles_3d},
+                  {"particles_3d_strength", int64_t(s.particles_3d_strength)},
                   {"surface_detail", s.surface_detail},
                   {"surface_detail_strength", s.surface_detail_strength},
                   {"material_maps", s.material_maps},
@@ -428,12 +458,21 @@ toml::table Table() {
                   {"explosion_debris", s.explosion_debris},
                   {"debris_physics", s.debris_physics},
                   {"diagnostics", s.diagnostics},
+                  {"cpu_profile", s.cpu_profile},
                   {"debris_lifetime", int64_t(s.debris_lifetime)},
                   {"debris_amount", int64_t(s.debris_amount)},
                   {"light_halos", int64_t(s.light_halos)},
                   {"glossy_planes", s.glossy_planes},
                   {"water_caustics", s.water_caustics},
                   {"ground_cover", s.ground_cover},
+                  {"grass_blades", s.grass_blades},
+                  {"grass_height", int64_t(s.grass_height)},
+                  {"grass_density", int64_t(s.grass_density)},
+                  {"grass_distance", int64_t(s.grass_distance)},
+                  {"moss_blades", s.moss_blades},
+                  {"moss_height", int64_t(s.moss_height)},
+                  {"moss_density", int64_t(s.moss_density)},
+                  {"moss_distance", int64_t(s.moss_distance)},
                   {"foliage_sway", int64_t(s.foliage_sway)},
                   {"effect_wake", int64_t(s.effect_wake)},
                   {"air_wake_budget", int64_t(s.air_wake_budget)},

@@ -126,17 +126,43 @@ class Canvas:
         m = glyph(char, (u-x,v-y), 'segoeuib.ttf')
         self.im.paste(color, (x,y,u,v), m)
 
+    def layer(self, draw):
+        # drawn on a layer of its own and laid over: its cut-outs (a spanner's jaws, a window) only cut itself,
+        # never the badge under it
+        top = Canvas.__new__(Canvas)
+        top.scale = self.scale
+        top.im = Image.new('RGBA', self.im.size)
+        top.d = ImageDraw.Draw(top.im)
+        draw(top)
+        self.im = Image.alpha_composite(self.im, top.im)
+        self.d = ImageDraw.Draw(self.im)
+
     def plane(self, x, y, k, color):
-        points = [(0,-8),(1,-6),(1,-3),(7,0),(7,2),(1,1),(.75,5),(3,6),
-                  (3,7),(-3,7),(-3,6),(-.75,5),(-1,1),(-7,2),(-7,0),(-1,-3),(-1,-6)]
-        self.poly([n for a,b in points for n in (x+k*a,y+k*b)],color)
+        # the game's own icon: a 1930s fighter from above, nose up: a long straight wing with rounded tips, the
+        # fuselage, the propeller across its nose, the tailplane, and the cockpit's window in the wing's middle
+        def draw(c):
+            c.box((x-9*k, y-3.6*k, x+9*k, y+.4*k), color, 1.6*k)
+            c.box((x-1.25*k, y-7.6*k, x+1.25*k, y+7*k), color, 1*k)
+            c.box((x-3.2*k, y-8.6*k, x+3.2*k, y-7.6*k), color, .5*k)
+            c.box((x-4.4*k, y+5*k, x+4.4*k, y+7.2*k), color, .9*k)
+            c.box((x-.75*k, y-2.6*k, x+.75*k, y-.9*k), (0, 0, 0, 0))
+        self.layer(draw)
 
     def spanner(self, x, y, k):
-        self.line((x-5*k,y-5*k,x+5*k,y+5*k),WHITE,2.8*k)
-        for sign in [-1,1]:
-            a,b = x+sign*5*k,y+sign*5*k
-            self.disc(a,b,2.9*k,WHITE)
-            self.line((a,b,a+sign*3*k,b+sign*3*k),(0,0,0,0),2.4*k)
+        def draw(c):
+            c.line((x-5*k,y-5*k,x+5*k,y+5*k),WHITE,2.8*k)
+            for sign in [-1,1]:
+                a,b = x+sign*5*k,y+sign*5*k
+                c.disc(a,b,2.9*k,WHITE)
+                c.line((a,b,a+sign*3*k,b+sign*3*k),(0,0,0,0),2.4*k)
+        self.layer(draw)
+
+    def flag(self, x, y, k, color):
+        # the race's flag: a pole leaning right, its flag flying from its top
+        def draw(c):
+            c.line((x-6*k, y+8*k, x-1*k, y-8*k), color, 1.6*k)
+            c.poly([x-1.4*k, y-7.2*k, x+3.6*k, y-4.6*k, x+7.4*k, y+.6*k, x+4.2*k, y+3*k, x-3*k, y-1.6*k], color)
+        self.layer(draw)
 
     def finish(self):
         return self.im.resize(tuple(v//2 for v in self.im.size),Image.Resampling.LANCZOS)
@@ -209,7 +235,11 @@ def symbol(c, n):
         c.disc(x,x,r-1.5,color+'b0')
     k = .6 if small else 1
     x = 8 if small else 16
-    if n.endswith('base') or n=='map_pandora':
+    if n == 'icon_base':
+        # the game's: the house drawn in outline, its door solid
+        c.line([16+v for v in (-6,-1,-6,9,6,9,6,-1,9,-1,0,-9,-9,-1,-6,-1)], WHITE, 1.6)
+        c.box((13.5,17,18.5,22.5),WHITE)
+    elif n.endswith('base') or n=='map_pandora':
         c.poly([x+k*v for v in (-8,-1,0,-8,8,-1,6,-1,6,7,-6,7,-6,-1)],WHITE)
         c.box((x-2*k,x,x+2*k,x+7*k),INK)
     elif n.endswith('plane'):
@@ -221,16 +251,15 @@ def symbol(c, n):
             c.line((x+(j-5)*k,x,x+(j+3)*k,x-7*k),WHITE,2*k)
         c.box((x-7*k,x-k,x+3*k,x+6*k),WHITE,k)
     elif n.endswith('race'):
-        c.poly([x+k*v for v in (0,-8,8,6,0,2,-8,6)],WHITE)
+        c.flag(x,x,k,WHITE)
     elif n=='map_rob':
         c.letter('$',(5,3,11,13),WHITE)
     elif n=='icon_circle':
         c.disc(16,16,11,WHITE)
     elif n=='icon_info':
-        c.box((9,10,23,20),WHITE,3)
-        c.poly((12,19,12,23,17,19),WHITE)
-        for x in (12.5,16,19.5):
-            c.disc(x,15,1,INK)
+        # the game's: a plain speech bubble, its tail below the middle
+        c.d.ellipse(c.xy((8,8.5,24,19.5)),WHITE)
+        c.poly((14,18.5,18.4,18.5,15,23.5),WHITE)
     elif n=='icon_sheriff':
         c.poly([16+(8 if i%2==0 else 4.8)*f(radians(30*i))
                 for i in range(12) for f in (cos,sin)],WHITE)
@@ -312,9 +341,195 @@ def ammo(c,n):
     c.im = Image.alpha_composite(outline,c.im)
 
 
+def _local(a, op):
+    # 3x3 neighbourhood min or max of a 2-D array, edges clamped
+    p = np.pad(a, 1, mode='edge')
+    h, w = a.shape
+    return op(np.stack([p[y:y+h, x:x+w] for y in range(3) for x in range(3)]), axis=0)
+
+
+def _resize(a, size, method):
+    return np.asarray(Image.fromarray(a.astype(np.float32), 'F').resize(size, method), dtype=np.float32)
+
+
+def _smoothstep(e0, e1, x):
+    t = np.clip((x - e0) / (e1 - e0), 0, 1)
+    return t*t*(3 - 2*t)
+
+
+def _blur(a, sigma):
+    # a Gaussian (three box passes) of a 2-D array, edges clamped
+    if sigma <= 0:
+        return a
+    r = max(1, int(round(sigma * 0.85)))
+    for axis in (0, 1):
+        for _ in range(3):
+            p = np.pad(a, [(r+1, r)] if a.ndim == 1 else [(r+1, r) if i == axis else (0, 0) for i in range(2)],
+                       mode='edge')
+            c = np.cumsum(p, axis=axis, dtype=np.float64)
+            hi = np.take(c, np.arange(2*r+1, c.shape[axis]), axis=axis)
+            lo = np.take(c, np.arange(0, c.shape[axis]-2*r-1), axis=axis)
+            a = ((hi - lo) / (2*r+1)).astype(np.float32)
+    return a
+
+
+def trace(src):
+    """The original redrawn at up to 2048 px from its own pixels: every colour and every level of transparency
+    exactly the game's (translucent dial faces stay translucent, brass stays brass). Its texels are reconstructed
+    smooth (no blocks, no compression speckle, no jagged steps along curves), then only its silhouette's edges, from
+    one alpha level to the next, are redrawn crisp (~1.5 px); the colour inside keeps its own shading, divided by
+    the same smooth alpha so no dark or light fringe shows at the edges."""
+    a = np.asarray(src.convert('RGBA'), dtype=np.float32) / 255
+    a[..., :3] *= a[..., 3:4]  # premultiplied
+    h, w = a.shape[:2]
+    s = max(1, min(16, 2048 // max(w, h)))
+    size = (w*s, h*s)
+    soft = .55 * s  # the reconstruction's smoothing, in output pixels: a little over half a source texel
+    up = np.stack([_blur(_resize(a[..., c], size, Image.Resampling.BICUBIC), soft) for c in range(4)], -1)
+    up = np.clip(up, 0, 1)
+    alpha = up[..., 3]
+    # the silhouette: each edge between two alpha levels (its 3x3 neighbourhood's least and most) redrawn at
+    # its half way line; a level reached by a whole area (a 40% glass face) stays that level
+    lo = _blur(_resize(_local(a[..., 3], np.min), size, Image.Resampling.BILINEAR), soft)
+    hi = _blur(_resize(_local(a[..., 3], np.max), size, Image.Resampling.BILINEAR), soft)
+    r = np.maximum(hi - lo, 0)
+    t = np.clip((alpha - lo) / np.maximum(r, 1e-4), 0, 1)
+    half = .75 / s
+    sharp = lo + r*_smoothstep(.5 - half, .5 + half, t)
+    edge = _smoothstep(.08, .3, r)
+    out_a = np.clip(alpha + (sharp - alpha)*edge, 0, 1)
+    rgb = np.where(alpha[..., None] > 1/512, up[..., :3] / np.maximum(alpha[..., None], 1e-6), 0)
+    # a gentle unsharp mask for the shading's own detail (rivets, ticks), never past the colours around it
+    detail = rgb - np.stack([_blur(rgb[..., c], 1.2*s) for c in range(3)], -1)
+    rgb = np.clip(rgb + .35*detail, 0, 1)
+    out = np.concatenate([rgb, out_a[..., None]], -1)
+    out[..., :3] *= out_a[..., None] > 0
+    return Image.fromarray(np.uint8(np.round(out*255)), 'RGBA')
+
+
+def _scale2x(lab):
+    # Scale2x (EPX) on a label image: corners follow matching neighbours, so diagonals step by half a texel and
+    # one texel lines stay whole
+    p = np.pad(lab, 1, mode='edge')
+    P = p[1:-1, 1:-1]
+    A, B, C, D = p[:-2, 1:-1], p[1:-1, 2:], p[1:-1, :-2], p[2:, 1:-1]
+    e0 = np.where((C == A) & (C != D) & (A != B), A, P)
+    e1 = np.where((A == B) & (A != C) & (B != D), B, P)
+    e2 = np.where((D == C) & (D != B) & (C != A), C, P)
+    e3 = np.where((B == D) & (B != A) & (D != C), D, P)
+    h, w = lab.shape
+    out = np.empty((h*2, w*2), lab.dtype)
+    out[0::2, 0::2], out[0::2, 1::2], out[1::2, 0::2], out[1::2, 1::2] = e0, e1, e2, e3
+    return out
+
+
+def pixel_trace(src, size=1024):
+    """Pixel art (the ammo symbols: grey shapes in one texel black outlines) redrawn smooth from its own texels:
+    each texel snapped to the sprite's few colours (the compression's speckle gone), enlarged by Scale2x four times
+    (diagonals smoothed, outlines kept whole), then rendered at the target size with antialiased edges. Shapes and
+    colours exactly the original's."""
+    a = np.asarray(src.convert('RGBA'), dtype=np.float32) / 255
+    h, w = a.shape[:2]
+    vis = a[..., 3] > .5
+    cols = a[..., :3][vis]
+    # its palette: k-means over the visible texels (at most 6 colours), transparent as label 0
+    k = min(6, max(1, len(np.unique(np.round(cols*16), axis=0))))
+    luma = cols @ np.float32([.299, .587, .114])
+    cent = cols[np.argsort(luma)[np.linspace(0, len(cols)-1, k).astype(int)]].copy()
+    for _ in range(15):
+        lab = np.argmin(((cols[:, None] - cent[None])**2).sum(2), 1)
+        for j in range(k):
+            if (lab == j).any():
+                cent[j] = cols[lab == j].mean(0)
+    # merge near duplicates
+    labels = np.zeros((h, w), np.int32)
+    labels[vis] = lab + 1
+    # one Scale2x: diagonals step by half a texel; then each colour's area drawn as its own smooth shape (its
+    # mask, softened a third of a texel), every pixel taking the colour whose shape is strongest there: corners
+    # rounded a little, one texel outlines and the gaps between parts kept whole. Drawn at twice the size and
+    # filtered down, so every edge is antialiased
+    big = _scale2x(labels)
+    bh, bw = big.shape
+    k2 = 2 * size // max(w, h)
+    sz2 = (w * k2, h * k2)
+    best = np.full((sz2[1], sz2[0]), -1.0, np.float32)
+    pick = np.zeros((sz2[1], sz2[0]), np.int32)
+    for j in range(k + 1):
+        m = np.kron((big == j).astype(np.float32), np.ones((sz2[1] // bh, sz2[0] // bw), np.float32))
+        m = _blur(m, .33 * sz2[0] / bw)
+        better = m > best
+        best = np.where(better, m, best)
+        pick = np.where(better, j, pick)
+    palette = np.concatenate([np.zeros((1, 4), np.float32), np.concatenate([cent, np.ones((k, 1), np.float32)], 1)])
+    rgba = palette[pick]
+    rgba[..., :3] *= rgba[..., 3:4]
+    small = (sz2[0] // 2, sz2[1] // 2)
+    out = np.stack([_resize(rgba[..., c], small, Image.Resampling.BOX) for c in range(4)], -1)
+    al = out[..., 3]
+    rgb = np.where(al[..., None] > 1/512, out[..., :3] / np.maximum(al[..., None], 1e-6), 0)
+    res = np.concatenate([np.clip(rgb, 0, 1), al[..., None]], -1)
+    return Image.fromarray(np.uint8(np.round(res*255)), 'RGBA')
+
+
+# Instruments, frames, masks, bars and panels: traced from the originals (their colours, translucency and
+# artwork); the icons, badges and ammo symbols, which are flat single colour glyphs, are redrawn as vectors.
+TRACED = ('dial_', 'map_frame', 'map_mask', 'meters_', 'topbar', 'bottombar', 'pausemenu_frame', 'separator',
+          'threat_indicator', 'zoom_overlay')
+
+
+def rockets(n, src):
+    """The rocket ammo symbols drawn exactly as the game's, from their texels: each rocket nose first (left), a round
+    nose, the warhead's joint, a body, and the fins near its tail as one plate across it, grey in a black outline
+    one texel wide; three in a cluster, or three on a chain from one point. Their own grey and black"""
+    p = palette(src)
+    fill, ink = p['WHITE'], p['INK']
+    c = Canvas(src.size)
+
+    def rocket(cx, cy, k, ang):
+        ca, sa = cos(radians(ang)), sin(radians(ang))
+
+        def pts(local):
+            return [v for x, y in local for v in (cx + k*(x*ca - y*sa), cy + k*(x*sa + y*ca))]
+
+        def body(i):
+            h = 2.5 - i
+            arc = [(-9 + 2.5 + h*cos(radians(a)), h*sin(radians(a))) for a in range(90, 271, 10)]
+            return arc + [(9 - i, -h), (9 - i, h)]
+
+        def fins(i):
+            return [(1 + i, -3.6 + i*.6), (2.2 + i*.4, -4.9 + i), (5.6 - i, -4.9 + i), (5.6 - i, 4.9 - i),
+                    (2.2 + i*.4, 4.9 - i), (1 + i, 3.6 - i*.6)]
+
+        ip = 1 / k  # one texel inside, in the rocket's own units
+        c.poly(pts(body(0)), ink)
+        c.poly(pts(fins(0)), ink)
+        c.poly(pts(body(ip)), fill)
+        c.poly(pts(fins(ip)), fill)
+        c.line(pts([(-2.5, -1.6), (-2.5, 1.6)]), ink, 1)
+
+    if n == 'ammo_rocket':
+        rocket(18, 16.5, 1, 0)
+    elif n == 'ammo_rocketcluster':
+        rocket(19, 10.5, .74, 0)
+        rocket(15, 15.5, .74, 0)
+        rocket(21, 20.5, .74, 0)
+    else:
+        c.line((16, 16, 13, 12, 16, 16, 22.5, 12, 16, 16, 14, 21.5), ink, 1)
+        rocket(13.5, 12.5, .62, 45)
+        rocket(22.5, 12.5, .62, 90)
+        rocket(14.5, 21.5, .62, 0)
+    return c.finish()
+
+
 def render(n,src):
     if n.startswith('map_bg'):
         return chart(src)
+    if n.startswith(TRACED):
+        return trace(src)
+    if n in ('ammo_rocket', 'ammo_rocketcluster', 'ammo_chainrocket'):
+        return rockets(n, src)
+    if n.startswith('ammo_'):
+        return pixel_trace(src)
     if n=='zoom_overlay':
         y,x = np.mgrid[-1:1:2048j,-1:1:2048j]
         t = np.clip((np.hypot(x*4/3,y)-.44)/.31,0,1)
@@ -365,24 +580,98 @@ def render(n,src):
     return c.finish()
 
 
+def status(message):
+    # the launcher's status line (refine.status beside RedSkies.exe) and refine.log
+    print(message, flush=True)
+    try:
+        Path('refine.tmp').write_text(message)
+        Path('refine.tmp').replace('refine.status')
+    except OSError:
+        pass
+
+
+def game_fonts(game, work):
+    """The game's own fonts.zip: from its extracted files, or read out of its disc image."""
+    game = Path(game)
+    if game.is_dir():
+        for p in game.rglob('*'):
+            if p.name.lower() == 'fonts.zip' and p.is_file():
+                return p
+        return None
+    import extract_xiso
+    with open(game, 'rb') as f:
+        base = extract_xiso.find_partition(f)
+        f.seek(base + 0x10000 + 0x14)
+        import struct
+        root_sector, root_size = struct.unpack('<II', f.read(8))
+        entries = []
+        extract_xiso.walk(f, base, root_sector, root_size, '', entries)
+        for rel, off, size in entries:
+            if off is not None and Path(rel).name.lower() == 'fonts.zip':
+                f.seek(off)
+                out = work / 'fonts.zip'
+                out.write_bytes(f.read(size))
+                return out
+    return None
+
+
 def main():
-    PACK.mkdir(exist_ok=True,parents=True)
-    names = dict(line.split('\t',1) for line in (DUMPS/'names.txt').read_text().splitlines() if '\t' in line)
-    count = 0
-    for p in sorted((DUMPS/'hud').glob('*.png')):
-        if '_LIN_A4R4G4B4' in p.name:
-            continue  # generated strings are reconstructed by hudText
-        n = Path(names[p.name]).stem.lower().removeprefix('hud_')
-        if n in MARKERS:
-            continue  # existing analytic shaders
-        with Image.open(p) as src:
-            use_palette(palette(src))
-            art = render(n,src)
-            assert art.width*src.height == art.height*src.width and art.getbbox(), n
-            art.save(PACK/p.name)
-            count += 1
-    print(f'{count} static HUD sprites and charts')
-    build_fonts(ROOT/'assets/fonts.zip', PACK/'fonts.zip')
+    import argparse
+    import subprocess
+    import tempfile
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--game', help="the player's game (its folder or disc image): its textures and fonts are read "
+                                   "from it on this PC")
+    ap.add_argument('--source', help='textures already dumped (PNG files and names.txt)')
+    ap.add_argument('--out', help='where the HUD art goes (default textures/replacement/modern_hud)')
+    args = ap.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        if args.game:
+            # in the release: run beside RedSkies.exe, which extracts the game's textures with their names
+            status('Extracting the HUD textures from your game')
+            subprocess.run([Path.cwd() / 'RedSkies.exe', '--prepare', '--dump-local-textures',
+                            '--game=' + str(Path(args.game).resolve())], check=True)
+            source = Path(args.source) if args.source else Path('textures/local-source')
+            pack = Path(args.out) if args.out else Path('textures/replacement/modern_hud')
+            fonts = game_fonts(args.game, work)
+        else:
+            # in the source tree: the developer's own dumps
+            source = Path(args.source) if args.source else DUMPS
+            pack = Path(args.out) if args.out else PACK
+            fonts = ROOT / 'assets/fonts.zip'
+        pack.mkdir(exist_ok=True, parents=True)
+        names = {}
+        for listing in source.rglob('names.txt'):
+            for line in listing.read_text(encoding='utf8', errors='replace').splitlines():
+                if '\t' in line:
+                    f, n = line.split('\t', 1)
+                    names[f] = n
+        files = {p.name: p for p in source.rglob('*.png')}
+        hud = sorted(f for f, n in names.items() if n.lower().startswith('hud_') and f in files)
+        if not hud:
+            raise SystemExit(f'No HUD textures in {source}')
+        count = 0
+        for i, f in enumerate(hud):
+            if '_LIN_A4R4G4B4' in f:
+                continue  # generated strings are reconstructed by hudText
+            n = Path(names[f]).stem.lower().removeprefix('hud_')
+            if n in MARKERS:
+                continue  # existing analytic shaders
+            status(f'Drawing the HUD art: {i + 1} of {len(hud)} ({n})')
+            with Image.open(files[f]) as src:
+                use_palette(palette(src))
+                art = render(n, src)
+                assert art.width*src.height == art.height*src.width and art.getbbox(), n
+                art.save(pack / f)
+                count += 1
+        print(f'{count} static HUD sprites and charts')
+        if fonts and Path(fonts).is_file():
+            status("Redrawing the game's fonts")
+            build_fonts(fonts, pack / 'fonts.zip')
+        else:
+            print("the game's fonts.zip not found: the fonts stay the game's")
+        status(f'HUD art ready: {count} sprites')
 
 
 if __name__ == '__main__':

@@ -7,8 +7,8 @@ your own copy of the game, and the game's code is translated on your own PC from
 
 New in 1.25.0
   Raster shadows and water reflections now share cached geometry.
-  Enable Grass and moss under Advanced graphics. Display controls modern
-  target markers and interface animations in the launcher and Insert menu.
+  Display controls the high quality HUD and interface animations in the
+  launcher and Insert menu.
   Local refinement keeps all mesh presets and converts PNGs to BC7 DDS.
   To keep editable PNGs, turn off Delete source PNGs before playing.
   See changelog.txt for details.
@@ -102,10 +102,10 @@ Steam Deck and Linux (Proton)
      (Proton Experimental or the newest version).
   Then in Gaming Mode:
   4. Start it. The launcher works with the Deck's controls. Pick your game on the Game row and your settings
-     (Display mode Fullscreen, 1280x800, Frame rate 60), then START GAME.
+     (Display mode Fullscreen, 1280x800, FPS cap 60), then START GAME.
   5. The first start translates the game's code (several minutes on the Deck, once). After that the intro
      movies play and the game starts.
-  Longer battery life: Render resolution 75%, Upscaling FSR 1 and Sharpening 50% look close to native at 1280x800.
+  Longer battery life: Render resolution 75%, Upscaling FSR 1 and Upscaler sharpness 50% look close to native at 1280x800.
   The program comes with Microsoft's shader compiler (d3dcompiler_47.dll, next to RedSkies.exe), because
   Proton's own one leaves the screen black. You no longer need Protontricks or launch options for it (releases
   before 1.9.1 did). If the game warns that shaders could not be compiled, check that d3dcompiler_47.dll is next
@@ -136,7 +136,8 @@ Settings (saved to settings.toml next to the program; the launcher writes it)
   Upscaling                   FSR 1 (default): AMD's upscaler for a picture stretched to your screen
                               (render resolution below 100%, or widened to a wide screen); Bilinear is a
                               plain stretch
-  Sharpening                  FSR 1 sharpening of the final picture, Off (default) to 100%
+  Upscaler sharpness          Advanced graphics > Upscaling: AMD RCAS sharpening, Off (default) to 100%.
+                              FSR sharpens with it; with DLSS, XeSS or no upscaler it sharpens the final picture.
   Texture filtering           anisotropic filtering, up to 16x
   Texture pack                On (default): images in textures\replacement\ are drawn instead of the
                               game's own, at any resolution (see "Texture packs" below). "On, save the
@@ -144,8 +145,8 @@ Settings (saved to settings.toml next to the program; the launcher writes it)
   Video upscaling             cutscenes and stills: bicubic upscaling and deinterlacing instead of a plain stretch
   Dump textures and videos    writes every texture in your game's level files to textures\dumps\ and every
                               video to movies\dumps\ (see "Dumping textures and videos" below).
-  Frame rate                 30 (the original) to 240. Set it to your monitor's refresh rate. The game's speed
-                              stays right at any of them.
+  FPS cap                     Display > Frame pacing and latency: 30 (the original) to 240, Display refresh
+                              or Unlimited. The game's own timer follows it; its speed stays right at any of them.
   Camera sway                 the camera's turbulence sway: lower it, or turn it off, if the motion makes you
                               feel sick (100% is the original)
   Alive camera                On (default): the camera reacts to your plane: it leans into turns, kicks with
@@ -287,7 +288,8 @@ Credits and licenses
   Ripalda's Recomp Achievements, with rcheevos and cJSON. See the licenses folder. The Steam Deck steps follow StealthRook's and ROCraiderny's notes in issue #2.
   Videos are dumped with FFmpeg (https://ffmpeg.org, Gyan Doshi's Windows build), downloaded on your request and not
   part of this release.
-  Red Skies is copyright (c) 2026 Zeneric under the PolyForm Noncommercial License 1.0.0
-  (licenses\red-skies.txt): free for noncommercial use, sharing and changes; no commercial use. The code it is
+  Red Skies is copyright (c) 2026 Zeneric under the GNU General Public License v3
+  (licenses\red-skies.txt): free to use, share and change, as long as what you share stays under the GPLv3
+  with its source. The code it is
   built on keeps its own licenses (licenses folder).
   Crimson Skies is a trademark of Microsoft; this project is not affiliated with or endorsed by Microsoft.

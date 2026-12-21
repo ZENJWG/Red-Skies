@@ -58,7 +58,7 @@ struct UvMap {
 // an alpha tested texture's level 0 reduced to at most kSize x kSize: 255 where the alpha test keeps the texel, 0
 // where it cuts it
 struct CutoutMask {
-    static constexpr uint32_t kSize = 64;
+    static constexpr uint32_t kSize = 512;  // the largest; app::Settings::rt_cutout_detail picks the size
     std::vector<uint8_t> alpha;  // w x h, rows top to bottom
     uint32_t w = 0, h = 0;
 };
@@ -99,8 +99,7 @@ public:
     static constexpr uint32_t kStaticFrames = 3;     // frames a draw is met in, unchanged, before it is kept off screen
     // how long an off screen draw is kept: in seconds, not frames, which at 240 fps lasted only 7.5 s, and hills
     // behind the camera stopped casting shadows into view after a short turn
-    static constexpr double kRetainSeconds = 30.0;
-    static constexpr size_t kRetainTriangles = 3u << 20;
+    // (app::Settings::rt_shadow_memory seconds, rt_shadow_memory_tris millions of triangles, rt_shadow_grace frames)
 
     struct Params {
         float inv_vp[16];  // inverse(View x Projection), row major, acting on column vectors

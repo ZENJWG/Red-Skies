@@ -1,5 +1,8 @@
-// Frame rate unlock: game_fps in settings.toml, 30 (the original) to 240; 60 is the default here. The renderer's
-// fps_cap is raised to game_fps when it is lower (0, unlimited, and 1, the monitor's refresh, are left alone).
+// Frame rate unlock: the game's own rate follows the renderer's fps_cap (one setting, Frame pacing and latency > FPS
+// cap), taken when the gate loads its period at the device's setup: 30 (the original) to 240 as it is, the monitor's
+// refresh as that rate. Unlimited, or a refresh above 240, is unlimited: the gate's period becomes 1 ms, so the
+// renderer's fps_cap (or VSync, or frame generation's share of the refresh) alone sets the frame rate, and the shared
+// 1/30 constant follows each frame's real time instead of a fixed period.
 //
 // The game paces itself: a gate (0x12FB70) lets a frame through once the performance-counter time since the last
 // one reaches a minimum period, which the device setup (0x1308D9, 0x130B23) loads from the constant 1/30 at 0x2C8368
@@ -44,7 +47,8 @@ namespace frame_rate {
 uint32_t g_fps = 240;
 uint32_t g_sway = 100;
 
-uint32_t Fps() { return g_fps < 30 ? 30 : g_fps > 240 ? 240 : g_fps; }
+bool Unlimited() { return g_fps == 0; }
+uint32_t Fps() { return Unlimited() ? kUnlimitedGate : g_fps < 30 ? 30 : g_fps > 240 ? 240 : g_fps; }
 
 void Init() {
     // the game time (0x3219C0, seconds, advanced by the frame time 0x3219BC each frame)
@@ -53,13 +57,20 @@ void Init() {
         std::memcpy(&t, mem::Base() + 0x3219C0, 4);
         return std::isfinite(t) ? double(t) : 0.0;
     };
-    uint32_t& cap = app::Get().fps_cap;
-    if (cap != 0 && cap != app::kFpsCapRefresh && cap < Fps()) cap = Fps();
+}
+
+// the game's rate for the renderer's fps_cap
+uint32_t FromCap() {
+    uint32_t cap = app::Get().fps_cap;
+    if (cap == app::kFpsCapRefresh) cap = app::DisplayRefresh();
+    if (cap == 0 || cap > 240) return 0;
+    return cap < 30 ? 30 : cap;
 }
 }  // namespace frame_rate
 
 // after "movss xmm0, [0x2C8368]" at 0x1308D9 and 0x130B23
 void FrameRate_Period(X86Context& ctx, uint8_t* base) {
+    frame_rate::g_fps = frame_rate::FromCap();
     float period = 1.0f / float(frame_rate::Fps());
     ctx.xmm[0].f[0] = period;
     std::memcpy(base + 0x2C8368, &period, 4);
@@ -113,6 +124,9 @@ void FrameRate_Dt(X86Context& ctx, uint8_t* base) {
     float dt = float(std::min(secs, 0.5));
     ctx.xmm[0].f[0] = dt;
     std::memcpy(base + 0x3219B4, &dt, 4);
+    // unlimited: no fixed period, so what reads the 1/30 constant as "one frame" (the spinning part) gets this
+    // frame's real time; the gate only loaded it at the device's setup, where FrameRate_Period writes it again
+    if (frame_rate::Unlimited()) std::memcpy(base + 0x2C8368, &dt, 4);
 }
 
 // at 0xD41B2 in the chase camera's update (0xD3E40): [esp+0x30..0x38] = this frame's view sway (0x626B0: sines of the

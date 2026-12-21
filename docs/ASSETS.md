@@ -101,7 +101,7 @@ The 14 original vendor DLLs are included byte-for-byte with their SDK headers an
 
 ## Modern HUD and fonts
 
-Enable **Packs > Texture pack** and restart to load the replacement fonts. **HUD > Modern target markers** controls the seven analytic markers separately. Audio, language, subtitles and captions are under **Game**.
+Enable **Packs > Texture pack** and restart to load the replacement fonts. **HUD > High quality HUD** draws the HUD with shaders (markers, gauges, map frames, symbols, numerals, weapon icons and panels) and redraws text and level maps sharp. A texture pack's HUD images, including `modern_hud`, replace those drawings only with **HUD > HUD texture override** on (off by default). Audio, language, subtitles and captions are under **Game**.
 
 From the project root, run `python tools/build_modern_hud.py` with Pillow and NumPy installed. The generator reads `assets/fonts.zip`, the HUD dumps and `names.txt` under `out/build/release/textures/dumps`, and the Windows Segoe UI fonts. The generated pack lives in `textures/replacement/modern_hud` beside RedSkies.exe. This folder takes priority over automatic upscales and is excluded from automatic PNG cleanup. Move it out of the replacement tree and restart to restore the previous pack.
 

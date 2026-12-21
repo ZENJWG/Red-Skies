@@ -1193,7 +1193,7 @@ void PrewarmLooseTerrain() {
                     count, (unsigned long long)((reserved + (1ull<<20)-1) >> 20));
 }
 
-void Apply(Assembled& a, bool depth_write, const State& state, bool programmable) {
+void Apply(Assembled& a, bool depth_write, const State& state, bool programmable, bool skinned) {
     uint32_t n = a.index_count ? a.index_count : a.draw_count;
     bool save = pack.dumping && depth_write && pack.dumped.size() < kMaxDumps;
     if (!save && !pack.counts.contains(n) && !pack.details.counts.contains(n) && !pack.local.counts.contains(n) &&
@@ -1207,7 +1207,7 @@ void Apply(Assembled& a, bool depth_write, const State& state, bool programmable
     const bool auxiliary = Terrain::Auxiliary(a) && Terrain::Primary(a);
     // A newly installed exact-layout edit must override even a cached primary match.
     const bool exact_first = auxiliary && (save || pack.counts.contains(n));
-    const bool snapshot = app::Get().mesh_gpu_cache && !save && !exact_first &&
+    const bool snapshot = !skinned && app::Get().mesh_gpu_cache && !save && !exact_first &&
         (a.buffer_count==1 || auxiliary) && a.buffers[0].stride==32 &&
         (a.regs==63 || auxiliary) && l.uv<0 && l.normal==1 && a.elements[0].format==DXGI_FORMAT_R32G32B32_FLOAT &&
         a.elements[0].offset==0 && a.elements[1].format==DXGI_FORMAT_R32_UINT && a.elements[1].offset==12 &&
@@ -1245,8 +1245,13 @@ void Apply(Assembled& a, bool depth_write, const State& state, bool programmable
     if (exact_first && !pack.files.contains(orig.key) && !orig.Identify(a, l, n, true)) return;
     // Snapshot the incoming draw before alias binding changes its buffers.
     const bool distant = pack.Distant(orig.key, a, state, programmable);
-    const bool alias = pack.aliases.items.contains(orig.key) || pack.lod_aliases.items.contains(orig.key);
+    const bool alias = !skinned && (pack.aliases.items.contains(orig.key) || pack.lod_aliases.items.contains(orig.key));
     auto* match = pack.Find(orig.key, distant);
+    if (skinned && match) {
+        // only the player's own OBJ for it
+        auto own = pack.files.find(orig.key);
+        if (own == pack.files.end() || &own->second != match || match->is_terrain) match = nullptr;
+    }
     if (snapshot && (alias || (match && match->is_terrain))) {
         if (pack.identities.size() >= 8192 || pack.identity_bytes >= (32u<<20)) {
             pack.identities.clear(); pack.identity_bytes=0;

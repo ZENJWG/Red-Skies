@@ -286,13 +286,13 @@ void DrawSpaced(ImDrawList* dl, ImFont* font, float size, float cx, float y, ImU
 // the title block: the title (RED SKIES) in brass on a crimson ribbon with deco wings, the subtitle below
 void DrawTitle(ImDrawList* dl, ImVec2 p0, ImVec2 p1, float fs, float scale, const char* title, const char* sub) {
     ImFont* tf = g_title_font ? g_title_font : ImGui::GetFont();
-    float ts = fs * 1.9f, cx = (p0.x + p1.x) / 2, y = p0.y + fs * 1.0f;
+    float ts = fs * 1.9f, cx = (p0.x + p1.x) / 2, y = p0.y + fs * 0.75f;
     float tw = 0;
     for (const char* c = title; *c; c++) tw += tf->CalcTextSizeA(ts, FLT_MAX, 0, c, c + 1).x + fs * 0.25f;
     float rh = ts * 1.2f, rw = tw / 2 + fs * 1.4f;
     ImVec2 r0(cx - rw, y - ts * 0.1f), r1(cx + rw, y - ts * 0.1f + rh);
     float notch = rh * 0.5f;
-    DrawFlight(dl, {p0.x + fs*.6f,p0.y + fs*.6f}, {p1.x - fs*.6f,p0.y + fs*5.35f}, fs);
+    DrawFlight(dl, {p0.x + fs*.6f,p0.y + fs*.6f}, {p1.x - fs*.6f,p0.y + fs*4.4f}, fs);
     // the ribbon's tails with a notch, then its band
     ImU32 deep = IM_COL32(96, 16, 12, 255), band = IM_COL32(150, 26, 20, 255);
     for (int side = -1; side <= 1; side += 2) {
@@ -329,10 +329,8 @@ const uint32_t kResolutions[][2] = {{0, 0},       {1280, 720},  {1600, 900},  {1
                                     {2560, 1440}, {3440, 1440}, {3840, 1600}, {3840, 2160}, {5120, 1440}};
 const Choice kRender[] = {{50, "50%"},  {75, "75%"},   {100, "100% (native)"}, {150, "150% (1.5x supersampling)"},
                           {200, "200% (2x supersampling)"}, {300, "300% (3x supersampling)"}};
-const Choice kSharpens[] = {{0, "Off"}, {25, "25%"}, {50, "50%"}, {75, "75%"}, {100, "100%"}};
 const Choice kAniso[] = {{0, "Game default"}, {2, "2x"}, {4, "4x"}, {8, "8x"}, {16, "16x"}};
 const Choice kAnimations[] = {{0, "Off"}, {1, "Reduced"}, {2, "Full"}};
-const Choice kFps[] = {{30, "30 (original)"}, {60, "60"}, {120, "120"}, {144, "144"}, {165, "165"}, {240, "240"}};
 const Choice kFovs[] = {{80, "80%"}, {90, "90%"}, {100, "100% (original)"}, {110, "110%"}, {120, "120%"}, {130, "130%"}};
 const Choice kSways[] = {{0, "Off"}, {25, "25%"}, {50, "50%"}, {75, "75%"}, {100, "100% (original)"}};
 const Choice kAlives[] = {{0, "Off"}, {25, "25%"}, {50, "50%"}, {75, "75%"}, {100, "100%"}, {150, "150%"}, {200, "200%"}};
@@ -371,15 +369,15 @@ enum Row {
     // CONTROLS
     kCrash, kDevice, kBindings, kFreeCamPage, kKeyPlayer, kMouseMode, kMousePitch, kMouse, kTriggers,
     // DISPLAY
-    kAspect, kDisplayMode, kFpsCounter, kFpsScale, kDiagnostics, kFrameRate, kHud, kHudScale, kTargetMarkers, kShowHud, kRenderRes, kResolution,
+    kAspect, kDisplayMode, kFpsCounter, kFpsScale, kDiagnostics, kHud, kHudScale, kTargetMarkers, kHudOverride, kShowHud, kRenderRes, kResolution,
     kVsync, kAnimationsRow, kPacingPage,
     // GRAPHICS
-    kDumpGame, kDumpCodec, kAntiAlias, kSway, kAliveCam, kAliveMotion, kAliveShake, kDrawDistance, kFov, kModernPage, kSharpen, kFiltering, kTextures,
+    kDumpGame, kDumpCodec, kAntiAlias, kSway, kAliveCam, kAliveMotion, kAliveShake, kDrawDistance, kFov, kModernPage, kFiltering, kTextures,
     kMeshes, kDumpMeshes, kVideoUpscale, kDumpSort, kPacksPage,
     // LAUNCHER
     kLauncherAtStart, kAddToSteam, kReset,
     // SOUND AND LANGUAGE
-    kAudioOut, kLanguage, kSubsPage,
+    kAudioOut, kLanguage, kSubsPage, kSkipIntro,
     kQuit, kRows };
 
 template <size_t N>
@@ -481,7 +479,6 @@ const char* Label(int row) {
         case kAspect: return "Aspect ratio";
         case kRenderRes: return "Render resolution";
         case kAntiAlias: return "Anti-aliasing";
-        case kSharpen: return "Sharpening";
         case kFiltering: return "Texture filtering";
         case kMeshes: return "Mesh pack";
         case kPacksPage: return "Pack settings and tools";
@@ -497,10 +494,10 @@ const char* Label(int row) {
         case kSubsPage: return "Subtitles and captions";
         case kAnimationsRow: return "Interface animations";
         case kVsync: return "VSync";
-        case kFrameRate: return "Frame rate";
         case kFov: return "Field of view";
         case kHud: return "HUD shape";
-        case kTargetMarkers: return "Modern target markers";
+        case kTargetMarkers: return "High quality HUD";
+        case kHudOverride: return "HUD texture override";
         case kHudScale: return "HUD size";
         case kFpsScale: return "FPS counter size";
         case kShowHud: return "HUD";
@@ -529,6 +526,7 @@ const char* Label(int row) {
         case kAudioOut: return "Audio output";
         case kLanguage: return "Language";
         case kLauncherAtStart: return "Launcher at startup";
+        case kSkipIntro: return "Skip intro";
         case kAddToSteam: return "Add to Steam";
         case kReset: return "Reset settings";
         case kQuit: return "Quit";
@@ -672,7 +670,6 @@ const char* Note(int row) {
             return "Temporal anti-aliasing at full resolution from your graphics card's maker: NVIDIA DLAA (RTX), AMD FSR "
                    "Native AA (FSR 4 on RX 9000, FSR 3.1 on any card) or Intel XeSS Native AA (any card). Auto picks yours; "
                    "one that can't run on your card falls back to another. Upscaling instead is on the Advanced graphics page.";
-        case kSharpen: return "AMD RCAS sharpening of the final picture, on top of any upscaler.";
         case kFiltering: return "Anisotropic filtering: sharper textures at an angle, like the ground below you.";
         case kPacksPage: return "Configure meshes, texture processing, materials, normals and parallax.";
         case kMeshes: return "Load matching OBJ and RSM files from meshes\\replacement beside RedSkies.exe.";
@@ -712,14 +709,14 @@ const char* Note(int row) {
         case kSubsPage: return "Subtitles under the speaker's plane or on the screen's edge toward them, captions for sounds and music.";
         case kAnimationsRow: return "Full adds moving skies, aircraft and sliding panels. Reduced keeps short fades and control feedback. Off makes changes instant.";
         case kVsync: return "Wait for the monitor's refresh. Off can tear.";
-        case kFrameRate: return "The game was made for 30. Higher is smoother; set it to your monitor's refresh.";
         case kSway: return "The camera's turbulence sway. Lower it if the motion makes you feel sick.";
         case kAliveCam: return "The camera reacts to your plane: it leans into turns, kicks with your guns, shakes when you are hit or crash, and pulls back when you boost.";
         case kAliveMotion: return "How much the camera leans, swings and drifts with your turns, pitch and speed.";
         case kAliveShake: return "How hard your guns, rockets, hits, crashes and the afterburner shake the camera.";
         case kFov: return "How much of the world you see. Wider can help with motion sickness.";
         case kHud: return "On wide screens: Fit keeps the HUD and menus in shape, centered. Stretch fills the width.";
-        case kTargetMarkers: return "Draw smooth target brackets, pointers and gunsights at screen resolution. Off uses the original sprites or your texture pack.";
+        case kTargetMarkers: return "Draws the HUD with shaders at your screen's resolution, in the originals' colours: target brackets, pointers and gunsights, the dials and gauges, radar and map frames, map symbols, numerals, weapon icons, the boss meter, the threat arrow and the pause panel. Text and the level maps are drawn sharp from their own textures. Off uses the original sprites or your texture pack.";
+        case kHudOverride: return "With the high quality HUD on: On lets a texture pack's (upscaled or PBR) HUD images replace the shader-drawn HUD where the pack has them. Off keeps the shader-drawn HUD.";
         case kShowHud: return "The game's HUD in missions: the radar, gauges, markers and messages. Off hides them for a clean view; the game's menus still show.";
         case kFpsCounter: return "Frame rate in the corner. F2 shows or hides it until the next level or start; this setting is what each starts with.";
         case kHudScale:
@@ -747,6 +744,7 @@ const char* Note(int row) {
         case kAudioOut: return "Automatic follows your Windows speaker setup.";
         case kLanguage: return "The game's language. Korean and Chinese have English voices.";
         case kLauncherAtStart: return "Off starts the game directly. Back on: launcher = true in settings.toml.";
+        case kSkipIntro: return "On goes straight to the start menu: no logo or attract movies when the game starts.";
         case kAddToSteam: SteamState(); return steam_shortcut::Detail().c_str();
         case kReset:
             return g_reset_armed ? "Enter again: every setting back to its default. Your game, key bindings and saves stay."
@@ -777,7 +775,6 @@ std::string Value(int row) {
             int i = AaIndex(s);
             return i >= 0 ? kAaModes[i].label : "Upscaling (Advanced graphics)";
         }
-        case kSharpen: return kSharpens[IndexOf(kSharpens, s.sharpening)].label;
         case kFiltering: return kAniso[IndexOf(kAniso, s.aniso)].label;
         case kMeshes: return s.custom_meshes ? "On" : "Off";
         case kDumpMeshes: return s.dump_meshes ? "On" : "Off";
@@ -807,13 +804,13 @@ std::string Value(int row) {
         case kSubsPage: return ">";
         case kAnimationsRow: return kAnimations[IndexOf(kAnimations, s.interface_animations)].label;
         case kVsync: return s.vsync ? "On" : "Off";
-        case kFrameRate: return kFps[IndexOf(kFps, frame_rate::Fps())].label;
         case kSway: return kSways[IndexOf(kSways, std::min(frame_rate::g_sway, 100u))].label;
         case kAliveCam: return alive_cam::g_on ? "On" : "Off";
         case kAliveMotion: return kAlives[IndexOf(kAlives, alive_cam::g_motion)].label;
         case kAliveShake: return kAlives[IndexOf(kAlives, alive_cam::g_shake)].label;
         case kFov: return kFovs[IndexOf(kFovs, widescreen::Fov())].label;
         case kTargetMarkers: return s.modern_target_markers ? "On" : "Off";
+        case kHudOverride: return s.hud_texture_override ? "On" : "Off";
         case kHud: return s.fit_hud ? "Fit" : "Stretch";
         case kHudScale:
             std::snprintf(b, sizeof b, s.hud_scale == 100 ? "%u%% (original)" : "%u%%", s.hud_scale);
@@ -841,6 +838,7 @@ std::string Value(int row) {
         case kAudioOut: return kAudio[IndexOf(kAudio, s.audio_output)].label;
         case kLanguage: return kLanguages[IndexOf(kLanguages, s.language)].label;
         case kLauncherAtStart: return g_show ? "On" : "Off";
+        case kSkipIntro: return s.skip_intro ? "On" : "Off";
         case kAddToSteam:
             switch (SteamState()) {
                 case steam_shortcut::State::Present: return "In Steam";
@@ -875,7 +873,6 @@ void Change(int row, int d) {
             if (s.upscaler != "off") s.upscaler_quality = "native";
             break;
         }
-        case kSharpen: s.sharpening = Step(kSharpens, s.sharpening, d); break;
         case kFiltering: s.aniso = Step(kAniso, s.aniso, d); break;
         case kMeshes: s.custom_meshes = !s.custom_meshes; break;
         case kDumpMeshes: s.dump_meshes = !s.dump_meshes; break;
@@ -892,13 +889,13 @@ void Change(int row, int d) {
         case kDrawDistance: s.draw_distance = Step(kDraws, s.draw_distance, d); break;
         case kAnimationsRow: s.interface_animations = Step(kAnimations, s.interface_animations, d); break;
         case kVsync: s.vsync = !s.vsync; break;
-        case kFrameRate: frame_rate::g_fps = Step(kFps, frame_rate::Fps(), d); break;
         case kSway: frame_rate::g_sway = Step(kSways, std::min(frame_rate::g_sway, 100u), d); break;
         case kAliveCam: alive_cam::g_on = !alive_cam::g_on; break;
         case kAliveMotion: alive_cam::g_motion = Step(kAlives, alive_cam::g_motion, d); break;
         case kAliveShake: alive_cam::g_shake = Step(kAlives, alive_cam::g_shake, d); break;
         case kFov: widescreen::g_fov = Step(kFovs, widescreen::Fov(), d); break;
         case kTargetMarkers: s.modern_target_markers = !s.modern_target_markers; break;
+        case kHudOverride: s.hud_texture_override = !s.hud_texture_override; break;
         case kHud: s.fit_hud = !s.fit_hud; break;
         case kHudScale: s.hud_scale = std::clamp(s.hud_scale + uint32_t(d * 10), 50u, 200u); break;
         case kFpsScale: s.overlay_scale = std::clamp(s.overlay_scale + uint32_t(d * 25), 50u, 300u); break;
@@ -928,6 +925,7 @@ void Change(int row, int d) {
             break;
         case kLanguage: s.language = Step(kLanguages, s.language, d); break;
         case kLauncherAtStart: g_show = !g_show; break;
+        case kSkipIntro: s.skip_intro = !s.skip_intro; break;
         default: return;
     }
     app::Save();
@@ -1312,7 +1310,7 @@ std::vector<PageOpt> ModernOptions() {
                                    gs.up_w, gs.up_h, gs.up_sdk_size ? " (SDK)" : "");
                      return std::string(b);
                  }, {}, false, true});
-    o.push_back(Steps(nullptr, "Upscaler sharpness", "FSR's sharpening (RCAS).", s.upscaler_sharpness, Range(0, 100, 10), "%u%%", {{0, "Off"}}));
+    o.push_back(Steps(nullptr, "Upscaler sharpness", "AMD RCAS sharpening: FSR's own, or with DLSS, XeSS or no upscaler a pass on the final picture.", s.upscaler_sharpness, Range(0, 100, 10), "%u%%", {{0, "Off"}}));
     o.push_back(Pick(nullptr, "Frame generation", "Needs an upscaler. The generator limits the multiplier to what it supports. FSR uses 2x. Read at start.", s.frame_generation,
                      {{"off", "Off"}, {"auto", "Auto (2x)"}, {"2x", "2x"}, {"3x", "3x"}, {"4x", "4x"}, {"5x", "5x"}, {"6x", "6x"}}));
     o.back().restart = true;
@@ -1353,6 +1351,12 @@ std::vector<PageOpt> ModernOptions() {
     o.push_back(Steps(nullptr, "Sun shadow strength", "Controls shadow darkness.", s.rt_shadow_strength, Range(0,100,5), "%u%%"));
     o.push_back(Toggle(nullptr, automatic ? "Soft sun shadows" : raster ? "PCSS soft shadows" : "Soft sun shadows", "Widen the penumbra as the blocker moves away from the receiving surface.", s.rt_soft_shadows));
     o.push_back(Steps(nullptr, "Sun size for shadows", "A larger sun creates softer shadow edges.", s.rt_shadow_sun_size, Range(25,400,25), "%u%%"));
+    o.push_back(Steps(nullptr, "Shadow ray bias", "How far each shadow ray starts off the surface. Lower keeps small contact shadows but can speckle; higher cures speckles and acne but can float shadows off their casters.", s.rt_shadow_bias, {25,50,75,100,150,200,300,400}, "%u%%"));
+    o.push_back(Steps(nullptr, "Shadow edge filter", "How widely shadow edges are smoothed. 0 shows the raw trace; higher is smoother but can wash out small shadows.", s.rt_shadow_filter, {0,25,50,75,100,150,200}, "%u%%", {{0, "Off"}}));
+    o.push_back(Steps(nullptr, "Shadow caster grace", "Frames a hill or building the game briefly stops drawing keeps its shadow. Too low cuts patches out of shadows; too high can leave a destroyed object's shadow for a moment.", s.rt_shadow_grace, {3,8,15,30,60,120,240}, "%u frames"));
+    o.push_back(Steps(nullptr, "Off-screen shadow memory", "Seconds that scenery behind or beside the camera keeps casting shadows into view.", s.rt_shadow_memory, {5,10,20,30,60,120,300}, "%u s"));
+    o.push_back(Steps(nullptr, "Off-screen shadow budget", "Millions of triangles kept for off-screen shadow casters. Higher keeps more distant shadows at some GPU memory and build time.", s.rt_shadow_memory_tris, {1,2,3,4,6,8,12,16,24,32}, "%u M"));
+    o.push_back(Steps(nullptr, "Foliage shadow detail", "Resolution of the leaf, fence and rigging cut-outs the shadows use. Applies to textures loaded after the change.", s.rt_cutout_detail, {64,128,256,512}, "%u px"));
     o.push_back(Toggle(nullptr, "Cloud shadows", "Requires Modern sky and sun shadows.", s.cloud_shadows));
     o.push_back(Toggle("Lighting", automatic ? "Reflections" : raster ? "Water reflections" : "DXR reflections",
         automatic ? "Enables water reflections. SSSR and planar options apply in Raster mode." : raster ? "Master switch for FidelityFX SSSR and planar reflections. Requires Modern water." : "Trace reflections on water and reflective materials.", s.rt_reflections));
@@ -1429,7 +1433,8 @@ std::vector<PageOpt> ModernOptions() {
     o.push_back(Steps(nullptr, "Lens softness", "The picture's edges a little soft, like an old lens; the middle stays sharp.", s.lens_softness, Range(0, 100, 10), "%u%%", {{0, "Off"}}));
     o.push_back(Toggle(nullptr, "Region colour grade", "Each region its own mood: warm tropical Sea Haven, dusty amber Arixo, cool smoggy Chicago, humid green Lost City. Grey weather mutes it.", s.region_grade));
     o.push_back(Steps(nullptr, "Region grade strength", "", s.region_grade_strength, Range(0, 100, 10), "%u%%"));
-    o.push_back(Toggle("Effects", "Smoke lighting", "Smoke and dust lit by the sun: bright edges on its side, darker cores, glowing when you look toward the sun.", s.smoke_lighting));
+    // 3D particles: held back (off, not offered) while their look is reworked
+    o.push_back(Toggle(nullptr, "Smoke lighting", "Smoke and dust lit by the sun: bright edges on its side, darker cores, glowing when you look toward the sun. With 3D particles on, those light their smoke themselves.", s.smoke_lighting));
     o.push_back(Pick("Sky", "Rain", "Wet, shiny ground and falling rain, and water on the lens. Auto: in stormy, overcast skies.", s.rain,
                      {{"auto", "Auto (stormy skies)"}, {"on", "Always"}, {"off", "Off"}}));
     o.push_back(Toggle("Flight", "Exhaust heat haze", "The air shimmers behind the planes' engines.", s.exhaust_haze));
@@ -1437,8 +1442,7 @@ std::vector<PageOpt> ModernOptions() {
         "Heat haze, rendered trail segments and airflow segments tracked this frame. Trails depend on flight and weather."));
     o.push_back(Toggle(nullptr, "Contrails", "Vapour trails from the wingtips of planes flying through clouds (needs the modern sky's clouds).", s.contrails));
     o.push_back(Toggle(nullptr, "Wingtip vapour", "With contrails: subtle wingtip condensation inside smoke and visible terrain mist as well as clouds. No vapour in clear air or merely because a plane is low over water.", s.vapour_trails));
-    o.push_back(Toggle("Sky", "Grass and moss", "Grow grass on green terrain and moss on rock. Follows normal and LOD model quality, weather, foliage sway and aircraft wakes. No mesh rebuild needed.", s.ground_cover));
-    o.push_back(Steps(nullptr, "Foliage sway", "Animates grass and cutout vegetation in the wind. 0% is off; 200% doubles the amplitude, subject to a near-camera safety limit.", s.foliage_sway, Range(0, 200, 25), "%u%%", {{0, "Off"}}));
+    o.push_back(Steps("Sky", "Foliage sway", "Animates cutout vegetation in the wind. 0% is off; 200% doubles the amplitude, subject to a near-camera safety limit.", s.foliage_sway, Range(0, 200, 25), "%u%%", {{0, "Off"}}));
     o.push_back({nullptr, "Foliage status", "Count of animated vegetation draws in the last frame. Zero is normal when no identified foliage is visible or sway is off.",
                  [] {
                      if (!g_in_game) return std::string("Shown in game");
@@ -1498,7 +1502,7 @@ std::vector<PageOpt> ModernOptions() {
     o.push_back(Steps(nullptr, "GPU effects budget", "Target combined measured RT, sky, water and dynamic-light GPU cost, not total frame time.", s.effects_gpu_budget, {4, 6, 8, 10, 12, 16, 20, 24}, "%u ms"));
     o.push_back(Steps("Flight", "Aircraft effects distance", "Track nearby craft for modern contrails and air wakes. Lower reduces CPU work; distant trails may disappear.", s.effects_distance, {500, 1000, 1500, 2000, 3000}, "%u"));
     o.push_back(Toggle(nullptr, "Moving scenery airflow", "Allow nearby moving rigid assets outside the unit list to stir the air. Off keeps known aircraft and airship units only.", s.air_asset_wakes));
-    o.push_back(Steps(nullptr, "Atmospheric wake budget", "Maximum local wake capsules shared by grass, clouds, fog banks and particles. Lower reduces shader work.", s.air_wake_budget, {4, 8, 12}, "%u"));
+    o.push_back(Steps(nullptr, "Atmospheric wake budget", "Maximum local wake capsules shared by clouds, fog banks and particles. Lower reduces shader work.", s.air_wake_budget, {4, 8, 12}, "%u"));
     o.push_back(Steps(nullptr, "Vapour and spray budget", "Maximum visible contrail and water spray segments. Lower reduces full-screen shader work.", s.effects_segments, {8, 16, 24, 48, 96}, "%u"));
     o.push_back(Steps("Water", "Shore collection interval", "Collect coastal geometry every N rendered frames, not every draw every frame. Higher reduces CPU work but takes longer to discover newly visible coast.", s.coast_collect_interval, {1, 2, 4, 8}, "%u frames"));
     o.push_back(Toggle(nullptr, "Coastal simulation", "GPU shallow-water currents and persistent foam. Off retains FFT ocean and analytical shoreline breakers.", s.coastal_simulation));
@@ -1557,7 +1561,7 @@ ImVec2 g_panel0, g_panel1;  // page bounds for the minimize button
 std::vector<PageOpt> PacingOptions() {
     app::Settings& s = app::Get();
     std::vector<PageOpt> o;
-    o.push_back(Steps("Frame rate", "FPS cap", "The most frames rendered each second. A cap below Frame rate is raised to it at start. With frame generation the rendered frames are also kept under the display's refresh.",
+    o.push_back(Steps("Frame rate", "FPS cap", "The most frames each second. The game was made for 30; its own timer follows this cap (Unlimited or above 240: frame by frame), changed in game from the next start. With frame generation the rendered frames are also kept under the display's refresh.",
                       s.fps_cap, {0, 1, 30, 60, 90, 120, 144, 165, 240}, "%u fps", {{0, "Unlimited"}, {1, "Display refresh"}}));
     o.push_back(Toggle(nullptr, "G-SYNC / FreeSync cap", "With VSync on, caps a few frames under the refresh (157 at 165 Hz) so frames never queue behind VSync: the lowest latency on a variable refresh display. On a fixed refresh display it judders; leave it off.",
                        s.vrr_cap));
@@ -1610,10 +1614,10 @@ struct Tab {
 };
 const std::vector<Tab>& Tabs() {
     static const std::vector<Tab> t = {
-        {"Game", {kGame, kAudioOut, kLanguage, kSubsPage, kAddToSteam, kLauncherAtStart, kReset, kQuit}},
-        {"Display", {kDisplayMode, kResolution, kAspect, kFrameRate, kVsync, kPacingPage, kDiagnostics}},
-        {"Graphics", {kRenderRes, kModernPage, kAntiAlias, kSharpen, kFiltering, kDrawDistance, kVideoUpscale}},
-        {"HUD", {kShowHud, kHud, kHudScale, kTargetMarkers, kFpsCounter, kFpsScale, kAnimationsRow}},
+        {"Game", {kGame, kAudioOut, kLanguage, kSubsPage, kSkipIntro, kAddToSteam, kLauncherAtStart, kReset, kQuit}},
+        {"Display", {kDisplayMode, kResolution, kAspect, kVsync, kPacingPage, kDiagnostics}},
+        {"Graphics", {kRenderRes, kModernPage, kAntiAlias, kFiltering, kDrawDistance, kVideoUpscale}},
+        {"HUD", {kShowHud, kHud, kHudScale, kTargetMarkers, kHudOverride, kFpsCounter, kFpsScale, kAnimationsRow}},
         {"Camera", {kFov, kSway, kAliveCam, kAliveMotion, kAliveShake, kFreeCamPage}},
         {"Controls", {kDevice, kBindings, kKeyPlayer, kMouseMode, kMouse, kMousePitch, kTriggers, kCrash}},
         {"Packs", {kTextures, kMeshes, kPacksPage, kDumpMeshes, kDumpSort, kDumpCodec, kDumpGame}},
@@ -1774,6 +1778,7 @@ std::vector<PageOpt> GameOptions() {
             switch (r) {
                 case kGame:
                 case kLauncherAtStart:
+                case kSkipIntro:
                 case kAddToSteam:
                 case kReset:
                 case kQuit:
@@ -2075,18 +2080,18 @@ void DrawTabbedPage(float scale) {
                                                 : "SUBTITLES AND CAPTIONS";
     DrawTitle(dl, p0, p1, fs, scale, "RED SKIES", sub);
     const float x0 = p0.x + pad, x1 = p1.x - pad;
-    const float tab_y = p0.y + fs * 5.6f, tab_h = ntabs > 1 ? fs * 2.1f : 0.f;
+    const float tab_y = p0.y + fs * 4.6f, tab_h = ntabs > 1 ? fs * 1.8f : 0.f;
     // Finish painting this tab before switching, so a click never shows an empty panel.
     const int clickedTab = DrawTabStrip(dl, x0, x1, tab_y, tab_h, pg.names, g_ptab, input, fs, scale);
     const float foot_h = fs * 3.0f, foot_y = p1.y - pad * 0.6f - foot_h;
     UpdateDumpStrip();
     const bool pack_page = g_page == Page::Packs;
-    const float strip_h = pack_page ? fs * 3.4f : DumpStripHeight(fs), note_h = fs * 5.4f;
+    const float strip_h = pack_page ? fs * 3.4f : DumpStripHeight(fs), note_h = fs * 4.2f;
     const float note_y = foot_y - fs * 0.6f - note_h, strip_y = note_y - strip_h;
     const float list_y0 = tab_y + tab_h + fs * 0.6f, list_y1 = strip_y - fs * 0.4f;
 
     // ---- the tab's rows, scrolled when they do not fit
-    const float row_h = fs * 2.1f;
+    const float row_h = fs * 1.75f;
     const int fit = std::max(1, int((list_y1 - list_y0) / row_h));
     const float wheel = input && ImGui::IsMouseHoveringRect({x0, list_y0}, {x1, list_y1}, false) ? io.MouseWheel : 0;
     g_psel = ScrollRows(g_pscroll, g_psel, n, fit, wheel);
@@ -2238,8 +2243,8 @@ void DrawBindings(float scale) {
     UpdateDumpStrip();
     const float strip_h = DumpStripHeight(fs), note_h = fs * 3.6f;
     const float note_y = foot_y - fs * 0.6f - note_h, strip_y = note_y - strip_h;
-    const float list_y0 = p0.y + fs * 5.6f, list_y1 = strip_y - fs * 0.4f;
-    const float row_h = std::min(fs * 2.1f, (list_y1 - list_y0) / (per_col + 1.4f));
+    const float list_y0 = p0.y + fs * 4.6f, list_y1 = strip_y - fs * 0.4f;
+    const float row_h = std::min(fs * 1.75f, (list_y1 - list_y0) / (per_col + 1.4f));
     const float col_w = (x1 - x0 - pad) / 2;
     for (int i = 0; i < kBack; i++) {
         int col = i < n ? i / per_col : 0;
@@ -2360,7 +2365,7 @@ Result Draw(int& sel, float scale) {
 
     // ---- tabs
     int clickedTab = -1;
-    const float tab_y = p0.y + fs * 5.6f, tab_h = fs * 2.1f;
+    const float tab_y = p0.y + fs * 4.6f, tab_h = fs * 1.8f;
     {
         static const auto names = [] {
             std::vector<std::string> labels;
@@ -2374,13 +2379,13 @@ Result Draw(int& sel, float scale) {
     const float foot_h = fs * 3.0f, foot_y = p1.y - pad * 0.6f - foot_h;
     UpdateDumpStrip();
     const float strip_h = DumpStripHeight(fs);
-    const float note_h = fs * 5.4f;
+    const float note_h = fs * 4.2f;
     const float note_y = foot_y - fs * 0.6f - note_h;
     const float strip_y = note_y - strip_h;
     const float list_y0 = tab_y + tab_h + fs * 0.6f, list_y1 = strip_y - fs * 0.4f;
 
     // ---- the tab's rows, scrolled when they do not fit
-    const float row_h = fs * 2.1f;
+    const float row_h = fs * 1.75f;
     const int fit = std::max(1, int((list_y1 - list_y0) / row_h));
     const float wheel = input && ImGui::IsMouseHoveringRect({x0, list_y0}, {x1, list_y1}, false) ? io.MouseWheel : 0;
     auto focus = std::find(rows.begin(), rows.end(), sel);

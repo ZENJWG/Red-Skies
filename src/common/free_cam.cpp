@@ -50,7 +50,7 @@ namespace free_cam {
 
 bool g_show_hud = true;
 bool g_pause_menu = true;
-uint32_t g_speed = 40;
+uint32_t g_speed = 31;
 uint32_t g_look = 100;
 bool g_invert = false;
 uint32_t g_pad_layout = 0;

@@ -18,6 +18,7 @@
 #include <deque>
 #include <mutex>
 #include <thread>
+#include "core/sampler.h"
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -480,6 +481,7 @@ private:
         if (auto set = reinterpret_cast<SetDescription>(
                 reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetThreadDescription"))))
             set(GetCurrentThread(), L"render");
+        sampler::Register("render");
         for (;;) {
             Batch* b;
             // Submitted batches are immutable until this thread recycles them.

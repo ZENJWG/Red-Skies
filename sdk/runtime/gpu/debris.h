@@ -15,6 +15,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "gpu/airflow.h"
+
 namespace gpu {
 
 class Debris {
@@ -32,8 +34,14 @@ public:
     void Linger(uint32_t id);
     void Splash(float x,float z,float strength);
     void ClearFire();
-    // move them on by dt (0 while the game is paused); wind in units a second
-    void Update(float dt, const float wind[3]);
+    // an explosion's blast: its ring of air running out pushes the smoke and embers it passes
+    struct Blast {
+        float pos[3], size, age;
+    };
+    // move them on by dt (0 while the game is paused); wind in units a second (gpu/wind.h), the planes' wakes in air
+    // (null: none), the explosions' blasts
+    void Update(float dt, const float wind[3], const airflow::Volume* air = nullptr,
+                const std::vector<Blast>* blasts = nullptr);
     // the pass's particles, nearest last (drawn back to front): pos r | stretch kind+seed | rgb a | heat age rot -
     uint32_t Pack(float* out, const float eye[3]) const;
     size_t Count() const { return parts_.size(); }

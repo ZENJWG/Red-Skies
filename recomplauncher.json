@@ -311,53 +311,6 @@
       }
     },
     {
-      "id": "game_fps",
-      "label": "Frame rate",
-      "group": "Display",
-      "help": "Original gameplay target is 30 FPS. Higher values increase the native game frame rate; this is separate from frame generation.",
-      "choices": [
-        {
-          "label": "30 (original)",
-          "set": {
-            "game_fps": "30"
-          }
-        },
-        {
-          "label": "60",
-          "set": {
-            "game_fps": "60"
-          }
-        },
-        {
-          "label": "120",
-          "set": {
-            "game_fps": "120"
-          }
-        },
-        {
-          "label": "144",
-          "set": {
-            "game_fps": "144"
-          }
-        },
-        {
-          "label": "165",
-          "set": {
-            "game_fps": "165"
-          }
-        },
-        {
-          "label": "240",
-          "set": {
-            "game_fps": "240"
-          }
-        }
-      ],
-      "defaults": {
-        "game_fps": "165"
-      }
-    },
-    {
       "id": "vsync",
       "label": "V-Sync",
       "group": "Display",
@@ -465,7 +418,7 @@
         }
       ],
       "defaults": {
-        "fps_cap": "240"
+        "fps_cap": "0"
       },
       "advanced": true
     },
@@ -542,7 +495,7 @@
         }
       ],
       "defaults": {
-        "vrr_cap": "false"
+        "vrr_cap": "true"
       },
       "advanced": true
     },
@@ -755,9 +708,9 @@
     },
     {
       "id": "modern_target_markers",
-      "label": "Modern target markers",
+      "label": "High quality HUD",
       "group": "Display",
-      "help": "Smooth brackets, pointers and gunsights. Turn off for original or custom sprites.",
+      "help": "Draws the HUD with shaders at your screen's resolution, in the originals' colours: target brackets, pointers and gunsights, the dials and gauges, radar and map frames, map symbols, numerals, weapon icons, the boss meter, the threat arrow and the pause panel. Text and the level maps are drawn sharp from their own textures. Off uses the original sprites or your texture pack.",
       "choices": [
         {
           "label": "Off",
@@ -774,6 +727,29 @@
       ],
       "defaults": {
         "modern_target_markers": "true"
+      }
+    },
+    {
+      "id": "hud_texture_override",
+      "label": "HUD texture override",
+      "group": "Display",
+      "help": "With the high quality HUD on: On lets a texture pack's (upscaled or PBR) HUD images replace the shader-drawn HUD where the pack has them. Off keeps the shader-drawn HUD.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "hud_texture_override": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "hud_texture_override": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "hud_texture_override": "false"
       }
     },
     {
@@ -796,48 +772,7 @@
         }
       ],
       "defaults": {
-        "diagnostics": "false"
-      }
-    },
-    {
-      "id": "sharpening",
-      "label": "Sharpening",
-      "group": "Graphics",
-      "help": "AMD RCAS sharpening of the final picture, on top of any upscaler.",
-      "choices": [
-        {
-          "label": "Off",
-          "set": {
-            "sharpening": "0"
-          }
-        },
-        {
-          "label": "25%",
-          "set": {
-            "sharpening": "25"
-          }
-        },
-        {
-          "label": "50%",
-          "set": {
-            "sharpening": "50"
-          }
-        },
-        {
-          "label": "75%",
-          "set": {
-            "sharpening": "75"
-          }
-        },
-        {
-          "label": "100%",
-          "set": {
-            "sharpening": "100"
-          }
-        }
-      ],
-      "defaults": {
-        "sharpening": "0"
+        "diagnostics": "true"
       }
     },
     {
@@ -954,7 +889,7 @@
         }
       ],
       "defaults": {
-        "draw_distance": "500"
+        "draw_distance": "200"
       }
     },
     {
@@ -1113,7 +1048,7 @@
       "id": "upscaler_sharpness",
       "label": "Upscaler sharpness",
       "group": "Upscaling and frame generation",
-      "help": "FSR's sharpening (RCAS).",
+      "help": "AMD RCAS sharpening: FSR's own, or with DLSS, XeSS or no upscaler a pass on the final picture.",
       "choices": [
         {
           "label": "Off",
@@ -1183,7 +1118,7 @@
         }
       ],
       "defaults": {
-        "upscaler_sharpness": "0"
+        "upscaler_sharpness": "10"
       },
       "advanced": true
     },
@@ -1237,7 +1172,7 @@
         }
       ],
       "defaults": {
-        "frame_generation": "\"auto\""
+        "frame_generation": "\"off\""
       }
     },
     {
@@ -1564,7 +1499,337 @@
         }
       ],
       "defaults": {
-        "rt_shadow_sun_size": "100"
+        "rt_shadow_sun_size": "75"
+      },
+      "advanced": true
+    },
+    {
+      "id": "rt_shadow_bias",
+      "label": "Shadow ray bias",
+      "group": "Ray tracing",
+      "help": "How far each shadow ray starts off the surface. Lower keeps small contact shadows but can speckle; higher cures speckles and acne but can float shadows off their casters.",
+      "choices": [
+        {
+          "label": "25%",
+          "set": {
+            "rt_shadow_bias": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "rt_shadow_bias": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "rt_shadow_bias": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "rt_shadow_bias": "100"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "rt_shadow_bias": "150"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "rt_shadow_bias": "200"
+          }
+        },
+        {
+          "label": "300%",
+          "set": {
+            "rt_shadow_bias": "300"
+          }
+        },
+        {
+          "label": "400%",
+          "set": {
+            "rt_shadow_bias": "400"
+          }
+        }
+      ],
+      "defaults": {
+        "rt_shadow_bias": "100"
+      },
+      "advanced": true
+    },
+    {
+      "id": "rt_shadow_filter",
+      "label": "Shadow edge filter",
+      "group": "Ray tracing",
+      "help": "How widely shadow edges are smoothed. 0 shows the raw trace; higher is smoother but can wash out small shadows.",
+      "choices": [
+        {
+          "label": "0%",
+          "set": {
+            "rt_shadow_filter": "0"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "rt_shadow_filter": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "rt_shadow_filter": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "rt_shadow_filter": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "rt_shadow_filter": "100"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "rt_shadow_filter": "150"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "rt_shadow_filter": "200"
+          }
+        }
+      ],
+      "defaults": {
+        "rt_shadow_filter": "100"
+      },
+      "advanced": true
+    },
+    {
+      "id": "rt_shadow_grace",
+      "label": "Shadow caster grace",
+      "group": "Ray tracing",
+      "help": "Frames a hill or building the game briefly stops drawing keeps its shadow. Too low cuts patches out of shadows; too high can leave a destroyed object's shadow for a moment.",
+      "choices": [
+        {
+          "label": "3 frames",
+          "set": {
+            "rt_shadow_grace": "3"
+          }
+        },
+        {
+          "label": "8 frames",
+          "set": {
+            "rt_shadow_grace": "8"
+          }
+        },
+        {
+          "label": "15 frames",
+          "set": {
+            "rt_shadow_grace": "15"
+          }
+        },
+        {
+          "label": "30 frames",
+          "set": {
+            "rt_shadow_grace": "30"
+          }
+        },
+        {
+          "label": "60 frames",
+          "set": {
+            "rt_shadow_grace": "60"
+          }
+        },
+        {
+          "label": "120 frames",
+          "set": {
+            "rt_shadow_grace": "120"
+          }
+        },
+        {
+          "label": "240 frames",
+          "set": {
+            "rt_shadow_grace": "240"
+          }
+        }
+      ],
+      "defaults": {
+        "rt_shadow_grace": "15"
+      },
+      "advanced": true
+    },
+    {
+      "id": "rt_shadow_memory",
+      "label": "Off-screen shadow memory",
+      "group": "Ray tracing",
+      "help": "Seconds that scenery behind or beside the camera keeps casting shadows into view.",
+      "choices": [
+        {
+          "label": "5 s",
+          "set": {
+            "rt_shadow_memory": "5"
+          }
+        },
+        {
+          "label": "10 s",
+          "set": {
+            "rt_shadow_memory": "10"
+          }
+        },
+        {
+          "label": "20 s",
+          "set": {
+            "rt_shadow_memory": "20"
+          }
+        },
+        {
+          "label": "30 s",
+          "set": {
+            "rt_shadow_memory": "30"
+          }
+        },
+        {
+          "label": "60 s",
+          "set": {
+            "rt_shadow_memory": "60"
+          }
+        },
+        {
+          "label": "120 s",
+          "set": {
+            "rt_shadow_memory": "120"
+          }
+        },
+        {
+          "label": "300 s",
+          "set": {
+            "rt_shadow_memory": "300"
+          }
+        }
+      ],
+      "defaults": {
+        "rt_shadow_memory": "30"
+      },
+      "advanced": true
+    },
+    {
+      "id": "rt_shadow_memory_tris",
+      "label": "Off-screen shadow budget",
+      "group": "Ray tracing",
+      "help": "Millions of triangles kept for off-screen shadow casters. Higher keeps more distant shadows at some GPU memory and build time.",
+      "choices": [
+        {
+          "label": "1 M",
+          "set": {
+            "rt_shadow_memory_tris": "1"
+          }
+        },
+        {
+          "label": "2 M",
+          "set": {
+            "rt_shadow_memory_tris": "2"
+          }
+        },
+        {
+          "label": "3 M",
+          "set": {
+            "rt_shadow_memory_tris": "3"
+          }
+        },
+        {
+          "label": "4 M",
+          "set": {
+            "rt_shadow_memory_tris": "4"
+          }
+        },
+        {
+          "label": "6 M",
+          "set": {
+            "rt_shadow_memory_tris": "6"
+          }
+        },
+        {
+          "label": "8 M",
+          "set": {
+            "rt_shadow_memory_tris": "8"
+          }
+        },
+        {
+          "label": "12 M",
+          "set": {
+            "rt_shadow_memory_tris": "12"
+          }
+        },
+        {
+          "label": "16 M",
+          "set": {
+            "rt_shadow_memory_tris": "16"
+          }
+        },
+        {
+          "label": "24 M",
+          "set": {
+            "rt_shadow_memory_tris": "24"
+          }
+        },
+        {
+          "label": "32 M",
+          "set": {
+            "rt_shadow_memory_tris": "32"
+          }
+        }
+      ],
+      "defaults": {
+        "rt_shadow_memory_tris": "4"
+      },
+      "advanced": true
+    },
+    {
+      "id": "rt_cutout_detail",
+      "label": "Foliage shadow detail",
+      "group": "Ray tracing",
+      "help": "Resolution of the leaf, fence and rigging cut-outs the shadows use. Applies to textures loaded after the change.",
+      "choices": [
+        {
+          "label": "64 px",
+          "set": {
+            "rt_cutout_detail": "64"
+          }
+        },
+        {
+          "label": "128 px",
+          "set": {
+            "rt_cutout_detail": "128"
+          }
+        },
+        {
+          "label": "256 px",
+          "set": {
+            "rt_cutout_detail": "256"
+          }
+        },
+        {
+          "label": "512 px",
+          "set": {
+            "rt_cutout_detail": "512"
+          }
+        }
+      ],
+      "defaults": {
+        "rt_cutout_detail": "128"
       },
       "advanced": true
     },
@@ -4378,7 +4643,7 @@
         }
       ],
       "defaults": {
-        "debris_lifetime": "4"
+        "debris_lifetime": "10"
       },
       "advanced": true
     },
@@ -5182,30 +5447,6 @@
       ],
       "defaults": {
         "region_grade_strength": "70"
-      },
-      "advanced": true
-    },
-    {
-      "id": "ground_cover",
-      "label": "Grass and moss",
-      "group": "Surfaces and weather",
-      "help": "Add grass and moss on recognized terrain. Grass bends in wind and aircraft wakes.",
-      "choices": [
-        {
-          "label": "Off",
-          "set": {
-            "ground_cover": "false"
-          }
-        },
-        {
-          "label": "On",
-          "set": {
-            "ground_cover": "true"
-          }
-        }
-      ],
-      "defaults": {
-        "ground_cover": "false"
       },
       "advanced": true
     },
@@ -6870,7 +7111,7 @@
         }
       ],
       "defaults": {
-        "effects_profile": "1"
+        "effects_profile": "2"
       },
       "advanced": true
     },
@@ -7296,7 +7537,7 @@
         }
       ],
       "defaults": {
-        "effects_gpu_budget": "10"
+        "effects_gpu_budget": "6"
       },
       "advanced": true
     },
@@ -8088,6 +8329,12 @@
           }
         },
         {
+          "label": "31",
+          "set": {
+            "free_cam_speed": "31"
+          }
+        },
+        {
           "label": "40",
           "set": {
             "free_cam_speed": "40"
@@ -8125,7 +8372,7 @@
         }
       ],
       "defaults": {
-        "free_cam_speed": "79"
+        "free_cam_speed": "31"
       },
       "advanced": true
     },
@@ -8362,6 +8609,29 @@
       }
     },
     {
+      "id": "skip_intro",
+      "label": "Skip intro",
+      "group": "Sound and language",
+      "help": "Go straight to the start menu: no logo or attract movies when the game starts.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "skip_intro": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "skip_intro": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "skip_intro": "true"
+      }
+    },
+    {
       "id": "subtitles",
       "label": "Subtitles",
       "group": "Subtitles",
@@ -8416,7 +8686,7 @@
         }
       ],
       "defaults": {
-        "subtitles_language": "\"auto\""
+        "subtitles_language": "\"en\""
       }
     },
     {
@@ -9781,7 +10051,7 @@
         }
       ],
       "defaults": {
-        "mesh_lod_distance": "1400"
+        "mesh_lod_distance": "1250"
       },
       "advanced": true
     },
@@ -9852,7 +10122,7 @@
         }
       ],
       "defaults": {
-        "local_materials": "false"
+        "local_materials": "true"
       }
     },
     {
@@ -9875,7 +10145,7 @@
         }
       ],
       "defaults": {
-        "material_replacements": "true"
+        "material_replacements": "false"
       },
       "advanced": true
     },
@@ -9911,7 +10181,7 @@
         }
       ],
       "defaults": {
-        "material_ai": "0"
+        "material_ai": "3"
       },
       "advanced": true
     },

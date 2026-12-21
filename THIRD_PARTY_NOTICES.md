@@ -120,7 +120,7 @@ Copyright (c) 2014-2024 Omar Cornut; see `licenses/dear-imgui.txt`).
 ## Red Skies, the fork (Zeneric)
 
 Red Skies is a fork by Zeneric of nacholuver1's Crimson Skies High Road To Revenge Repo (MIT, see `LICENSE-MIT`),
-renamed Red Skies. Zeneric's work in Red Skies is under the PolyForm Noncommercial License 1.0.0 (`LICENSE`); the
+renamed Red Skies. Zeneric's work in Red Skies is under the GNU General Public License v3 (`LICENSE`); the
 code taken from nacholuver1's repository and from Xbox XBE Recomp stays under the MIT License, whose notices are kept
 in `LICENSE-MIT` and `sdk/LICENSE`. It includes, unmodified, under each maker's own license:
 

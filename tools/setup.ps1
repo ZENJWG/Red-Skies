@@ -96,6 +96,9 @@ try {
             $torchIndex = "https://download.pytorch.org/whl/$cuda"
         }
     }
+    # cuda_dlls before anything else: Diffusers and Transformers import PyTorch themselves, and PyTorch loaded before
+    # cuda_dlls has put the CUDA libraries on the DLL path fails (its _C DLL), and once failed it cannot load again
+    $imports = @($imports | Where-Object { $_ -eq 'cuda_dlls' }) + @($imports | Where-Object { $_ -ne 'cuda_dlls' })
     $modules = ($imports -join ',') + (($checks | ForEach-Object { "; $_" }) -join '')
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12

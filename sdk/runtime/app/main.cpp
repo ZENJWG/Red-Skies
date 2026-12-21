@@ -261,7 +261,7 @@ std::string LatencyStatus() {
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Frame pacing. The approach follows Special K's frame rate limiter (studied for its technique, no code taken; it is
-// GPL, and Red Skies is under the PolyForm Noncommercial License): the Windows timer at its finest, the process kept out of power throttling, a high
+// GPL, as Red Skies now is too): the Windows timer at its finest, the process kept out of power throttling, a high
 // resolution waitable timer for most of the wait and a spin for the last moment, and a schedule of absolute deadlines
 // from a fixed start, so a late frame skips the slots it missed instead of rushing the next ones through
 namespace {
