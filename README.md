@@ -12,7 +12,8 @@ Red Skies
 Red Skies is Zeneric's fork of nacholuver1's native PC recompilation of **Crimson Skies: High Road to Revenge**
 (Xbox, 2003), with a modern renderer and many extras. You need your own copy of the game; no game data is included.
 
-Original project: https://github.com/nacholuver1/Crimson-Skies-High-Road-To-Revenge-Repo ·
+Original project: https://github.com/nacholuver1/Crimson-Skies-High-Road-To-Revenge-Repo 
+
 Support Red Skies on [Patreon](https://www.patreon.com/cw/zeneric09)
 
 ## Features
