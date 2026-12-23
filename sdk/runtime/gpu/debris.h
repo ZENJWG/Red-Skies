@@ -26,8 +26,8 @@ public:
     static constexpr uint32_t kHeader = 16;     // float4s before them in the pass's constants
 
     // an explosion began: its place, size (units across) and colour (linear); id: its light, to take its smoke away
-    // if it turns out to stay (Linger)
-    void Burst(const float pos[3], float size, const float col[3], uint32_t id, float strength);
+    // if it turns out to stay (Linger). smoke false: its sparks and embers alone (the modern particles make its smoke)
+    void Burst(const float pos[3], float size, const float col[3], uint32_t id, float strength, bool smoke = true);
     // a fire burning this frame: its place, size and colour
     void Fire(const float pos[3], float size, const float col[3], float dt, float strength);
     // the light id stayed: not an explosion, its smoke and embers go

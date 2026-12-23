@@ -1,6 +1,7 @@
-// On-screen performance panel: F2 steps through full, compact and off for this session; show_fps = true in
-// settings.toml (the menu's FPS counter) starts each level with it full. Also the short notes the runtime posts (app::PostNote): a screenshot saved with F12, a restart instead of a
-// demo program.
+// On-screen performance panel: F2 steps through full, compact and off, and is the menu's FPS counter (show_fps in
+// settings.toml): F2 turns that setting on or off and saves it, the menu's row shows it at once, and the menu turning it
+// on shows the full panel. Also the short notes the runtime posts (app::PostNote): a screenshot saved (the screenshot
+// key), a restart instead of a demo program.
 //
 // The full panel: the frame rate (the renderer's count of presented frames) and the frame time; the last second's
 // average, its worst frame (the longest gap between two frames, a hitch the average hides) and the 1% low (the frame
@@ -21,6 +22,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdarg>
 #include <cstdio>
 #include <imgui.h>
 #include <mutex>
@@ -33,19 +35,12 @@
 
 namespace fps_overlay {
 
-bool g_show = false;
+bool g_show = true;
 
 namespace {
 bool g_compact = false;  // F2's second press: the short panel
-// What is on screen this session. F2 changes only this: g_show (show_fps) is the saved choice, and any save (the
-// menu closing, a texture build starting) wrote F2's state into it, so the panel came back by itself on the next
-// level or start. A change to g_show from the menu still takes effect at once.
-bool g_visible = false, g_seen = false, g_last_saved = false;
-void Follow() {
-    if (!g_seen || g_show != g_last_saved) g_visible = g_show, g_compact = false;
-    g_seen = true;
-    g_last_saved = g_show;
-}
+bool g_was_shown = false;  // g_show last frame: the menu turning it on starts with the full panel
+bool g_save = false;       // F2 changed g_show: saved on the next Draw, the thread the menu saves on
 
 float g_worst_ms = 0, g_worst_shown = 0, g_sum_ms = 0, g_avg_shown = 0, g_window_s = 0;
 int g_window_n = 0;
@@ -77,19 +72,20 @@ ImU32 U32(ImVec4 c, float a = -1) { return ImGui::ColorConvertFloat4ToU32(ImVec4
 // the player's size for the panel (overlay_scale), on top of the screen's scale
 float UserScale() { return std::clamp(float(app::Get().overlay_scale) / 100.0f, 0.5f, 3.0f); }
 
-// a small panel in the menu's style around what Begin..End draws: returns the scale (call FitFont after Begin)
-float PushStyle() {
+// a small panel in the menu's style around what Begin..End draws: returns the scale (call FitFont after Begin).
+// bare: no panel behind it (the frame rate's display: its text shadowed instead, ShadowText)
+float PushStyle(bool bare = false) {
     float s = launcher::OverlayScale();
     if (s <= 0) s = 1;
     s *= UserScale();
     if (auto* f = static_cast<ImFont*>(launcher::OverlayFont())) ImGui::PushFont(f);
     else ImGui::PushFont(ImGui::GetFont());
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10 * s, 6 * s));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, std::max(1.0f, s));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, bare ? 0.0f : std::max(1.0f, s));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 3 * s);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6 * s, 2 * s));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, kPanel);
-    ImGui::PushStyleColor(ImGuiCol_Border, kBrass);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, bare ? ImVec4(0, 0, 0, 0) : kPanel);
+    ImGui::PushStyleColor(ImGuiCol_Border, bare ? ImVec4(0, 0, 0, 0) : kBrass);
     ImGui::PushStyleColor(ImGuiCol_Text, kCream);
     return s;
 }
@@ -152,6 +148,48 @@ void Sample(float dt_ms) {
     }
 }
 
+// text over the game without a panel behind it: a dark outline and a drop shadow under each line, so it reads over
+// sky, snow and fire alike. The window's draw list is split in two (ShadowBegin): the shadows on the lower channel,
+// the text above them
+void ShadowBegin() {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->ChannelsSplit(2);
+    dl->ChannelsSetCurrent(1);
+}
+void ShadowEnd() { ImGui::GetWindowDrawList()->ChannelsMerge(); }
+void ShadowAt(ImVec2 p, float size, const char* text, float alpha = 1.0f) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImFont* f = ImGui::GetFont();
+    const float o = std::max(1.0f, size * 0.07f);
+    const ImU32 edge = U32(ImVec4(0, 0, 0, 0.62f * alpha)), drop = U32(ImVec4(0, 0, 0, 0.85f * alpha));
+    dl->ChannelsSetCurrent(0);
+    const ImVec2 ring[8] = {{-o, 0}, {o, 0}, {0, -o}, {0, o}, {-o, -o}, {o, -o}, {-o, o}, {o, o}};
+    for (const ImVec2& d : ring) dl->AddText(f, size, ImVec2(p.x + d.x, p.y + d.y), edge, text);
+    dl->AddText(f, size, ImVec2(p.x + o * 1.6f, p.y + o * 1.6f), drop, text);
+    dl->ChannelsSetCurrent(1);
+}
+// ImGui::Text and TextColored with the shadow (the line's place: where ImGui put it)
+void TextShadowed(const ImVec4* col, const char* fmt, va_list a) {
+    char buf[512];
+    std::vsnprintf(buf, sizeof buf, fmt, a);
+    if (col) ImGui::PushStyleColor(ImGuiCol_Text, *col);
+    ImGui::TextUnformatted(buf);
+    if (col) ImGui::PopStyleColor();
+    ShadowAt(ImGui::GetItemRectMin(), ImGui::GetFontSize(), buf, col ? std::min(1.0f, col->w + 0.25f) : 1.0f);
+}
+void SText(const char* fmt, ...) {
+    va_list a;
+    va_start(a, fmt);
+    TextShadowed(nullptr, fmt, a);
+    va_end(a);
+}
+void STextColored(const ImVec4& c, const char* fmt, ...) {
+    va_list a;
+    va_start(a, fmt);
+    TextShadowed(&c, fmt, a);
+    va_end(a);
+}
+
 // the frame times as a graph, with lines at 60 fps (16.7 ms) and 30 fps (33.3 ms)
 void Graph(float s, double target) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -165,8 +203,9 @@ void Graph(float s, double target) {
     auto guide = [&](float ms, const char* label) {
         float y = y_of(ms);
         dl->AddLine(ImVec2(p.x, y), ImVec2(p.x + w, y), U32(kTan, 0.35f), std::max(1.0f, s * 0.75f));
-        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize() * 0.62f, ImVec2(p.x + w - 40 * s, y - 11 * s),
-                    U32(kTan, 0.7f), label);
+        const ImVec2 at(p.x + w - 40 * s, y - 11 * s);
+        ShadowAt(at, ImGui::GetFontSize() * 0.62f, label, 0.8f);
+        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize() * 0.62f, at, U32(kTan, 0.85f), label);
     };
     guide(1000.0f / 60.0f, "60 fps");
     guide(1000.0f / 30.0f, "30 fps");
@@ -199,10 +238,12 @@ std::string Gb(uint64_t bytes) {
 
 bool Message(void*, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result) {
     if (msg == WM_KEYDOWN && wp == VK_F2 && !(lp & (1 << 30))) {  // first press, not the key's auto-repeat
-        Follow();
-        if (!g_visible) g_visible = true, g_compact = false;  // off, full, compact, off
+        std::lock_guard lock(app::UiLock());  // the menu reads and changes g_show under it
+        if (!g_show) g_show = true, g_compact = false;  // off, full, compact, off
         else if (!g_compact) g_compact = true;
-        else g_visible = false;
+        else g_show = false;
+        g_was_shown = g_show;
+        g_save = true;
         *result = 0;
         return true;
     }
@@ -232,8 +273,13 @@ void Draw(double fps) {
         ImGui::End();
         PopStyle();
     }
-    Follow();
-    if (!g_visible) return;
+    if (g_save) {
+        g_save = false;
+        app::Save();  // the FPS counter setting as F2 left it, for the next start and the launcher
+    }
+    if (g_show && !g_was_shown) g_compact = false;  // turned on in the menu: the full panel
+    g_was_shown = g_show;
+    if (!g_show) return;
 
     const app::Settings& st = app::Get();
     gpu::FrameStats gs;
@@ -246,34 +292,39 @@ void Draw(double fps) {
     const uint32_t refresh = app::DisplayRefresh(), paced = app::PacedFps();
     double target = paced ? double(paced) : refresh ? double(refresh) : 60.0;
 
-    float s = PushStyle();
+    float s = PushStyle(true);
     ImGui::SetNextWindowPos(ImVec2(10 * s, 10 * s));
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                              ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing |
                              ImGuiWindowFlags_NoSavedSettings;
     if (ImGui::Begin("##fps", nullptr, flags)) {
         ImGui::SetWindowFontScale(UserScale());
+        ShadowBegin();
         // the frame rate, large, in the menu's title font
         ImFont* title = static_cast<ImFont*>(launcher::OverlayTitleFont());
         if (title) ImGui::PushFont(title), ImGui::SetWindowFontScale(0.62f * UserScale());
-        ImGui::TextColored(RateColour(fps, target), "%.0f", fps);
+        STextColored(RateColour(fps, target), "%.0f", fps);
         if (title) ImGui::SetWindowFontScale(UserScale()), ImGui::PopFont();
         ImGui::SameLine();
         ImGui::BeginGroup();
-        ImGui::TextColored(kBrass, "fps");
-        ImGui::Text("%.1f ms", fps > 0 ? 1000.0 / fps : 0.0);
+        STextColored(kBrass, "fps");
+        SText("%.1f ms", fps > 0 ? 1000.0 / fps : 0.0);
         ImGui::EndGroup();
         if (gs.generated) {
             ImGui::SameLine(0, 14 * s);
             ImGui::BeginGroup();
-            ImGui::TextColored(kTan, "shown");
-            ImGui::Text("%.0f fps", fps * (gs.generated + 1));
+            STextColored(kTan, "shown");
+            SText("%.0f fps", fps * (gs.generated + 1));
             ImGui::EndGroup();
         }
         if (g_compact) {
-            ImGui::TextColored(kTan, "worst %.1f ms  \xC2\xB7  1%% low %.0f fps", g_worst_shown, g_low1_fps);
+            if (gs.gpu_frame_ms > 0)
+                STextColored(kTan, "worst %.1f ms  \xC2\xB7  1%% low %.0f fps  \xC2\xB7  GPU %.1f ms", g_worst_shown,
+                             g_low1_fps, gs.gpu_frame_ms);
+            else
+                STextColored(kTan, "worst %.1f ms  \xC2\xB7  1%% low %.0f fps", g_worst_shown, g_low1_fps);
         } else {
-            ImGui::TextColored(kTan, "avg %.1f ms  \xC2\xB7  worst %.1f ms  \xC2\xB7  1%% low %.0f fps", g_avg_shown,
+            STextColored(kTan, "avg %.1f ms  \xC2\xB7  worst %.1f ms  \xC2\xB7  1%% low %.0f fps", g_avg_shown,
                                g_worst_shown, g_low1_fps);
             ImGui::Dummy(ImVec2(0, 2 * s));
             Graph(s, target);
@@ -283,83 +334,89 @@ void Draw(double fps) {
             std::string cap = st.fps_cap == 0 ? "uncapped"
                               : st.fps_cap == app::kFpsCapRefresh ? "cap: display"
                                                                   : "cap " + std::to_string(st.fps_cap);
-            ImGui::TextColored(kBrass, "Pacing");
+            STextColored(kBrass, "Pacing");
             ImGui::SameLine();
-            ImGui::Text("%s  \xC2\xB7  %u Hz  \xC2\xB7  VSync %s%s", cap.c_str(), refresh, gs.vsync ? "on" : "off",
+            SText("%s  \xC2\xB7  %u Hz  \xC2\xB7  VSync %s%s", cap.c_str(), refresh, gs.vsync ? "on" : "off",
                         gs.hdr ? "  \xC2\xB7  HDR" : "");
             if (gs.generated) {
-                ImGui::Text("      %s %ux: %u made per rendered frame", gs.framegen[0] ? gs.framegen : "frame generation",
+                SText("      %s %ux: %u made per rendered frame", gs.framegen[0] ? gs.framegen : "frame generation",
                             gs.generated + 1, gs.generated);
-                ImGui::Text("      rendered held to %u fps, %u shown (95%% of %u Hz)", paced, paced * (gs.generated + 1),
+                SText("      rendered held to %u fps, %u shown (95%% of %u Hz)", paced, paced * (gs.generated + 1),
                             refresh);
             }
 
-            ImGui::TextColored(kBrass, "Output");
+            STextColored(kBrass, "Output");
             ImGui::SameLine();
-            ImGui::Text("%ux%u", gs.out_w, gs.out_h);
+            SText("%ux%u", gs.out_w, gs.out_h);
             if (gs.upscaler[0]) {
-                ImGui::Text("      world %ux%u, %s to %ux%u (%s%s)", gs.world_w, gs.world_h, gs.upscaler, gs.up_w, gs.up_h,
+                SText("      world %ux%u, %s to %ux%u (%s%s)", gs.world_w, gs.world_h, gs.upscaler, gs.up_w, gs.up_h,
                             st.upscaler_quality.c_str(), gs.up_sdk_size ? ", SDK sizing" : "");
                 if (gs.up_w && gs.up_h)
-                    ImGui::Text("      %.1f%% of output pixels; upscale stage %.2f ms",
+                    SText("      %.1f%% of output pixels; upscale stage %.2f ms",
                                 100.0 * double(gs.world_w) * gs.world_h / (double(gs.up_w) * gs.up_h), gs.up_gpu_ms);
             } else if (gs.up_failed && st.upscaler != "off")
-                ImGui::Text("      upscaler unavailable; render scale fallback");
+                SText("      upscaler unavailable; render scale fallback");
             else if (st.render_percent != 100)
-                ImGui::Text("      world at %u%% of the output", st.render_percent);
-            ImGui::Text("      GPU mesh cache: %u hits / %u misses, %s reserved", gs.mesh_gpu_hits, gs.mesh_gpu_misses, Mb(gs.mesh_gpu_bytes).c_str());
-            ImGui::Text("      GPU ms: RT %.2f, AO/GI %.2f, sky %.2f", gs.rt_gpu_ms, gs.gi_gpu_ms, gs.sky_gpu_ms);
-            ImGui::Text("      GPU ms: water %.2f, sky overlay %.2f, lights %.2f, water RT %.2f", gs.water_gpu_ms, gs.fog_gpu_ms, gs.light_gpu_ms, gs.water_reflect_gpu_ms);
-            ImGui::Text("      CPU ms: meshes %.2f, RT gather %.2f, camera FX %.2f", gs.mesh_cpu_ms, gs.rt_collect_cpu_ms, gs.post_cpu_ms);
-            ImGui::Text("      GPU ms: env RT %.2f, camera FX %.2f",gs.env_gpu_ms,gs.post_gpu_ms);
-            ImGui::Text("      RT builds/reuses: %llu/%llu",(unsigned long long)gs.rt_scene_builds,(unsigned long long)gs.rt_scene_reuses);
-            ImGui::Text("      Effects tier: %u (0 manual, 2 reduced)",gs.effects_tier);
-            ImGui::Text("      foliage sway: %u animated draws", gs.foliage_draws);
-            ImGui::TextColored(kBrass, "Draws");
+                SText("      world at %u%% of the output", st.render_percent);
+            SText("      GPU mesh cache: %u hits / %u misses, %s reserved", gs.mesh_gpu_hits, gs.mesh_gpu_misses, Mb(gs.mesh_gpu_bytes).c_str());
+            SText("      GPU ms: RT %.2f, AO/GI %.2f, sky %.2f", gs.rt_gpu_ms, gs.gi_gpu_ms, gs.sky_gpu_ms);
+            SText("      GPU ms: water %.2f, sky overlay %.2f, lights %.2f, water RT %.2f", gs.water_gpu_ms, gs.fog_gpu_ms, gs.light_gpu_ms, gs.water_reflect_gpu_ms);
+            SText("      CPU ms: meshes %.2f, RT gather %.2f, camera FX %.2f", gs.mesh_cpu_ms, gs.rt_collect_cpu_ms, gs.post_cpu_ms);
+            SText("      GPU ms: env RT %.2f, camera FX %.2f",gs.env_gpu_ms,gs.post_gpu_ms);
+            SText("      GPU ms: grass %.2f, particles %.2f", gs.grass_gpu_ms, gs.particles_gpu_ms);
+            if (gs.gpu_frame_ms > 0)
+                SText("      GPU frame %.2f ms (%.0f fps): own work %.2f, between frames %.2f%s", gs.gpu_frame_ms,
+                            1000.0 / gs.gpu_frame_ms, gs.frame_gpu_ms, std::max(gs.gpu_frame_ms - gs.frame_gpu_ms, 0.0f),
+                            gs.generated ? " (generator, present, idle)" : " (present, idle)");
+            SText("      RT builds/reuses: %llu/%llu",(unsigned long long)gs.rt_scene_builds,(unsigned long long)gs.rt_scene_reuses);
+            SText("      Effects tier: %u (0 manual, 2 reduced)",gs.effects_tier);
+            SText("      foliage sway: %u animated draws", gs.foliage_draws);
+            STextColored(kBrass, "Draws");
             ImGui::SameLine();
-            ImGui::Text("%u a frame", gs.draws);
+            SText("%u a frame", gs.draws);
 
             // texture memory: the pack's images on the GPU, and the game's own drawn as they are
-            ImGui::TextColored(kBrass, "Textures");
+            STextColored(kBrass, "Textures");
             ImGui::SameLine();
-            ImGui::Text("%s  \xC2\xB7  pack %s, game %s", Mb(gs.pack_bytes + gs.game_bytes).c_str(),
+            SText("%s  \xC2\xB7  pack %s, game %s", Mb(gs.pack_bytes + gs.game_bytes).c_str(),
                         Mb(gs.pack_bytes).c_str(), Mb(gs.game_bytes).c_str());
             if (gs.pack_files) {
                 if (gs.pack_decoding)
-                    ImGui::Text("      pack: %u of %u images up, %u decoding", gs.pack_count, gs.pack_files,
+                    SText("      pack: %u of %u images up, %u decoding", gs.pack_count, gs.pack_files,
                                 gs.pack_decoding);
                 else
-                    ImGui::Text("      pack: %u of %u images up  \xC2\xB7  game: %u not replaced", gs.pack_count,
+                    SText("      pack: %u of %u images up  \xC2\xB7  game: %u not replaced", gs.pack_count,
                                 gs.pack_files, gs.game_count);
             } else {
-                ImGui::Text("      no texture pack  \xC2\xB7  game: %u textures", gs.game_count);
+                SText("      no texture pack  \xC2\xB7  game: %u textures", gs.game_count);
             }
 
             // the machine
             if (gs.gpu[0]) {
-                ImGui::TextColored(kBrass, "GPU");
+                STextColored(kBrass, "GPU");
                 ImGui::SameLine();
-                ImGui::TextUnformatted(gs.gpu);
+                SText("%s", gs.gpu);
             }
             if (gs.vram_budget) {
-                ImGui::TextColored(kBrass, "VRAM");
+                STextColored(kBrass, "VRAM");
                 ImGui::SameLine();
                 float use = float(double(gs.vram_used) / double(gs.vram_budget));
-                ImGui::TextColored(use > 0.9f ? kRed : kCream, "%s of %s", Gb(gs.vram_used).c_str(),
+                STextColored(use > 0.9f ? kRed : kCream, "%s of %s", Gb(gs.vram_used).c_str(),
                                    Gb(gs.vram_budget).c_str());
             }
-            ImGui::TextColored(kBrass, "Process");
+            STextColored(kBrass, "Process");
             ImGui::SameLine();
-            ImGui::Text("CPU %.0f%%  \xC2\xB7  RAM %s", g_cpu_pct, Gb(g_ram).c_str());
+            SText("CPU %.0f%%  \xC2\xB7  RAM %s", g_cpu_pct, Gb(g_ram).c_str());
 
             // the game's state
             std::string state;
             if (free_cam::Flying()) state = "Free camera (game paused)";
             else if (free_cam::Paused()) state = "Paused by the menu";
             if (gpu::g_hide_hud.load(std::memory_order_relaxed)) state += state.empty() ? "HUD hidden" : "  \xC2\xB7  HUD hidden";
-            if (!state.empty()) ImGui::TextColored(kTan, "%s", state.c_str());
-            ImGui::TextColored(ImVec4(kTan.x, kTan.y, kTan.z, 0.6f), "F2: compact, then off");
+            if (!state.empty()) STextColored(kTan, "%s", state.c_str());
+            STextColored(ImVec4(kTan.x, kTan.y, kTan.z, 0.6f), "F2: compact, then off");
         }
+        ShadowEnd();
     }
     ImGui::End();
     PopStyle();

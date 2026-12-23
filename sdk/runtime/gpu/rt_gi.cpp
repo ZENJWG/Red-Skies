@@ -23,7 +23,8 @@ namespace {
 constexpr DXGI_FORMAT kRawFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;   // bounce rgb, ambient occlusion
 constexpr DXGI_FORMAT kMetaFormat = DXGI_FORMAT_R32G32_FLOAT;        // distance from the eye, samples accumulated
 
-// t0 the scene, t1 t2 its positions and indices (root views), b0, t3-t6 a table (each pass its own four)
+// t0 the scene, t1 t2 its positions and indices (root views), b0, t3-t7 a table (each pass its own five; t7 the
+// blades' flag)
 const char* kGiHlsl = R"(
 #ifndef RASTER
 RaytracingAccelerationStructure scene : register(t0);
@@ -34,6 +35,7 @@ Texture2D<float4> ta : register(t3);
 Texture2D<float> tdepth : register(t4);
 Texture2D<float4> tb : register(t5);
 Texture2D<float4> tc : register(t6);
+Texture2D<float4> tgrass : register(t7);
 cbuffer G : register(b0) {
     row_major float4x4 inv_vp;
     row_major float4x4 vp;
@@ -75,6 +77,51 @@ float3 NormalAt(int2 p, float3 c) {
     float3 n = cross(dy, dx);
     n = dot(n, n) > 1e-14 ? normalize(n) : float3(0, 1, 0);
     return dot(n, eye.xyz - c) < 0 ? -n : n;
+}
+// the tall grass and moss (the blades' flag: rgb the ground's normal at the clump, a coverage). A blade, and the
+// ground between blades, faces the way the ground does: the normal the depth gives among blades a pixel or two wide
+// turns with the view, tilts the ground between them (its rays into the terrain: dark occlusion, spread onto the
+// blades by the upsample, darker the farther as the grass thickens on screen) and the blades brightened and dimmed
+// as the camera moved. w how much (0: not grass). A pixel next to a blade takes that blade's ground when it lies
+// near it in depth (not a wall or a plane behind the grass)
+float4 GroundNormal(int2 p, float3 c) {
+    float4 g = tgrass.Load(int3(clamp(p, 0, FullMax()), 0));
+    if (g.a > 0.5) return float4(normalize(g.rgb * 2 - 1), 1);
+    float best = g.a;
+    float3 n = g.rgb;
+    int2 at = p;
+    static const int2 kAround[12] = {int2(1,0),int2(-1,0),int2(0,1),int2(0,-1),int2(2,0),int2(-2,0),int2(0,2),
+                                     int2(0,-2),int2(2,2),int2(-2,2),int2(2,-2),int2(-2,-2)};
+    [unroll] for (int k = 0; k < 12; k++) {
+        int2 q = clamp(p + kAround[k], 0, FullMax());
+        float4 h = tgrass.Load(int3(q, 0));
+        if (h.a > best) { best = h.a; n = h.rgb; at = q; }
+    }
+    if (best < 0.02) return 0;
+    if (any(at != p)) {
+        float3 b = PosAt(at);
+        float dc = length(c - eye.xyz), db = length(b - eye.xyz);
+        if (!(abs(dc - db) < max(1.5, 0.04 * dc))) return 0;
+    }
+    return float4(normalize(n * 2 - 1), saturate(best * 2));
+}
+// the ground beside a blade takes the clump's normal only where it roughly agrees with its own: the clump's is a
+// smoother one (from metres around at a distance), and given to a rock's facet it aimed the occlusion's rays into
+// the rock (dark patches wherever the moss grew)
+float3 SurfaceNormal(int2 p, float3 c) {
+    float4 g = GroundNormal(p, c);
+    if (g.w >= 1 && tgrass.Load(int3(clamp(p, 0, FullMax()), 0)).a > 0.5) return g.xyz;
+    float3 n = NormalAt(p, c);
+    float agree = saturate((dot(n, g.xyz) - 0.5) / 0.3);
+    return g.w > 0 && agree > 0 ? normalize(lerp(n, g.xyz, g.w * agree)) : n;
+}
+// a blade stands a little into its ground (the root's sink, the glue's error at a distance): its rays start above
+// it, or they began inside the rock and read it as wholly occluded
+float BladeLift(int2 p, float3 c) {
+    float a = tgrass.Load(int3(clamp(p, 0, FullMax()), 0)).a;
+    if (a <= 0.5) return 0;
+    float pixel = length(WorldAt(float2(p) + float2(1.5, 0.5), tdepth.Load(int3(p, 0))) - c);
+    return max(0.1, pixel * 2.0);
 }
 // Match the sun-shadow pass's world-coordinate precision offset; the AO
 // minimum stays slightly larger for reconstructed depth normals.
@@ -129,7 +176,7 @@ float4 trace(O i) : SV_Target {
     if (d <= 0) return float4(0, 0, 0, 1);
     float3 P = WorldAt(float2(p) + 0.5, d);
     if (!all(isfinite(P))) return float4(0, 0, 0, 1);
-    float3 N = NormalAt(p, P);
+    float3 N = SurfaceNormal(p, P);
     if (Sea(P, N)) return float4(0, 0, 0, 1);
 #ifdef RASTER
     // Four azimuths, each with 24 elevation sectors. Near samples claim
@@ -188,7 +235,7 @@ float4 trace(O i) : SV_Target {
 #else
     float3 R = CosDir(N, Noise(uint2(hp), uint(eye.w)));
     RayDesc r;
-    r.Origin = P + N * ReceiverBias(P);
+    r.Origin = P + N * max(ReceiverBias(P), BladeLift(p, P));
     r.Direction = R;
     r.TMin = 0.02;
     r.TMax = sun_col.w;
@@ -312,7 +359,7 @@ float4 composite(O i) : SV_Target {
     float3 P = WorldAt(float2(p) + 0.5, d);
     float dist = length(P - eye.xyz);
     if (!all(isfinite(P))) discard;
-    float3 N = NormalAt(p, P);
+    float3 N = SurfaceNormal(p, P);
     float2 hc = float2(p) / misc.w;
     int2 b = int2(floor(hc)) - 1;
     float tol = 0.03 * dist + 0.1;
@@ -395,7 +442,7 @@ bool RtGi::Init(ID3D12Device* dev, ID3D12CommandQueue* queue, const DeviceCaps& 
         }
     }
     }
-    D3D12_DESCRIPTOR_RANGE srv{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4, 3, 0, 0};
+    D3D12_DESCRIPTOR_RANGE srv{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 5, 3, 0, 0};
     D3D12_ROOT_PARAMETER params[5] = {};
     for (int k = 0; k < 3; k++) {
         params[k].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -617,7 +664,7 @@ void RtGi::Apply(ID3D12GraphicsCommandList* cl, uint64_t frame, const Views& vie
     std::memcpy(cb_map_ + size_t(cb_slot_) * kCbSize, &c, sizeof(c));
     const D3D12_GPU_VIRTUAL_ADDRESS cb = cb_->GetGPUVirtualAddress() + uint64_t(cb_slot_) * kCbSize;
 
-    // each pass its own t3-t6
+    // each pass its own t3-t7 (5 views: trace 0, temporal 5, composite 10, probes 15)
     auto cpu = [&](uint32_t k) { return D3D12_CPU_DESCRIPTOR_HANDLE{views.cpu.ptr + SIZE_T(k) * views.inc}; };
     auto gpu = [&](uint32_t k) { return D3D12_GPU_DESCRIPTOR_HANDLE{views.gpu.ptr + UINT64(k) * views.inc}; };
     auto view = [&](ID3D12Resource* r, DXGI_FORMAT f, uint32_t k) {
@@ -629,6 +676,15 @@ void RtGi::Apply(ID3D12GraphicsCommandList* cl, uint64_t frame, const Views& vie
         dev_->CreateShaderResourceView(r, &v, cpu(k));
     };
     const DXGI_FORMAT df = depth->GetDesc().Format==DXGI_FORMAT_R32_FLOAT ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
+    // t7 of each pass: the blades' flag (a null view reads 0)
+    for (uint32_t k = 4; k < kViews; k += 5) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC v{};
+        v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        v.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        v.Texture2D.MipLevels = 1;
+        v.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        dev_->CreateShaderResourceView(p.grass, &v, cpu(k));
+    }
     // trace: colour, depth (t5 t6 not read)
     view(colour_.res.Get(), cd.Format, 0);
     view(depth, df, 1);
@@ -636,21 +692,21 @@ void RtGi::Apply(ID3D12GraphicsCommandList* cl, uint64_t frame, const Views& vie
     else view(hist_[prev].res.Get(), kRawFormat, 2);
     if (probePass) {
         view(probes_[cur].res.Get(),kRawFormat,3);
-        view(colour_.res.Get(),cd.Format,12);
-        view(depth,df,13);
-        view(hist_[prev].res.Get(),kRawFormat,14);
-        view(probes_[prev].res.Get(),kRawFormat,15);
+        view(colour_.res.Get(),cd.Format,15);
+        view(depth,df,16);
+        view(hist_[prev].res.Get(),kRawFormat,17);
+        view(probes_[prev].res.Get(),kRawFormat,18);
     } else view(meta_[prev].res.Get(), kMetaFormat, 3);
     // temporal: raw, depth, last frame's hist and meta
-    view(raw_.res.Get(), kRawFormat, 4);
-    view(depth, df, 5);
-    view(hist_[prev].res.Get(), kRawFormat, 6);
-    view(meta_[prev].res.Get(), kMetaFormat, 7);
+    view(raw_.res.Get(), kRawFormat, 5);
+    view(depth, df, 6);
+    view(hist_[prev].res.Get(), kRawFormat, 7);
+    view(meta_[prev].res.Get(), kMetaFormat, 8);
     // composite: colour, depth, this frame's hist and meta
-    view(colour_.res.Get(), cd.Format, 8);
-    view(depth, df, 9);
-    view(hist_[cur].res.Get(), kRawFormat, 10);
-    view(meta_[cur].res.Get(), kMetaFormat, 11);
+    view(colour_.res.Get(), cd.Format, 10);
+    view(depth, df, 11);
+    view(hist_[cur].res.Get(), kRawFormat, 12);
+    view(meta_[cur].res.Get(), kMetaFormat, 13);
 
     auto rtvAt = [&](uint32_t k) {
         D3D12_CPU_DESCRIPTOR_HANDLE r = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
@@ -684,7 +740,7 @@ void RtGi::Apply(ID3D12GraphicsCommandList* cl, uint64_t frame, const Views& vie
         cl->OMSetRenderTargets(1,&target,FALSE,nullptr);
         viewport(512,32);
         cl->SetPipelineState(probePass);
-        cl->SetGraphicsRootDescriptorTable(4,gpu(12));
+        cl->SetGraphicsRootDescriptorTable(4,gpu(15));
         cl->DrawInstanced(3,1,0,0);
         To(cl,probes_[cur],D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     }
@@ -703,7 +759,7 @@ void RtGi::Apply(ID3D12GraphicsCommandList* cl, uint64_t frame, const Views& vie
     D3D12_CPU_DESCRIPTOR_HANDLE mrt[2] = {rtvAt(1 + uint32_t(cur)), rtvAt(3 + uint32_t(cur))};
     cl->OMSetRenderTargets(2, mrt, FALSE, nullptr);
     cl->SetPipelineState(pso[1]);
-    cl->SetGraphicsRootDescriptorTable(4, gpu(4));
+    cl->SetGraphicsRootDescriptorTable(4, gpu(5));
     cl->DrawInstanced(3, 1, 0, 0);
 
     // 3 composite
@@ -712,7 +768,7 @@ void RtGi::Apply(ID3D12GraphicsCommandList* cl, uint64_t frame, const Views& vie
     cl->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
     viewport(w, h);
     cl->SetPipelineState(pso[2]);
-    cl->SetGraphicsRootDescriptorTable(4, gpu(8));
+    cl->SetGraphicsRootDescriptorTable(4, gpu(10));
     cl->DrawInstanced(3, 1, 0, 0);
     timer_.End(cl);
 

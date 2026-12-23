@@ -398,6 +398,11 @@ call = "Debris_Release"
 at = 0x1850B1
 call = "Debris_Particle"
 
+# An emitter's ranges: its live particles never freed whole by the camera's distance.
+[[hook]]
+at = 0x1842A7
+call = "Debris_EmitterRange"
+
 # Sweep the final translation before rebuilding the fragment transform,
 # and a casing's position before the particle's native acceleration.
 [[hook]]

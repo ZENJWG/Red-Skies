@@ -85,7 +85,8 @@ void GameSources(fs::path& dir, std::vector<fs::path>& isos) {
     std::error_code ec;
     dir.clear();
     isos.clear();
-    fs::path chosen = Get().game_path.empty() ? fs::path() : fs::u8path(Get().game_path);
+    const std::string& gp = Get().game_path;  // UTF-8 (u8path is deprecated in C++20)
+    fs::path chosen = gp.empty() ? fs::path() : fs::path(std::u8string(gp.begin(), gp.end()));
     if (!chosen.empty() && fs::is_regular_file(chosen, ec)) {
         dir = chosen.parent_path();
         if (IsIso(chosen)) isos.push_back(chosen);

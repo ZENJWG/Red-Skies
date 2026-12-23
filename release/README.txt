@@ -5,12 +5,13 @@ Red Skies is an unofficial native Windows port of Crimson Skies: High Road to Re
 recompilation with Xbox XBE Recomp. No emulator. This download contains none of the game's data or code: you need
 your own copy of the game, and the game's code is translated on your own PC from your own copy.
 
-New in 1.25.0
-  Raster shadows and water reflections now share cached geometry.
-  Display controls the high quality HUD and interface animations in the
-  launcher and Insert menu.
-  Local refinement keeps all mesh presets and converts PNGs to BC7 DDS.
-  To keep editable PNGs, turn off Delete source PNGs before playing.
+New in 1.27.0
+  Red Skies is now under the GPLv3 (earlier releases keep their MIT license).
+  Tall grass and 3D moss return, in Advanced graphics > Vegetation.
+  New Frame pacing and latency page: Reflex, Anti-Lag 2 or XeLL and a precise
+  FPS limiter. Each level has its own wind, driving smoke, embers and grass.
+  New Skip intro option and HUD texture override. Hitch and crash fixes.
+  3D particles are held back for now.
   See changelog.txt for details.
 
 Optional frame generation

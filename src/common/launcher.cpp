@@ -337,6 +337,17 @@ const Choice kAlives[] = {{0, "Off"}, {25, "25%"}, {50, "50%"}, {75, "75%"}, {10
 const Choice kDevices[] = {{0, "Auto"}, {1, "Controller"}, {2, "Keyboard and mouse"}};
 const Choice kKeyPlayers[] = {{1, "Player 1"}, {2, "Player 2"}, {3, "Player 3"}, {4, "Player 4"}};
 const Choice kMouseModes[] = {{0, "Off"}, {1, "Left stick (steer)"}, {2, "Right stick (roll, maneuvers)"}};
+// the screenshot key's choices: keys the game leaves free (F2 the FPS counter, F4 ray traced shadows, F5 to F10 the
+// cheats and the sky, F11 the water, Insert the menu); F12 always saves one too
+const Choice kShotKeys[] = {{VK_F3, "F3"},          {VK_SNAPSHOT, "Print Screen"}, {VK_SCROLL, "Scroll Lock"},
+                            {VK_PAUSE, "Pause"},    {VK_HOME, "Home"},             {VK_END, "End"},
+                            {VK_PRIOR, "Page Up"},  {VK_NEXT, "Page Down"},        {VK_DELETE, "Delete"}};
+// the vanilla visuals key's choices: keys the game leaves free, as the screenshot key's
+const Choice kVanillaKeys[] = {{VK_DELETE, "Delete"},  {VK_HOME, "Home"},   {VK_END, "End"},
+                               {VK_PRIOR, "Page Up"},  {VK_NEXT, "Page Down"}, {VK_PAUSE, "Pause"},
+                               {VK_SCROLL, "Scroll Lock"}, {VK_F3, "F3"}};
+const Choice kShotHdrs[] = {{0, "SDR and HDR"}, {1, "HDR only"}, {2, "SDR only"}};
+const Choice kShotHdrFormats[] = {{0, "PNG and JPEG XR"}, {1, "PNG"}, {2, "JPEG XR (lossless)"}};
 const Choice kMice[] = {{50, "50%"}, {75, "75%"}, {100, "100%"}, {150, "150%"}, {200, "200%"}, {300, "300%"}};
 const Choice kLanguages[] = {{1, "English"}, {3, "German (text and voices)"}, {4, "French (text and voices)"},
                              {7, "Korean (text)"}, {8, "Chinese, traditional (text)"}};
@@ -369,7 +380,7 @@ enum Row {
     // CONTROLS
     kCrash, kDevice, kBindings, kFreeCamPage, kKeyPlayer, kMouseMode, kMousePitch, kMouse, kTriggers,
     // DISPLAY
-    kAspect, kDisplayMode, kFpsCounter, kFpsScale, kDiagnostics, kHud, kHudScale, kTargetMarkers, kHudOverride, kShowHud, kRenderRes, kResolution,
+    kAspect, kDisplayMode, kFpsCounter, kFpsScale, kShotKey, kVanillaKey, kShotHdr, kShotHdrFormat, kDiagnostics, kHud, kHudScale, kTargetMarkers, kHudOverride, kShowHud, kRenderRes, kResolution,
     kVsync, kAnimationsRow, kPacingPage,
     // GRAPHICS
     kDumpGame, kDumpCodec, kAntiAlias, kSway, kAliveCam, kAliveMotion, kAliveShake, kDrawDistance, kFov, kModernPage, kFiltering, kTextures,
@@ -500,6 +511,10 @@ const char* Label(int row) {
         case kHudOverride: return "HUD texture override";
         case kHudScale: return "HUD size";
         case kFpsScale: return "FPS counter size";
+        case kShotKey: return "Screenshot key";
+        case kVanillaKey: return "Vanilla visuals key";
+        case kShotHdr: return "HDR screenshots";
+        case kShotHdrFormat: return "HDR screenshot format";
         case kShowHud: return "HUD";
         case kSway: return "Camera sway";
         case kAliveCam: return "Alive camera";
@@ -674,7 +689,7 @@ const char* Note(int row) {
         case kPacksPage: return "Configure meshes, texture processing, materials, normals and parallax.";
         case kMeshes: return "Load matching OBJ and RSM files from meshes\\replacement beside RedSkies.exe.";
         case kDumpMeshes: return "Automatically save original 3D meshes as OBJ files in meshes\\dumps during play. Works with Mesh pack off.";
-        case kTextures: return "Use replacement textures, the modern HUD and fonts. Restart to reload fonts. Save also captures original textures.";
+        case kTextures: return "Use replacement textures, the high quality HUD and fonts. Restart to reload fonts. Save also captures original textures.";
         case kVideoUpscale: return "Cutscenes and stills: bicubic upscaling and deinterlacing instead of a plain stretch.";
         case kDumpSort:
             return "On: dumped textures go into four folders in textures\\dumps by what the game draws with them: "
@@ -718,12 +733,16 @@ const char* Note(int row) {
         case kTargetMarkers: return "Draws the HUD with shaders at your screen's resolution, in the originals' colours: target brackets, pointers and gunsights, the dials and gauges, radar and map frames, map symbols, numerals, weapon icons, the boss meter, the threat arrow and the pause panel. Text and the level maps are drawn sharp from their own textures. Off uses the original sprites or your texture pack.";
         case kHudOverride: return "With the high quality HUD on: On lets a texture pack's (upscaled or PBR) HUD images replace the shader-drawn HUD where the pack has them. Off keeps the shader-drawn HUD.";
         case kShowHud: return "The game's HUD in missions: the radar, gauges, markers and messages. Off hides them for a clean view; the game's menus still show.";
-        case kFpsCounter: return "Frame rate in the corner. F2 shows or hides it until the next level or start; this setting is what each starts with.";
+        case kFpsCounter: return "Frame rate in the corner. F2 in game steps it through full, compact and off, and turns this setting on or off with it.";
         case kHudScale:
             return "Makes the HUD bigger or smaller, every part in its own shape. Gauges, the radar and the score grow "
                    "from their own corner or edge and stay on screen; target brackets, the aim and messages grow where "
                    "they are; centred titles keep their centre. Full-screen pictures and videos keep their size.";
         case kDiagnostics: return "Session logs in logs\\ and the renderer's timing diagnostics. Off writes no logs and skips the timers for a little more speed. Turn it on before reporting a problem.";
+        case kVanillaKey: return "Switches between the original game's visuals and Red Skies' in game, as the button in the menu's top left corner does. Your settings are kept and come back when you switch again.";
+        case kShotKey: return "Saves the picture, without the FPS counter or this menu, in the screenshots folder beside the exe. F12 always does too.";
+        case kShotHdr: return "With HDR on: the SDR PNG is the game's SDR picture; the HDR file is the picture as your HDR screen shows it.";
+        case kShotHdrFormat: return "The HDR picture's file, both lossless: the HDR PNG (_hdr.png) shows as HDR in Chrome and Edge; the JPEG XR (.jxr) in Windows Photos and the Xbox Game Bar. Other viewers show either washed out.";
         case kFpsScale: return "The size of the FPS counter and the on-screen notes (screenshots and the like), on top of your screen's scale.";
         case kDevice: return "Auto: both work, and the controller only vibrates when you used it last.";
         case kKeyPlayer: return "Local multiplayer: Player 2 puts the keyboard and mouse beside controller 1 (player 1).";
@@ -818,6 +837,20 @@ std::string Value(int row) {
         case kFpsScale:
             std::snprintf(b, sizeof b, "%u%%", s.overlay_scale);
             return b;
+        case kShotKey:
+            if (IndexOf(kShotKeys, s.screenshot_key) == 0 && s.screenshot_key != VK_F3) {  // set by hand in the file
+                std::snprintf(b, sizeof b, "%s", kbm::NameOfKey(int(s.screenshot_key)).c_str());
+                return b;
+            }
+            return kShotKeys[IndexOf(kShotKeys, s.screenshot_key)].label;
+        case kVanillaKey:
+            if (IndexOf(kVanillaKeys, s.vanilla_key) == 0 && s.vanilla_key != VK_DELETE) {  // set by hand in the file
+                std::snprintf(b, sizeof b, "%s", kbm::NameOfKey(int(s.vanilla_key)).c_str());
+                return b;
+            }
+            return kVanillaKeys[IndexOf(kVanillaKeys, s.vanilla_key)].label;
+        case kShotHdr: return kShotHdrs[IndexOf(kShotHdrs, s.screenshot_hdr)].label;
+        case kShotHdrFormat: return kShotHdrFormats[IndexOf(kShotHdrFormats, s.screenshot_hdr_format)].label;
         case kShowHud: return free_cam::g_show_hud ? "On" : "Off";
         case kFpsCounter: return fps_overlay::g_show ? "On" : "Off";
         case kDiagnostics: return s.diagnostics ? "On" : "Off";
@@ -899,6 +932,10 @@ void Change(int row, int d) {
         case kHud: s.fit_hud = !s.fit_hud; break;
         case kHudScale: s.hud_scale = std::clamp(s.hud_scale + uint32_t(d * 10), 50u, 200u); break;
         case kFpsScale: s.overlay_scale = std::clamp(s.overlay_scale + uint32_t(d * 25), 50u, 300u); break;
+        case kShotKey: s.screenshot_key = Step(kShotKeys, s.screenshot_key, d); break;
+        case kVanillaKey: s.vanilla_key = Step(kVanillaKeys, s.vanilla_key, d); break;
+        case kShotHdr: s.screenshot_hdr = Step(kShotHdrs, s.screenshot_hdr, d); break;
+        case kShotHdrFormat: s.screenshot_hdr_format = Step(kShotHdrFormats, s.screenshot_hdr_format, d); break;
         case kShowHud: free_cam::g_show_hud = !free_cam::g_show_hud; break;
         case kFpsCounter: fps_overlay::g_show = !fps_overlay::g_show; break;
         case kDiagnostics:
@@ -1178,8 +1215,8 @@ bool g_page_dirty = true;
 bool g_in_game = false;                                 // drawn over the game (Insert), not in the launcher's window
 
 // Format only visible rows, after releasing the renderer's statistics lock.
-enum class Live { Display, Graphics, Generation, Raster, Sky, Water, Effects, Lens, Flight,
-                  Quality, Meshes, Textures, Materials, Surfaces };
+enum class Live { Display, Graphics, GpuFrame, Generation, Raster, Sky, Water, Effects, Particles, Vegetation, Lens,
+                  Flight, Quality, Meshes, Textures, Materials, Surfaces };
 
 std::string LiveValue(Live which) {
     if (!g_in_game) return "Shown in game";
@@ -1207,9 +1244,24 @@ std::string LiveValue(Live which) {
         case Live::Graphics:
             if (!f.vram_budget) return f.gpu[0] ? f.gpu : "Unavailable";
             return SizeText(f.vram_used) + " of " + SizeText(f.vram_budget) + " GPU memory";
-        case Live::Generation:
+        case Live::GpuFrame: {
+            if (f.gpu_frame_ms <= 0) return "Measuring";
+            char b[160];
+            std::snprintf(b, sizeof b, "%.2f ms a frame (%.0f fps if the GPU limits it): own work %.2f ms, between frames %.2f ms",
+                          f.gpu_frame_ms, 1000.0 / f.gpu_frame_ms, f.frame_gpu_ms, std::max(f.gpu_frame_ms - f.frame_gpu_ms, 0.0f));
+            return b;
+        }
+        case Live::Generation: {
             if (!f.generated) return "Inactive";
-            return std::string(f.framegen) + " " + std::to_string(f.generated+1) + "x";
+            std::string g = std::string(f.framegen) + " " + std::to_string(f.generated+1) + "x";
+            // the GPU time between the rendered frames: the generator's in-between frames (with the present)
+            if (f.gpu_frame_ms > 0) {
+                char b[64];
+                std::snprintf(b, sizeof b, " - about %.2f ms a frame", std::max(f.gpu_frame_ms - f.frame_gpu_ms, 0.0f));
+                g += b;
+            }
+            return g;
+        }
         case Live::Raster:
             if (!e.raster) return "Raster inactive";
             add(e.ao, "XeGTAO");
@@ -1239,6 +1291,17 @@ std::string LiveValue(Live which) {
             count(e.lights, "dynamic lights");
             count(e.particles, "soft particle draws");
             ms = e.lights ? f.light_gpu_ms : 0;
+            break;
+        case Live::Particles:
+            count(e.modern_replaced, "game particle draws replaced");
+            count(e.modern_particles, "GPU particles");
+            count(e.effekseer, "Effekseer effects");
+            count(e.debris, "debris particles");
+            ms = f.particles_gpu_ms;
+            break;
+        case Live::Vegetation:
+            add(e.grass, "grass and moss blades");
+            ms = e.grass ? f.grass_gpu_ms : 0;
             break;
         case Live::Lens:
             add(e.blur, "blur");
@@ -1310,7 +1373,7 @@ std::vector<PageOpt> ModernOptions() {
                                    gs.up_w, gs.up_h, gs.up_sdk_size ? " (SDK)" : "");
                      return std::string(b);
                  }, {}, false, true});
-    o.push_back(Steps(nullptr, "Upscaler sharpness", "AMD RCAS sharpening: FSR's own, or with DLSS, XeSS or no upscaler a pass on the final picture.", s.upscaler_sharpness, Range(0, 100, 10), "%u%%", {{0, "Off"}}));
+    o.push_back(Steps(nullptr, "Upscaler sharpness (AMD RCAS)", "AMD RCAS sharpening: FSR's own, or with DLSS, XeSS or no upscaler a pass on the final picture.", s.upscaler_sharpness, Range(0, 100, 10), "%u%%", {{0, "Off"}}));
     o.push_back(Pick(nullptr, "Frame generation", "Needs an upscaler. The generator limits the multiplier to what it supports. FSR uses 2x. Read at start.", s.frame_generation,
                      {{"off", "Off"}, {"auto", "Auto (2x)"}, {"2x", "2x"}, {"3x", "3x"}, {"4x", "4x"}, {"5x", "5x"}, {"6x", "6x"}}));
     o.back().restart = true;
@@ -1318,7 +1381,8 @@ std::vector<PageOpt> ModernOptions() {
                      {{"auto", "Auto"}, {"dlss", "NVIDIA DLSS-G"}, {"fsr", "AMD FSR"}, {"xess", "Intel XeSS-FG"}}));
     o.back().restart = true;
     o.push_back(LiveRow(Live::Generation, "Active generator",
-        "Provider and frame multiplier in use. Frame generation can pause in menus and during loading."));
+        "Provider and frame multiplier in use, and about how much GPU time a rendered frame it costs (the time the GPU "
+        "spends between the game's frames). Frame generation can pause in menus and during loading."));
     // Before device creation Auto exposes both sets of controls. In game
     // the active device determines which controls apply until restart.
     const bool automatic = !g_in_game && s.lighting_mode == "auto";
@@ -1331,10 +1395,10 @@ std::vector<PageOpt> ModernOptions() {
     o.push_back({nullptr, "Active effects", "The current renderer, active effects and measured GPU time during play.",
         [] { auto status = app::RtStatus(); return status.empty() ? std::string("Shown in game") : status; },
         {}, false, true});
-    o.push_back(Toggle(nullptr, automatic ? "Ambient occlusion" : raster ? "XeGTAO ambient occlusion" : "DXR ambient occlusion",
+    o.push_back(Toggle(nullptr, automatic ? "Ambient occlusion (DXR or XeGTAO)" : raster ? "XeGTAO ambient occlusion" : "DXR ambient occlusion",
         "Darken creases and contacts between nearby surfaces.", s.rt_ao));
     o.push_back(Steps(nullptr, "AO strength", "Controls contact shading.", s.rt_ao_strength, Range(0,300,25), "%u%%"));
-    o.push_back(Toggle(nullptr, automatic ? "Indirect lighting" : raster ? "Indirect lighting" : "DXR global illumination",
+    o.push_back(Toggle(nullptr, automatic ? "Indirect lighting (DXR GI or SSILVB)" : raster ? "Indirect lighting (SSILVB, probes, sky IBL)" : "DXR global illumination",
         automatic ? "Enables bounced light. Probe and sky options apply in Raster mode." : raster ? "Master switch for SSILVB, world probes and sky lighting." : "Trace diffuse light bounced from nearby surfaces.", s.rt_gi));
     o.push_back(Steps(nullptr, "Indirect light strength", "Controls the combined bounce light.", s.rt_gi_strength, Range(0,300,25), "%u%%"));
     if (automatic || raster) {
@@ -1342,14 +1406,14 @@ std::vector<PageOpt> ModernOptions() {
         o.push_back(LiveRow(Live::Raster, "Active effects",
             "Raster passes this frame. GPU time covers ambient occlusion, indirect lighting and water reflections."));
         o.push_back(Toggle(nullptr, "World irradiance probes", "Remember sampled lighting in a moving 3D grid. Requires Indirect lighting.", s.raster_probes));
-        o.push_back(Toggle(nullptr, "Dynamic sky IBL", "Light surfaces from the current sky. Requires Indirect lighting and Modern sky.", s.raster_sky_ibl));
+        o.push_back(Toggle(nullptr, "Dynamic sky IBL", "Light surfaces from the current sky. Requires Indirect lighting and Physical sky (Nubis clouds).", s.raster_sky_ibl));
         o.push_back(Toggle(nullptr, "XeGTAO bent normals", "Steer sky and probe samples toward open space. Requires Indirect lighting.", s.raster_bent_normals));
     }
     o.push_back(Steps("Lighting", "AO / GI resolution", "Smaller fractions reduce GPU work.", s.rt_light_divisor, {2,3,4}, "1/%u"));
-    o.push_back(Toggle(nullptr, automatic ? "Sun shadows" : raster ? "Cascaded sun shadows" : "DXR sun shadows",
+    o.push_back(Toggle(nullptr, automatic ? "Sun shadows (DXR or cascaded maps)" : raster ? "Cascaded sun shadows" : "DXR sun shadows",
         automatic ? "Shared by DXR and Raster. F4 toggles sun shadows for both modes." : raster ? "Four stabilized shadow maps cover nearby objects and distant terrain. F4 toggles shadows in both modes." : "Ray traced sun shadows. F4 toggles sun shadows.", s.rt_shadows));
     o.push_back(Steps(nullptr, "Sun shadow strength", "Controls shadow darkness.", s.rt_shadow_strength, Range(0,100,5), "%u%%"));
-    o.push_back(Toggle(nullptr, automatic ? "Soft sun shadows" : raster ? "PCSS soft shadows" : "Soft sun shadows", "Widen the penumbra as the blocker moves away from the receiving surface.", s.rt_soft_shadows));
+    o.push_back(Toggle(nullptr, automatic ? "Soft sun shadows (DXR or PCSS)" : raster ? "PCSS soft shadows" : "DXR soft sun shadows", "Widen the penumbra as the blocker moves away from the receiving surface.", s.rt_soft_shadows));
     o.push_back(Steps(nullptr, "Sun size for shadows", "A larger sun creates softer shadow edges.", s.rt_shadow_sun_size, Range(25,400,25), "%u%%"));
     o.push_back(Steps(nullptr, "Shadow ray bias", "How far each shadow ray starts off the surface. Lower keeps small contact shadows but can speckle; higher cures speckles and acne but can float shadows off their casters.", s.rt_shadow_bias, {25,50,75,100,150,200,300,400}, "%u%%"));
     o.push_back(Steps(nullptr, "Shadow edge filter", "How widely shadow edges are smoothed. 0 shows the raw trace; higher is smoother but can wash out small shadows.", s.rt_shadow_filter, {0,25,50,75,100,150,200}, "%u%%", {{0, "Off"}}));
@@ -1357,9 +1421,9 @@ std::vector<PageOpt> ModernOptions() {
     o.push_back(Steps(nullptr, "Off-screen shadow memory", "Seconds that scenery behind or beside the camera keeps casting shadows into view.", s.rt_shadow_memory, {5,10,20,30,60,120,300}, "%u s"));
     o.push_back(Steps(nullptr, "Off-screen shadow budget", "Millions of triangles kept for off-screen shadow casters. Higher keeps more distant shadows at some GPU memory and build time.", s.rt_shadow_memory_tris, {1,2,3,4,6,8,12,16,24,32}, "%u M"));
     o.push_back(Steps(nullptr, "Foliage shadow detail", "Resolution of the leaf, fence and rigging cut-outs the shadows use. Applies to textures loaded after the change.", s.rt_cutout_detail, {64,128,256,512}, "%u px"));
-    o.push_back(Toggle(nullptr, "Cloud shadows", "Requires Modern sky and sun shadows.", s.cloud_shadows));
-    o.push_back(Toggle("Lighting", automatic ? "Reflections" : raster ? "Water reflections" : "DXR reflections",
-        automatic ? "Enables water reflections. SSSR and planar options apply in Raster mode." : raster ? "Master switch for FidelityFX SSSR and planar reflections. Requires Modern water." : "Trace reflections on water and reflective materials.", s.rt_reflections));
+    o.push_back(Toggle(nullptr, "Cloud shadows", "Requires Physical sky (Nubis clouds) and sun shadows.", s.cloud_shadows));
+    o.push_back(Toggle("Lighting", automatic ? "Reflections (DXR or SSSR + planar)" : raster ? "Water reflections (SSSR + planar)" : "DXR reflections",
+        automatic ? "Enables water reflections. SSSR and planar options apply in Raster mode." : raster ? "Master switch for FidelityFX SSSR and planar reflections. Requires FFT ocean (JONSWAP + shallow water)." : "Trace reflections on water and reflective materials.", s.rt_reflections));
     if (automatic || raster) {
         o.push_back(Toggle("Raster", "FidelityFX SSSR", "Trace reflections in the screen depth buffer. Requires Water reflections.", s.raster_sssr));
         o.push_back(Toggle(nullptr, "Planar reflections", "Mirror opaque geometry across the sea, including when SSSR is off. Requires Water reflections.", s.raster_planar));
@@ -1369,39 +1433,39 @@ std::vector<PageOpt> ModernOptions() {
     o.push_back(Steps("Lighting", "Reflection quality", automatic ? "Adjusts reflection range or screen-space tracing quality." : raster ? "Higher quality gives FidelityFX SSSR more steps to find a hit." : "Higher quality increases ray range and filtering.", s.reflection_quality, {0,1,2}, "%u", {{0,"Low"},{1,"Balanced"},{2,"High"}}));
     o.push_back(Toggle(nullptr, "Anisotropic GGX metals", "Stretch highlights along the grain on mapped metallic surfaces. Requires material maps.", s.anisotropic_ggx));
     if (automatic || !raster) o.push_back(Toggle(nullptr, "Glossy planes", "Increase reflections at grazing angles.", s.glossy_planes));
-    o.push_back(Toggle("Sky", "Modern sky", "A physically based sky with volumetric clouds over the game's sky. F6 in game.", s.modern_sky));
+    o.push_back(Toggle("Sky", "Physical sky (Nubis clouds)", "A physically based atmosphere (Rayleigh and Mie scattering) with Nubis style volumetric clouds over the game's sky. F6 in game.", s.modern_sky));
     o.push_back(LiveRow(Live::Sky, "Active effects",
         "Sky and weather passes used this frame. GPU time covers the sky and atmospheric overlay. Rain runs in post-processing."));
     o.push_back(Pick(nullptr, "Weather", "Auto: each level's own sky sets the clouds, colours and wind. Fixed: the settings below.", s.weather,
                      {{"auto", "Each level's own"}, {"fixed", "Fixed"}}));
     o.push_back(Steps(nullptr, "Cloud coverage", "How much of the sky is under cloud.", s.cloud_coverage, Range(0, 100, 5), "%u%%"));
     o.push_back(Steps(nullptr, "High clouds", "The cirrus and altocumulus above the main clouds.", s.cirrus_coverage, Range(0, 100, 5), "%u%%"));
-    o.push_back(Toggle(nullptr, "Sky dome", "With the modern sky: each level's own painted sky from the game (your texture pack's copy when there is one), laid on the sky as the game lays it, with the modern clouds tinted to match its painted clouds.", s.sky_dome));
-    o.push_back(Steps(nullptr, "Sky dome strength", "How much of the level's painted sky shows over the modern atmosphere, and how far the modern clouds take on its colours.", s.sky_dome_strength, Range(0, 100, 10), "%u%%"));
+    o.push_back(Toggle(nullptr, "Sky dome", "With the physical sky: each level's own painted sky from the game (your texture pack's copy when there is one), laid on the sky as the game lays it, with the Nubis clouds tinted to match its painted clouds.", s.sky_dome));
+    o.push_back(Steps(nullptr, "Sky dome strength", "How much of the level's painted sky shows over the physical atmosphere, and how far the Nubis clouds take on its colours.", s.sky_dome_strength, Range(0, 100, 10), "%u%%"));
     o.push_back(Steps(nullptr, "Cloud base", "The height of the cloud layer's base, about metres.", s.cloud_bottom, Range(500, 4000, 250), "%u"));
     o.push_back(Toggle(nullptr, "Faster clouds", "Traces half of the sky's pixels each frame in a checkerboard and carries the rest over from the last frame: the sky and clouds cost about half the GPU time, for a little softness on fast moving cloud edges.", s.fast_clouds));
     o.push_back(Steps(nullptr, "Cloud top", "The height of the tallest clouds' tops.", s.cloud_top, Range(2000, 9000, 500), "%u"));
-    o.push_back(Toggle(nullptr, "Modern fog", "With the modern sky: haze lit like the sky in place of the game's fog.", s.modern_fog));
-    o.push_back(Toggle(nullptr, "Mountain mist", "With the modern sky and ray tracing: banks of mist on mountains, rock stacks and ridges, found from the level's own shape, and fog in the valleys at night and in grey weather. How much follows each level's weather.", s.terrain_mist));
+    o.push_back(Toggle(nullptr, "Aerial perspective fog", "With the physical sky: haze lit and coloured by the same atmosphere (aerial perspective) in place of the game's fog.", s.modern_fog));
+    o.push_back(Toggle(nullptr, "Mountain mist", "With the physical sky and ray tracing: banks of mist on mountains, rock stacks and ridges, found from the level's own shape, and fog in the valleys at night and in grey weather. How much follows each level's weather.", s.terrain_mist));
     o.push_back(Steps(nullptr, "Mountain mist strength", "", s.terrain_mist_strength, Range(0, 300, 25), "%u%%"));
     o.push_back(Steps(nullptr, "Fog distance", "How far until the world fades out. Game: the level's own, times the draw distance.", s.fog_distance,
                       {0, 5000, 10000, 15000, 20000, 30000, 40000, 60000, 80000, 120000, 200000}, "%u", {{0, "Game"}}));
-    o.push_back(Steps(nullptr, "Light shafts", "With the modern fog: sunlight falls in shafts through the haze where the clouds open.", s.light_shafts, Range(0, 200, 25), "%u%%", {{0, "Off"}}));
-    o.push_back(Steps(nullptr, "Horizon haze", "With the modern fog: haze over the sky above the horizon, as thick as the fog at the horizon itself and thinning out higher up, so the far sea and land fade into the sky with no line. Higher reaches further up the sky; 0% leaves the sky clear.", s.horizon_haze, Range(0, 100, 10), "%u%%"));
-    o.push_back(Toggle("Water", "Modern water", "FFT swells feed a shallow-water simulation around islands. Currents carry foam around obstacles and up beaches. F11 in game.", s.modern_water));
+    o.push_back(Steps(nullptr, "Light shafts", "With the aerial perspective fog: sunlight falls in shafts through the haze where the clouds open.", s.light_shafts, Range(0, 200, 25), "%u%%", {{0, "Off"}}));
+    o.push_back(Steps(nullptr, "Horizon haze", "With the aerial perspective fog: haze over the sky above the horizon, as thick as the fog at the horizon itself and thinning out higher up, so the far sea and land fade into the sky with no line. Higher reaches further up the sky; 0% leaves the sky clear.", s.horizon_haze, Range(0, 100, 10), "%u%%"));
+    o.push_back(Toggle("Water", "FFT ocean (JONSWAP + shallow water)", "Directional JONSWAP spectrum FFT swells feed a shallow-water simulation around islands. Currents carry foam around obstacles and up beaches. F11 in game.", s.modern_water));
     o.push_back(LiveRow(Live::Water, "Active effects",
         "Ocean, reflections and wake segments submitted this frame. GPU time covers water and its reflection pass."));
-    o.push_back(Steps(nullptr, "Wind", "The wind over the modern water, in m/s: sets the size of the waves.", s.water_wind, Range(1, 30, 1), "%u m/s"));
+    o.push_back(Steps(nullptr, "Wind", "The wind over the FFT ocean, in m/s: sets the size of the waves.", s.water_wind, Range(1, 30, 1), "%u m/s"));
     o.push_back(Steps(nullptr, "Choppiness", "How sharp the wave crests are.", s.water_choppiness, Range(0, 200, 10), "%u%%"));
     o.push_back(Steps(nullptr, "Foam", "Whitecaps and foam along the shore.", s.water_foam, Range(0, 100, 10), "%u%%"));
     o.push_back(Toggle(nullptr, "Caustics", "Rippling sunlight on the seabed in the shallows, and a sharper glitter of the sun on the waves.", s.water_caustics));
     o.push_back(Toggle(nullptr, "Spray and wakes", "Spray and wakes from planes and boats low over the sea.", s.water_spray));
-    o.push_back(Steps(nullptr, "Aircraft water wakes", "Surface waves and foam left by nearby fast, low-flying aircraft. Independent of airborne spray; needs modern water.", s.aircraft_water_wake, Range(0, 200, 25), "%u%%", {{0, "Off"}}));
+    o.push_back(Steps(nullptr, "Aircraft water wakes", "Surface waves and foam left by nearby fast, low-flying aircraft. Independent of airborne spray; needs the FFT ocean.", s.aircraft_water_wake, Range(0, 200, 25), "%u%%", {{0, "Off"}}));
     o.push_back(Steps(nullptr, "Flyby wake altitude", "Maximum height above sea in game units. Disturbance fades gradually with altitude.", s.aircraft_wake_height, {5, 10, 15, 20, 25, 30, 40}, "%u"));
     o.push_back(Steps(nullptr, "Sea spray strength", "How much and how high the sea sprays up when you fly low and fast over it, and how wet it gets the lens.", s.spray_strength, Range(0, 400, 25), "%u%%"));
     o.push_back(Toggle(nullptr, "Water on the lens", "Water running off the camera after spray and rain, in place of the game's droplets.", s.lens_water));
     o.push_back(Steps(nullptr, "Lens droplet density", "How many drops gather and run on the lens when it gets wet. 0% leaves only the splash of a soaking.", s.lens_water_density, Range(0, 300, 25), "%u%%"));
-    o.push_back(Toggle("Effects", "Modern boost effect", "Boosting: heat haze behind the plane and a speed blur at full resolution, in place of the game's low resolution shimmer.", s.modern_boost));
+    o.push_back(Toggle("Effects", "Heat haze boost effect", "Boosting: heat haze behind the plane and a speed blur at full resolution, in place of the game's low resolution shimmer.", s.modern_boost));
     o.push_back(LiveRow(Live::Effects, "Active effects",
         "Boost, shockwaves, debris, lights and soft particle draws this frame. GPU time covers lights only."));
     o.push_back(Toggle(nullptr, "Soft particles", "Smoke, fire, explosions, spray, dust and scorch marks are drawn as round puffs with depth instead of flat cards: they fade into the ground, the sea or a plane along their own shape instead of cutting a hard edge, and fade as the camera flies into them.", s.soft_particles));
@@ -1414,6 +1478,47 @@ std::vector<PageOpt> ModernOptions() {
     o.push_back(Toggle(nullptr, "Debris physics", "Fragments and casings bounce off nearby surfaces and each other, drift in wind and aircraft wakes, and splash and sink in the sea. Water spray controls splash visuals.", s.debris_physics));
     o.push_back(Steps(nullptr, "Debris lifetime", "How long new fragments, ejected casings and extra explosion particles last. 1x restores original timing. Higher values can fill the particle pool sooner.", s.debris_lifetime, Range(1, 10, 1), "%ux", {}));
     o.push_back(Steps(nullptr, "Debris amount", "How many sparks, embers and smoke puffs each explosion and fire gives.", s.debris_amount, Range(25, 200, 25), "%u%%", {}));
+    // the particle system (docs/GUIDE.md, Particles): vanilla, enhanced (the Red Skies touches over the game's own),
+    // modern (the GPU particle system drawing the game's effects itself)
+    o.push_back(Pick("Particles", "Particle system", "GPU particles + Effekseer: a GPU particle simulation draws the game's smoke, fire, explosions, dust, spray, sparks and tracers itself (lit, soft, volumetric, blended without sorting errors) and throws off GPU sparks, embers and smoke; Effekseer effects play where an effects\\<family>.efkefc file is present. Enhanced: the game's own particles with the Red Skies touches (soft particles, smoke lighting, explosion debris, shockwaves, 3D particles). Vanilla: the game's particles as they were.", s.particle_system,
+                     {{"modern", "GPU particles + Effekseer"}, {"enhanced", "Enhanced"}, {"vanilla", "Vanilla"}}));
+    o.push_back(LiveRow(Live::Particles, "Active particles",
+        "Game particle draws drawn by the GPU particle system, GPU particles alive, Effekseer effects playing and debris particles this frame."));
+    o.push_back(Pick(nullptr, "Particle quality", "GPU particles: the GPU particles' budget (32k to 512k), how many each effect throws off, and the resolution of the blended smoke.", s.particle_quality,
+                     {{"low", "Low"}, {"medium", "Medium"}, {"high", "High"}, {"ultra", "Ultra"}, {"cinematic", "Cinematic"}}));
+    o.push_back(Toggle(nullptr, "GPU particle simulation", "GPU particles: fire, explosions, sparks and the game's particles throw off GPU simulated sparks, embers, smoke, dust and droplets. Off: only the game's own particles, drawn by the modern system.", s.gpu_particles));
+    o.push_back(Pick(nullptr, "Particle budget", "GPU particles: adaptive eases emission down as the budget fills; fixed lets the newest particles replace the oldest.", s.particle_budget,
+                     {{"adaptive", "Adaptive"}, {"fixed", "Fixed"}}));
+    o.push_back(Steps(nullptr, "Particle draw distance", "GPU particles: how far GPU particles are drawn. The game's own particles keep their own distance.", s.particle_draw_distance, Range(500, 8000, 500), "%u units"));
+    o.push_back(Steps(nullptr, "Volumetric explosions", "GPU particles: fire and explosions drawn as turbulent, glowing volumes; more steps, more detail.", s.volumetric_explosions, Range(0, 4, 1), "%u",
+                      {{0, "Off"}, {1, "Low"}, {2, "Medium"}, {3, "High"}, {4, "Ultra"}}));
+    o.push_back(Steps(nullptr, "Volumetric smoke", "GPU particles: smoke, dust and mist marched as volumes that shade themselves toward the sun.", s.volumetric_smoke, Range(0, 4, 1), "%u",
+                      {{0, "Off"}, {1, "Low"}, {2, "Medium"}, {3, "High"}, {4, "Ultra"}}));
+    o.push_back(Toggle(nullptr, "Particle lighting", "GPU particles: the sun, the sky and nearby fires and explosions light the particles.", s.particle_lighting));
+    o.push_back(Steps(nullptr, "Particle shadows", "GPU particles: how strongly smoke shades itself away from the sun.", s.particle_shadows, Range(0, 4, 1), "%u",
+                      {{0, "Off"}, {1, "Low"}, {2, "Medium"}, {3, "High"}, {4, "Ultra"}}));
+    o.push_back(Toggle(nullptr, "Heat distortion", "GPU particles: the air shimmers over fire and explosions.", s.heat_distortion));
+    o.push_back(Pick(nullptr, "Particle collision", "GPU particles: what GPU sparks, embers, droplets and dust bounce off. Depth: what is on screen. World: the ray traced scene, off screen and behind things too (needs ray tracing; else depth). Hybrid: depth where the screen shows it, the world elsewhere.", s.particle_collision,
+                     {{"depth", "Depth buffer"}, {"hybrid", "Hybrid"}, {"world", "World"}, {"off", "Off"}}));
+    o.push_back(Toggle(nullptr, "Aircraft turbulence", "GPU particles: the planes' wakes stir GPU particles (needs Water and wakes' airflow).", s.particle_turbulence));
+    o.push_back(Toggle(nullptr, "Cloud wisps", "GPU particles: the cloud puffs the game strews round your plane become wisps of cloud streaking past as you fly through them.", s.cloud_wisps));
+    o.push_back(Steps(nullptr, "Cloud wisp amount", "GPU particles: how many cloud wisps appear, as a multiplier of the game's own cloud puffs.", s.cloud_wisp_amount, Range(0, 400, 25), "%u%%", {{0, "None"}}));
+    o.push_back(Toggle(nullptr, "Dynamic cloud wisps", "GPU particles: cloud wisps come more often the faster you fly and while boosting, and thickest inside clouds, mist and smoke; few when slow in clear air. Off: only the amount above.", s.cloud_wisp_dynamic));
+    o.push_back(Steps(nullptr, "Cloud wisp streaks", "GPU particles: how far the cloud wisps draw out along your flight past them (left, right, up, down or straight on), longer the faster. Off: round puffs.", s.cloud_wisp_streaks, Range(0, 300, 25), "%u%%", {{0, "Off"}}));
+    o.push_back(Toggle(nullptr, "Tracer smoke", "GPU particles: tracers leave a thin trail of smoke in the air along their path, wavering and drifting on the wind as it thins.", s.tracer_smoke));
+    o.push_back(Steps(nullptr, "Tracer smoke amount", "GPU particles: how thick the tracers' smoke trails are.", s.tracer_smoke_amount, Range(0, 300, 25), "%u%%", {{0, "None"}}));
+    o.push_back(Steps(nullptr, "Tracer smoke width", "GPU particles: how wide the tracers' smoke trails are.", s.tracer_smoke_width, Range(25, 300, 25), "%u%%"));
+    o.push_back(Steps(nullptr, "Cloud wisp width", "GPU particles: how wide the cloud wisps' streaks are.", s.cloud_wisp_width, Range(25, 200, 25), "%u%%"));
+    o.push_back(Toggle(nullptr, "Environmental interaction", "GPU particles: the level's wind and gusts carry GPU particles, curling turbulence breaks them up and blasts push them away.", s.particle_environment));
+    o.push_back(Pick(nullptr, "Fluid simulation", "GPU particles: big explosions and burning wrecks near you also become a simulated 3D grid of smoke and fire that billows, rises, swirls and drifts with the wind. Selective: one at a time. Full: two, finer. Costs GPU time.", s.fluid_simulation,
+                     {{"off", "Off"}, {"selective", "Selective"}, {"full", "Full"}}));
+    o.push_back(Pick(nullptr, "Particles and upscaling", "GPU particles, with DLSS, FSR or XeSS: Before: smoke, fire volumes, heat haze and fluid smoke are drawn before the upscaler, which smooths their noise over frames (a reactive mask keeps them from smearing); sparks, tracers and flashes stay after it, sharp. After: every particle after the upscaler.", s.particle_upscale,
+                     {{"before", "Before (volumes)"}, {"after", "After"}}));
+    o.push_back(Toggle(nullptr, "Temporal volumes", "GPU particles: the smoke and fire volumes' noise is shifted each frame and blended with the last frames, smoother at the same cost.", s.particle_temporal));
+    o.push_back(Toggle(nullptr, "Effekseer effects", "GPU particles: an Effekseer effect (effects\\<family>.efkefc beside the game: smoke, fire, explosion, dust, mist, water, spark, tracer...) plays in place of that family's particles. Needs the build with Effekseer.", s.effekseer_effects));
+    o.push_back(Toggle(nullptr, "3D particles", "Enhanced: smoke, fire, sparks and glows drawn as lit, moving volumes in place of flat cards.", s.particles_3d));
+    o.push_back(Steps(nullptr, "3D particle strength", "Enhanced: how much of the 3D look.", s.particles_3d_strength, Range(0, 100, 10), "%u%%"));
+    o.push_back(Toggle(nullptr, "Particle diagnostics", "Particle counts in the log every five seconds.", s.particle_diagnostics));
     o.push_back(Toggle("Lens", "Motion blur", "The world blurs with the camera's speed and turns. The plane you follow stays sharp.", s.motion_blur));
     o.push_back(Steps(nullptr, "Motion blur strength", "", s.motion_blur_strength, Range(0, 200, 25), "%u%%"));
     o.push_back(LiveRow(Live::Lens, "Active effects",
@@ -1433,17 +1538,31 @@ std::vector<PageOpt> ModernOptions() {
     o.push_back(Steps(nullptr, "Lens softness", "The picture's edges a little soft, like an old lens; the middle stays sharp.", s.lens_softness, Range(0, 100, 10), "%u%%", {{0, "Off"}}));
     o.push_back(Toggle(nullptr, "Region colour grade", "Each region its own mood: warm tropical Sea Haven, dusty amber Arixo, cool smoggy Chicago, humid green Lost City. Grey weather mutes it.", s.region_grade));
     o.push_back(Steps(nullptr, "Region grade strength", "", s.region_grade_strength, Range(0, 100, 10), "%u%%"));
-    // 3D particles: held back (off, not offered) while their look is reworked
     o.push_back(Toggle(nullptr, "Smoke lighting", "Smoke and dust lit by the sun: bright edges on its side, darker cores, glowing when you look toward the sun. With 3D particles on, those light their smoke themselves.", s.smoke_lighting));
     o.push_back(Pick("Sky", "Rain", "Wet, shiny ground and falling rain, and water on the lens. Auto: in stormy, overcast skies.", s.rain,
                      {{"auto", "Auto (stormy skies)"}, {"on", "Always"}, {"off", "Off"}}));
     o.push_back(Toggle("Flight", "Exhaust heat haze", "The air shimmers behind the planes' engines.", s.exhaust_haze));
     o.push_back(LiveRow(Live::Flight, "Active effects",
         "Heat haze, rendered trail segments and airflow segments tracked this frame. Trails depend on flight and weather."));
-    o.push_back(Toggle(nullptr, "Contrails", "Vapour trails from the wingtips of planes flying through clouds (needs the modern sky's clouds).", s.contrails));
+    o.push_back(Toggle(nullptr, "Contrails", "Vapour trails from the wingtips of planes flying through clouds (needs the Nubis clouds).", s.contrails));
     o.push_back(Toggle(nullptr, "Wingtip vapour", "With contrails: subtle wingtip condensation inside smoke and visible terrain mist as well as clouds. No vapour in clear air or merely because a plane is low over water.", s.vapour_trails));
-    o.push_back(Steps("Sky", "Foliage sway", "Animates cutout vegetation in the wind. 0% is off; 200% doubles the amplitude, subject to a near-camera safety limit.", s.foliage_sway, Range(0, 200, 25), "%u%%", {{0, "Off"}}));
-    o.push_back({nullptr, "Foliage status", "Count of animated vegetation draws in the last frame. Zero is normal when no identified foliage is visible or sway is off.",
+    o.push_back(Toggle("Vegetation", "Grass and moss", "Grow grass on green terrain and moss on rock. Follows normal and LOD model quality, weather, foliage sway and aircraft wakes. No mesh rebuild needed.", s.ground_cover));
+    o.push_back(Toggle(nullptr, "Tall grass", "With grass and moss: real blades of grass on green terrain, bent by the level's wind and gusts, the planes' wakes and explosions, coloured from the ground they grow from.", s.grass_blades));
+    o.push_back(LiveRow(Live::Vegetation, "Active vegetation", "Tall grass and 3D moss blades drawn this frame and their GPU time."));
+    o.push_back(Steps(nullptr, "Grass height", "100% is about 0.5 to 1.1 m.", s.grass_height, {25, 50, 75, 100, 150, 200, 300, 400, 600, 800, 1000, 1200, 1500}, "%u%%"));
+    o.push_back(Steps(nullptr, "Grass density", "100% is 12 blades a clump; past 200% the clumps grow closer together.", s.grass_density, {25, 50, 75, 100, 150, 200, 300, 400, 600, 800}, "%u%%"));
+    o.push_back(Steps(nullptr, "Grass distance", "The farthest blade drawn, in metres.", s.grass_distance, {40, 80, 120, 160, 240, 320, 500, 750, 1000, 1500, 2000, 3000, 4000, 5000, 6000, 8000, 10000}, "%u m"));
+    o.push_back(Steps(nullptr, "Grass coverage", "How fully grass and moss fill the ground the terrain marks as grassy: higher leaves fewer bare gaps, lower only the greenest ground.", s.grass_coverage, {50, 75, 100, 125, 150, 200, 250, 300}, "%u%%"));
+    o.push_back(Steps(nullptr, "Grass thickness", "How wide each blade is. 100% is the natural width; higher fills the ground more, at the same number of blades.", s.grass_width, {25, 50, 75, 100, 150, 200, 300, 400, 500, 600, 800, 1000}, "%u%%"));
+    o.push_back(Toggle(nullptr, "3D moss", "With grass and moss: low, dense cushions of small round leaves on mossy ground and rocks, some in flower, moved by the same wind, wakes and explosions.", s.moss_blades));
+    o.push_back(Steps(nullptr, "Moss height", "100% is about 4 to 10 cm.", s.moss_height, {25, 50, 75, 100, 150, 200, 300, 400, 600, 800, 1000, 1200, 1500}, "%u%%"));
+    o.push_back(Steps(nullptr, "Moss density", "100% is 20 leaves a cushion; past 200% the cushions grow closer together.", s.moss_density, {25, 50, 75, 100, 150, 200, 300, 400, 600, 800}, "%u%%"));
+    o.push_back(Steps(nullptr, "Moss distance", "The farthest cushion drawn, in metres.", s.moss_distance, {10, 25, 50, 100, 150, 200, 300, 400, 500, 750, 1000, 1500, 2000, 3000, 5000, 7500, 10000}, "%u m"));
+    o.push_back(Steps(nullptr, "Moss thickness", "How wide each leaf is. 100% is the natural width.", s.moss_width, {25, 50, 75, 100, 150, 200, 300, 400, 500, 600, 800, 1000}, "%u%%"));
+    o.push_back(Steps(nullptr, "Foliage sway", "Animates grass and cutout vegetation in the wind. 0% is off; 200% doubles the amplitude, subject to a near-camera safety limit.", s.foliage_sway, Range(0, 200, 25), "%u%%", {{0, "Off"}}));
+    o.push_back(Steps(nullptr, "Wind strength", "How hard the wind blows on everything it moves: grass, moss, trees, the sea, smoke, particles and clouds. 100% is the level's own.", s.wind_strength, Range(0, 200, 25), "%u%%", {{0, "Calm"}}));
+    o.push_back(Steps(nullptr, "Wind variation", "How far the wind's direction swings over time and swirls across the ground: one hillside's grass leans another way than the next, and waves sweep through it. 0% is one steady direction.", s.wind_variation, Range(0, 200, 25), "%u%%", {{0, "Steady"}}));
+    o.push_back(Steps(nullptr, "Wind gusts", "How strong and how often gusts sweep through, each from a direction of its own. 0% is no gusts.", s.wind_gusts, Range(0, 200, 25), "%u%%", {{0, "Off"}}));    o.push_back({nullptr, "Foliage status", "Count of animated vegetation draws in the last frame. Zero is normal when no identified foliage is visible or sway is off.",
                  [] {
                      if (!g_in_game) return std::string("Shown in game");
                      if (!app::Get().foliage_sway) return std::string("Off");
@@ -1500,9 +1619,9 @@ std::vector<PageOpt> ModernOptions() {
     o.push_back(Steps(nullptr, "Dynamic light budget", "Maximum selected explosion and glow lights in the full-screen light pass.", s.effect_light_budget, {8, 16, 24, 32, 48}, "%u"));
     o.push_back(Toggle(nullptr, "Adaptive effects budget", "Optional: adjust selected effect workload after sustained measured GPU effect cost. Does not change meshes or DLSS. No guaranteed frame-rate target.", s.adaptive_effects));
     o.push_back(Steps(nullptr, "GPU effects budget", "Target combined measured RT, sky, water and dynamic-light GPU cost, not total frame time.", s.effects_gpu_budget, {4, 6, 8, 10, 12, 16, 20, 24}, "%u ms"));
-    o.push_back(Steps("Flight", "Aircraft effects distance", "Track nearby craft for modern contrails and air wakes. Lower reduces CPU work; distant trails may disappear.", s.effects_distance, {500, 1000, 1500, 2000, 3000}, "%u"));
+    o.push_back(Steps("Flight", "Aircraft effects distance", "Track nearby craft for contrails and air wakes. Lower reduces CPU work; distant trails may disappear.", s.effects_distance, {500, 1000, 1500, 2000, 3000}, "%u"));
     o.push_back(Toggle(nullptr, "Moving scenery airflow", "Allow nearby moving rigid assets outside the unit list to stir the air. Off keeps known aircraft and airship units only.", s.air_asset_wakes));
-    o.push_back(Steps(nullptr, "Atmospheric wake budget", "Maximum local wake capsules shared by clouds, fog banks and particles. Lower reduces shader work.", s.air_wake_budget, {4, 8, 12}, "%u"));
+    o.push_back(Steps(nullptr, "Atmospheric wake budget", "Maximum local wake capsules shared by grass, clouds, fog banks and particles. Lower reduces shader work.", s.air_wake_budget, {4, 8, 12}, "%u"));
     o.push_back(Steps(nullptr, "Vapour and spray budget", "Maximum visible contrail and water spray segments. Lower reduces full-screen shader work.", s.effects_segments, {8, 16, 24, 48, 96}, "%u"));
     o.push_back(Steps("Water", "Shore collection interval", "Collect coastal geometry every N rendered frames, not every draw every frame. Higher reduces CPU work but takes longer to discover newly visible coast.", s.coast_collect_interval, {1, 2, 4, 8}, "%u frames"));
     o.push_back(Toggle(nullptr, "Coastal simulation", "GPU shallow-water currents and persistent foam. Off retains FFT ocean and analytical shoreline breakers.", s.coastal_simulation));
@@ -1615,7 +1734,7 @@ struct Tab {
 const std::vector<Tab>& Tabs() {
     static const std::vector<Tab> t = {
         {"Game", {kGame, kAudioOut, kLanguage, kSubsPage, kSkipIntro, kAddToSteam, kLauncherAtStart, kReset, kQuit}},
-        {"Display", {kDisplayMode, kResolution, kAspect, kVsync, kPacingPage, kDiagnostics}},
+        {"Display", {kDisplayMode, kResolution, kAspect, kVsync, kPacingPage, kShotKey, kVanillaKey, kShotHdr, kShotHdrFormat, kDiagnostics}},
         {"Graphics", {kRenderRes, kModernPage, kAntiAlias, kFiltering, kDrawDistance, kVideoUpscale}},
         {"HUD", {kShowHud, kHud, kHudScale, kTargetMarkers, kHudOverride, kFpsCounter, kFpsScale, kAnimationsRow}},
         {"Camera", {kFov, kSway, kAliveCam, kAliveMotion, kAliveShake, kFreeCamPage}},
@@ -1802,6 +1921,10 @@ std::vector<PageOpt> GameOptions() {
                 o.push_back(LiveRow(Live::Display, "Active output", "Live output resolution, colour format and VSync state."));
             if (r == kRenderRes)
                 o.push_back(LiveRow(Live::Graphics, "GPU memory", "Local video memory in use and the budget Windows grants the game."));
+            if (r == kRenderRes)
+                o.push_back(LiveRow(Live::GpuFrame, "GPU frame",
+                    "The GPU's time for a whole frame and the fps it allows, the game's own work in it, and the time "
+                    "between frames (frame generation's in-between frames, the present, any idle time)."));
             if (r == kCheatTokens) {
                 o.push_back({nullptr, "Campaign missions",
                              "Choose a single-player mission by region. Resume or press Insert to start it. "
@@ -2703,28 +2826,47 @@ void OverlayPad(input::Pad& p) {
     p.connected = connected;
 }
 
-// the Minimize button in the menu panel's top right corner, on every page and tab: true when clicked
-bool DrawMinimizeButton(float scale) {
+// a button in a top corner of the menu panel, on every page and tab: true when clicked. icon 0 a bar (the panel
+// folding down), 1 two arrows (one look and the other)
+bool DrawCornerButton(float scale, const char* label, bool left, int icon) {
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     const float fs = ImGui::GetFontSize(), t = std::max(1.0f, scale);
-    const char* label = "MINIMIZE";
     ImVec2 ts = ImGui::CalcTextSize(label);
     const float h = fs * 1.9f, w = ts.x + fs * 2.8f, m = fs * 0.9f;
-    ImVec2 b(g_panel1.x - m, g_panel0.y + m + h), a(b.x - w, b.y - h);
+    ImVec2 a, b;
+    if (left) a = ImVec2(g_panel0.x + m, g_panel0.y + m), b = ImVec2(a.x + w, a.y + h);
+    else b = ImVec2(g_panel1.x - m, g_panel0.y + m + h), a = ImVec2(b.x - w, b.y - h);
     bool hover = motion.closing < 0 && !g_wait_release && !free_cam::LookHeld() && ImGui::IsMouseHoveringRect(a, b, false);
     ImU32 top = hover ? IM_COL32(170, 40, 28, 245) : IM_COL32(110, 24, 18, 230);
     ImU32 bot = hover ? IM_COL32(96, 18, 12, 245) : IM_COL32(50, 12, 8, 230);
     dl->AddRectFilled(ImVec2(a.x + fs * 0.12f, a.y + fs * 0.15f), ImVec2(b.x + fs * 0.12f, b.y + fs * 0.15f), kShadow, fs * 0.2f);
     dl->AddRectFilledMultiColor(a, b, top, top, bot, bot);
     dl->AddRect(a, b, hover ? kGold : kGoldDim, 0, 0, t * 1.5f);
-    // a bar: the panel folding down
-    float bx = a.x + fs * 0.95f, by = (a.y + b.y) / 2 + fs * 0.25f;
-    dl->AddLine(ImVec2(bx - fs * 0.4f, by), ImVec2(bx + fs * 0.4f, by), hover ? kWhite : kGold, t * 2.5f);
+    const ImU32 ic = hover ? kWhite : kGold;
+    float bx = a.x + fs * 0.95f, my = (a.y + b.y) / 2;
+    if (icon == 0) {
+        float by = my + fs * 0.25f;
+        dl->AddLine(ImVec2(bx - fs * 0.4f, by), ImVec2(bx + fs * 0.4f, by), ic, t * 2.5f);
+    } else {
+        const float r = fs * 0.4f, dy = fs * 0.22f, hd = fs * 0.18f;
+        dl->AddLine(ImVec2(bx - r, my - dy), ImVec2(bx + r, my - dy), ic, t * 1.8f);
+        dl->AddLine(ImVec2(bx + r, my - dy), ImVec2(bx + r - hd, my - dy - hd), ic, t * 1.8f);
+        dl->AddLine(ImVec2(bx - r, my + dy), ImVec2(bx + r, my + dy), ic, t * 1.8f);
+        dl->AddLine(ImVec2(bx - r, my + dy), ImVec2(bx - r + hd, my + dy + hd), ic, t * 1.8f);
+    }
     ImVec2 tp(a.x + fs * 1.8f, (a.y + b.y - ts.y) / 2);
     dl->AddText(ImVec2(tp.x + 1, tp.y + 1), kShadow, label);
     dl->AddText(tp, hover ? kWhite : kGold, label);
     if (hover) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     return hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+}
+
+bool DrawMinimizeButton(float scale) { return DrawCornerButton(scale, "MINIMIZE", false, 0); }
+
+// the vanilla visuals switch, in the panel's top left corner opposite Minimize; its label says what a click gives
+void DrawVanillaButton(float scale) {
+    if (DrawCornerButton(scale, app::VanillaVisuals() ? "RED SKIES VISUALS" : "VANILLA VISUALS", true, 1))
+        app::RequestVanillaToggle();
 }
 
 bool DrawMinimized(float scale) {
@@ -2831,6 +2973,7 @@ void DrawOverlay() {
             DrawBindings(g_game_scale);
         } else {
             DrawTabbedPage(g_game_scale);
+            if (!g_minimized) DrawVanillaButton(g_game_scale);
             if (!g_minimized && DrawMinimizeButton(g_game_scale)) g_minimized = true, g_wait_release = true;
         }
     }

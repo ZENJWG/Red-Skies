@@ -244,9 +244,11 @@ float4 SkyAir(float3 p) {
     float4 result = 0;
     [loop] for (uint k=0; k<min((uint)air_lo.w,12u); ++k)
         result += AirCapsule(p,air_rows[3*k],air_rows[3*k+1],air_rows[3*k+2]);
+    // a plane's passing shows plainly in the cloud and mist: pushed half as far again
+    result.xyz *= 1.4;
     float len = length(result.xyz);
-    result.xyz *= min(1.0,45.0/max(len,.001));
-    result.w = min(result.w,.78);
+    result.xyz *= min(1.0,55.0/max(len,.001));
+    result.w = min(result.w,.85);
     return result;
 }
 float CloudDensityWake(float3 p, bool full) {

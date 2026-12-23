@@ -47,6 +47,7 @@ public:
 
     struct Params {
         ID3D12Resource* sky = nullptr; // current HDR environment, valid for this frame
+        ID3D12Resource* grass = nullptr; // the blades' flag (RGBA8 ground normal and coverage, PIXEL_SHADER_RESOURCE)
         float inv_vp[16];  // inverse jittered, reversed-depth VP, row major
         float vp[16];      // jittered forward View x Projection, for reprojection
         float eye[3];
@@ -62,7 +63,7 @@ public:
         D3D12_GPU_DESCRIPTOR_HANDLE gpu;
         UINT inc;
     };
-    static constexpr uint32_t kViews = 16;  // descriptors Apply writes, in the bound shader visible heap
+    static constexpr uint32_t kViews = 20;  // descriptors Apply writes, in the bound shader visible heap (5 a pass)
 
     // the colour target, in COPY_SOURCE, before Apply
     void CopyColor(ID3D12GraphicsCommandList* cl, ID3D12Resource* colour);

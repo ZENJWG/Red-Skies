@@ -43,9 +43,11 @@ inline float SpeedFactor(float speed, float size) {
 inline float Radius(float size, float age) {
     return std::clamp(size>0 ? size*.75f : 9.f,6.f,65.f)*(1.f+.38f*age);
 }
+// felt at once behind the plane (its downwash and the air it shoves aside), strongest a fifth of a second on,
+// settling over three and a half seconds
 inline float Envelope(float age) {
     auto smooth=[](float a,float b,float x) { float t=std::clamp((x-a)/(b-a),0.f,1.f);return t*t*(3.f-2.f*t); };
-    return smooth(0.f,.18f,age)*(1.f-smooth(1.1f,3.5f,age));
+    return (.4f+.6f*smooth(0.f,.18f,age))*(1.f-smooth(1.1f,3.5f,age));
 }
 // Optional render-observed rigid movers absent from the game's unit list.
 // A shared mesh seen at multiple locations is ambiguous, so never infer velocity
@@ -110,7 +112,19 @@ private:
     std::unordered_map<uint64_t,Entry> entries_;
 };
 // Compact-support kernel: exactly zero outside the capsule. No global sky distortion.
+// a: start, radius; b: the segment, its push out; e: swirl, drag along, clearing, the segment's age (s)
 inline constexpr const char* kKernelHlsl = R"(
+float AirHash(float3 c) {
+    c = frac(c*.1031);
+    c += dot(c,c.yzx+33.33);
+    return frac((c.x+c.y)*c.z);
+}
+float AirNoise(float3 p) {
+    float3 i = floor(p), f = frac(p);
+    f = f*f*(3-2*f);
+    return lerp(lerp(lerp(AirHash(i),AirHash(i+float3(1,0,0)),f.x),lerp(AirHash(i+float3(0,1,0)),AirHash(i+float3(1,1,0)),f.x),f.y),
+                lerp(lerp(AirHash(i+float3(0,0,1)),AirHash(i+float3(1,0,1)),f.x),lerp(AirHash(i+float3(0,1,1)),AirHash(i+float3(1,1,1)),f.x),f.y),f.z);
+}
 float4 AirCapsule(float3 p, float4 a, float4 b, float4 e) {
     float l2 = dot(b.xyz,b.xyz);
     if (l2 < 1e-5 || a.w <= 0) return 0;
@@ -120,15 +134,25 @@ float4 AirCapsule(float3 p, float4 a, float4 b, float4 e) {
     float f = (1-d2)*(1-d2);
     float3 dir = b.xyz*rsqrt(l2);
     float3 radial = r-dir*dot(r,dir);
-    float3 normal = radial/max(length(radial),.01);
+    float rl = length(radial);
+    float3 normal = radial/max(rl,.01);
     float3 side = cross(dir,float3(0,1,0));
     side = dot(side,side) > 1e-4 ? normalize(side) : float3(1,0,0);
-    float swirl = clamp(dot(normal,side)*2,-1,1)*e.x;
+    // turbulence: noise about the wake's own size, rolling on as it ages, so no two stretches of it are alike
+    float3 q = p/max(a.w,1.0)*2.3+e.w*.6;
+    float n1 = AirNoise(q), n2 = AirNoise(q*2.7+5.3), n3 = AirNoise(q*1.9+17.1);
+    float var = .55+.9*(n1*.65+n2*.35);
+    // the wingtip vortices: two cores a wingspan apart, turning against each other (down between them, up outside),
+    // what rolls smoke and cloud into curls behind a plane
+    float span = .42*a.w, core = .16*a.w;
+    float3 r1 = radial-side*span, r2 = radial+side*span;
+    float3 vort = (cross(dir,r1)/(dot(r1,r1)+core*core)-cross(dir,r2)/(dot(r2,r2)+core*core))*a.w*a.w*e.x*.35;
+    // the rim broken into wisps rather than a clean tunnel wall
+    float3 frayed = (float3(n2,n3,n1)-.5)*a.w*.22*saturate(e.x+b.w/a.w);
     // Inverse-advection uses the negative of this displacement. Keep the core
-    // softly cleared, with a small rotating rim rather than a hard tunnel.
-    float3 shift = normal*b.w*saturate(length(radial)/max(.18*a.w,.01))
-                 + cross(dir,radial)*swirl + dir*e.y;
-    return float4(shift*f, f*saturate(e.z));
+    // softly cleared, with a rolling, ragged rim rather than a hard tunnel.
+    float3 shift = (normal*b.w*saturate(rl/max(.18*a.w,.01))+vort+dir*e.y+frayed)*var;
+    return float4(shift*f, f*saturate(e.z)*saturate(.55+.9*n1));
 }
 )";
 } // namespace gpu::airflow

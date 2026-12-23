@@ -53,3 +53,13 @@ shadercache/
 *.rla
 NativeLodAliases.csv
 NativeLodInventory.csv
+
+# Fetched or made by build.bat (Effekseer, NVIDIA Flow, the effect files)
+/vendor/effekseer/
+/vendor/nvflow/
+/effects/*
+# ...but not its source: the projects, their generator scripts and our own textures (build.bat converts them)
+!/effects/README.txt
+!/effects/src/
+!/effects/src/Texture/*.png
+steps.md

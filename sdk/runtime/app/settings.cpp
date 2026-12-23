@@ -35,6 +35,57 @@ Settings& Get() {
 }
 
 namespace {
+// the vanilla visuals: each Red Skies visual setting and its value in the original game's look. Left alone: the
+// output (display, upscaler, frame generation, HDR), the HUD's layout, the controls and the game's options
+#define RS_VANILLA(X)                                                                                                  \
+    X(modern_target_markers, false) X(upscale_videos, false) X(replace_movies, false) X(custom_meshes, false)           \
+    X(custom_textures, false) X(local_materials, false) X(pom, false) X(material_maps, false) X(rt_shadows, false)      \
+    X(rt_ao, false) X(rt_gi, false) X(raster_bent_normals, false) X(raster_ssilvb, false) X(raster_probes, false)      \
+    X(raster_sky_ibl, false) X(raster_sssr, false) X(raster_planar, false) X(anisotropic_ggx, false)                   \
+    X(modern_sky, false) X(motion_blur, false) X(bloom, false) X(lens_flare, false) X(auto_exposure, false)            \
+    X(contrails, false) X(terrain_mist, false) X(god_rays, false) X(particle_system, std::string("vanilla"))           \
+    X(gpu_particles, false) X(heat_distortion, false) X(particle_turbulence, false) X(cloud_wisps, false)              \
+    X(tracer_smoke, false) X(particle_environment, false) X(effekseer_effects, false) X(particles_3d, false)           \
+    X(smoke_lighting, false) X(surface_detail, false) X(film_look, std::string("off")) X(film_grain, 0u)              \
+    X(vignette, 0u) X(region_grade, false) X(lens_softness, 0u) X(shockwaves, false) X(explosion_debris, false)       \
+    X(debris_physics, false) X(light_halos, 0u) X(glossy_planes, false) X(water_caustics, false)                      \
+    X(ground_cover, false) X(grass_blades, false) X(moss_blades, false) X(foliage_sway, 0u) X(air_asset_wakes, false) \
+    X(effect_wake, 0u) X(vapour_trails, false) X(light_shafts, 0u) X(depth_of_field, false)                           \
+    X(rain, std::string("off")) X(exhaust_haze, false) X(soft_particles, false) X(effect_lights, false)               \
+    X(modern_boost, false) X(lens_water, false) X(water_spray, false) X(aircraft_water_wake, 0u)                      \
+    X(coastal_simulation, false) X(coastal_spray, false) X(cloud_shadows, false) X(modern_fog, false)                 \
+    X(draw_distance, 100u) X(rt_reflections, false) X(modern_water, false)
+
+std::atomic<bool> g_vanilla{false}, g_vanilla_asked{false};
+Settings g_own;  // the player's own values of the vanilla visuals' settings while they are on
+
+// s with the player's own values put back: those still at the vanilla value (one changed meanwhile is kept)
+void PutBackOwn(Settings& s) {
+#define RS_BACK(f, v) if (s.f == v) s.f = g_own.f;
+    RS_VANILLA(RS_BACK)
+#undef RS_BACK
+}
+}  // namespace
+
+bool VanillaVisuals() { return g_vanilla.load(); }
+void RequestVanillaToggle() { g_vanilla_asked = true; }
+bool TakeVanillaToggle() { return g_vanilla_asked.exchange(false); }
+
+void SetVanillaVisuals(bool on) {
+    if (on == g_vanilla.load()) return;
+    Settings& s = Get();
+    if (on) {
+#define RS_SET(f, v) g_own.f = s.f, s.f = v;
+        RS_VANILLA(RS_SET)
+#undef RS_SET
+    } else {
+        PutBackOwn(s);
+    }
+    g_vanilla = on;
+    LOGR("visuals: %s", on ? "vanilla" : "Red Skies");
+}
+
+namespace {
 // the defaults, as they were before the settings file first loaded
 struct Defaults {
     bool taken = false;
@@ -72,6 +123,10 @@ void Load() {
     s.fit_hud = t["fit_hud"].value_or(s.fit_hud);
     s.hud_scale = std::clamp(t["hud_scale"].value_or(s.hud_scale), 50u, 200u);
     s.overlay_scale = std::clamp(t["overlay_scale"].value_or(s.overlay_scale), 50u, 300u);
+    s.screenshot_key = std::clamp(t["screenshot_key"].value_or(s.screenshot_key), 1u, 254u);
+    s.vanilla_key = std::clamp(t["vanilla_key"].value_or(s.vanilla_key), 1u, 254u);
+    s.screenshot_hdr = std::min(t["screenshot_hdr"].value_or(s.screenshot_hdr), 2u);
+    s.screenshot_hdr_format = std::min(t["screenshot_hdr_format"].value_or(s.screenshot_hdr_format), 2u);
     s.upscale_videos = t["upscale_videos"].value_or(s.upscale_videos);
     s.replace_movies = t["replace_movies"].value_or(s.replace_movies);
     s.skip_intro = t["skip_intro"].value_or(s.skip_intro);
@@ -179,8 +234,42 @@ void Load() {
     s.god_rays = t["god_rays"].value_or(s.god_rays);
     s.god_rays_strength = std::min(t["god_rays_strength"].value_or(s.god_rays_strength), 200u);
     s.smoke_lighting = t["smoke_lighting"].value_or(s.smoke_lighting);
-    // 3D particles: held back while their look is reworked: off whatever the file says (not offered in the menus)
-    s.particles_3d = false;
+    s.particles_3d = t["particles_3d"].value_or(s.particles_3d);
+    s.particle_system = t["particle_system"].value_or(s.particle_system);
+    if (s.particle_system != "vanilla" && s.particle_system != "enhanced") s.particle_system = "modern";
+    s.particle_quality = t["particle_quality"].value_or(s.particle_quality);
+    if (s.particle_quality != "low" && s.particle_quality != "medium" && s.particle_quality != "ultra" &&
+        s.particle_quality != "cinematic")
+        s.particle_quality = "high";
+    s.gpu_particles = t["gpu_particles"].value_or(s.gpu_particles);
+    s.particle_budget = t["particle_budget"].value_or(s.particle_budget);
+    if (s.particle_budget != "fixed") s.particle_budget = "adaptive";
+    s.volumetric_explosions = std::min(t["volumetric_explosions"].value_or(s.volumetric_explosions), 4u);
+    s.volumetric_smoke = std::min(t["volumetric_smoke"].value_or(s.volumetric_smoke), 4u);
+    s.particle_lighting = t["particle_lighting"].value_or(s.particle_lighting);
+    s.particle_shadows = std::min(t["particle_shadows"].value_or(s.particle_shadows), 4u);
+    s.heat_distortion = t["heat_distortion"].value_or(s.heat_distortion);
+    s.particle_collision = t["particle_collision"].value_or(s.particle_collision);
+    if (s.particle_collision != "off" && s.particle_collision != "depth" && s.particle_collision != "world")
+        s.particle_collision = "hybrid";
+    s.particle_turbulence = t["particle_turbulence"].value_or(s.particle_turbulence);
+    s.cloud_wisps = t["cloud_wisps"].value_or(s.cloud_wisps);
+    s.cloud_wisp_streaks = std::min(t["cloud_wisp_streaks"].value_or(s.cloud_wisp_streaks), 300u);
+    s.cloud_wisp_width = std::clamp(t["cloud_wisp_width"].value_or(s.cloud_wisp_width), 25u, 200u);
+    s.cloud_wisp_amount = std::min(t["cloud_wisp_amount"].value_or(s.cloud_wisp_amount), 400u);
+    s.cloud_wisp_dynamic = t["cloud_wisp_dynamic"].value_or(s.cloud_wisp_dynamic);
+    s.tracer_smoke = t["tracer_smoke"].value_or(s.tracer_smoke);
+    s.tracer_smoke_amount = std::min(t["tracer_smoke_amount"].value_or(s.tracer_smoke_amount), 300u);
+    s.tracer_smoke_width = std::clamp(t["tracer_smoke_width"].value_or(s.tracer_smoke_width), 25u, 300u);
+    s.particle_environment = t["particle_environment"].value_or(s.particle_environment);
+    s.fluid_simulation = t["fluid_simulation"].value_or(s.fluid_simulation);
+    if (s.fluid_simulation != "selective" && s.fluid_simulation != "full") s.fluid_simulation = "off";
+    s.particle_upscale = t["particle_upscale"].value_or(s.particle_upscale);
+    if (s.particle_upscale != "after") s.particle_upscale = "before";
+    s.particle_temporal = t["particle_temporal"].value_or(s.particle_temporal);
+    s.effekseer_effects = t["effekseer_effects"].value_or(s.effekseer_effects);
+    s.particle_diagnostics = t["particle_diagnostics"].value_or(s.particle_diagnostics);
+    s.particle_draw_distance = std::clamp(t["particle_draw_distance"].value_or(s.particle_draw_distance), 250u, 8000u);
     s.particles_3d_strength = std::min(t["particles_3d_strength"].value_or(s.particles_3d_strength), 100u);
     s.surface_detail = t["surface_detail"].value_or(s.surface_detail);
     s.surface_detail_strength = std::min(t["surface_detail_strength"].value_or(s.surface_detail_strength), 200u);
@@ -203,14 +292,22 @@ void Load() {
     s.glossy_planes = t["glossy_planes"].value_or(s.glossy_planes);
     s.water_caustics = t["water_caustics"].value_or(s.water_caustics);
     s.ground_cover = t["ground_cover"].value_or(s.ground_cover);
-    // grass_blades and moss_blades: shelved, off whatever the file says (not in the launcher for now)
+    s.grass_blades = t["grass_blades"].value_or(s.grass_blades);
+    s.moss_blades = t["moss_blades"].value_or(s.moss_blades);
     s.grass_height = std::clamp(t["grass_height"].value_or(s.grass_height), 25u, 1500u);
     s.grass_density = std::clamp(t["grass_density"].value_or(s.grass_density), 25u, 800u);
-    s.grass_distance = std::clamp(t["grass_distance"].value_or(s.grass_distance), 40u, 1000u);
+    s.grass_distance = std::clamp(t["grass_distance"].value_or(s.grass_distance), 40u, 10000u);
+    s.grass_width = std::clamp(t["grass_width"].value_or(s.grass_width), 25u, 1000u);
     s.moss_height = std::clamp(t["moss_height"].value_or(s.moss_height), 25u, 1500u);
     s.moss_density = std::clamp(t["moss_density"].value_or(s.moss_density), 25u, 800u);
-    s.moss_distance = std::clamp(t["moss_distance"].value_or(s.moss_distance), 10u, 500u);
+    s.moss_distance = std::clamp(t["moss_distance"].value_or(s.moss_distance), 10u, 10000u);
+    s.moss_width = std::clamp(t["moss_width"].value_or(s.moss_width), 25u, 1000u);
+    s.grass_debug = t["grass_debug"].value_or(s.grass_debug);
     s.foliage_sway = std::min(t["foliage_sway"].value_or(s.foliage_sway), 200u);
+    s.wind_strength = std::min(t["wind_strength"].value_or(s.wind_strength), 200u);
+    s.wind_variation = std::min(t["wind_variation"].value_or(s.wind_variation), 200u);
+    s.wind_gusts = std::min(t["wind_gusts"].value_or(s.wind_gusts), 200u);
+    s.grass_coverage = std::clamp(t["grass_coverage"].value_or(s.grass_coverage), 50u, 300u);
     s.air_asset_wakes = t["air_asset_wakes"].value_or(s.air_asset_wakes);
     s.air_wake_budget = std::clamp(t["air_wake_budget"].value_or(s.air_wake_budget), 4u, 12u);
     s.effect_wake = std::min(t["effect_wake"].value_or(s.effect_wake), 200u);
@@ -301,6 +398,7 @@ void Load() {
 
 void ResetToDefaults(const std::vector<std::string>& keep) {
     if (!g_defaults.taken) return;
+    g_vanilla = false;
     Settings& s = Get();
     Settings d = g_defaults.settings;
     d.game_path = s.game_path;
@@ -318,8 +416,7 @@ void ResetToDefaults(const std::vector<std::string>& keep) {
 
 namespace {
 
-toml::table Table() {
-    const Settings& s = Get();
+toml::table Table(const Settings& s) {
     toml::table t{{"display_mode", kModes[uint32_t(s.display_mode)]},
                   {"width", int64_t(s.width)},
                   {"height", int64_t(s.height)},
@@ -334,6 +431,10 @@ toml::table Table() {
                   {"fit_hud", s.fit_hud},
                   {"hud_scale", int64_t(s.hud_scale)},
                   {"overlay_scale", int64_t(s.overlay_scale)},
+                  {"screenshot_key", int64_t(s.screenshot_key)},
+                  {"vanilla_key", int64_t(s.vanilla_key)},
+                  {"screenshot_hdr", int64_t(s.screenshot_hdr)},
+                  {"screenshot_hdr_format", int64_t(s.screenshot_hdr_format)},
                   {"upscale_videos", s.upscale_videos},
                   {"replace_movies", s.replace_movies},
                   {"skip_intro", s.skip_intro},
@@ -441,6 +542,32 @@ toml::table Table() {
                   {"god_rays_strength", s.god_rays_strength},
                   {"smoke_lighting", s.smoke_lighting},
                   {"particles_3d", s.particles_3d},
+                  {"particle_system", s.particle_system},
+                  {"particle_quality", s.particle_quality},
+                  {"gpu_particles", s.gpu_particles},
+                  {"particle_budget", s.particle_budget},
+                  {"volumetric_explosions", int64_t(s.volumetric_explosions)},
+                  {"volumetric_smoke", int64_t(s.volumetric_smoke)},
+                  {"particle_lighting", s.particle_lighting},
+                  {"particle_shadows", int64_t(s.particle_shadows)},
+                  {"heat_distortion", s.heat_distortion},
+                  {"particle_collision", s.particle_collision},
+                  {"particle_turbulence", s.particle_turbulence},
+                  {"cloud_wisps", s.cloud_wisps},
+                  {"cloud_wisp_streaks", int64_t(s.cloud_wisp_streaks)},
+                  {"cloud_wisp_width", int64_t(s.cloud_wisp_width)},
+                  {"cloud_wisp_amount", int64_t(s.cloud_wisp_amount)},
+                  {"cloud_wisp_dynamic", s.cloud_wisp_dynamic},
+                  {"tracer_smoke", s.tracer_smoke},
+                  {"tracer_smoke_amount", int64_t(s.tracer_smoke_amount)},
+                  {"tracer_smoke_width", int64_t(s.tracer_smoke_width)},
+                  {"particle_environment", s.particle_environment},
+                  {"fluid_simulation", s.fluid_simulation},
+                  {"particle_upscale", s.particle_upscale},
+                  {"particle_temporal", s.particle_temporal},
+                  {"effekseer_effects", s.effekseer_effects},
+                  {"particle_diagnostics", s.particle_diagnostics},
+                  {"particle_draw_distance", s.particle_draw_distance},
                   {"particles_3d_strength", int64_t(s.particles_3d_strength)},
                   {"surface_detail", s.surface_detail},
                   {"surface_detail_strength", s.surface_detail_strength},
@@ -469,11 +596,18 @@ toml::table Table() {
                   {"grass_height", int64_t(s.grass_height)},
                   {"grass_density", int64_t(s.grass_density)},
                   {"grass_distance", int64_t(s.grass_distance)},
+                  {"grass_width", int64_t(s.grass_width)},
                   {"moss_blades", s.moss_blades},
                   {"moss_height", int64_t(s.moss_height)},
                   {"moss_density", int64_t(s.moss_density)},
                   {"moss_distance", int64_t(s.moss_distance)},
+                  {"moss_width", int64_t(s.moss_width)},
+                  {"grass_debug", s.grass_debug},
                   {"foliage_sway", int64_t(s.foliage_sway)},
+                  {"wind_strength", int64_t(s.wind_strength)},
+                  {"wind_variation", int64_t(s.wind_variation)},
+                  {"wind_gusts", int64_t(s.wind_gusts)},
+                  {"grass_coverage", int64_t(s.grass_coverage)},
                   {"effect_wake", int64_t(s.effect_wake)},
                   {"air_wake_budget", int64_t(s.air_wake_budget)},
                   {"air_asset_wakes", s.air_asset_wakes},
@@ -541,14 +675,17 @@ void Save() {
     std::filesystem::path tmp = File();
     tmp += ".tmp";
     std::ofstream f(tmp);
-    f << Table() << "\n";
+    // the player's own settings, also while the vanilla visuals stand in for them
+    Settings own = Get();
+    if (g_vanilla.load()) PutBackOwn(own);
+    f << Table(own) << "\n";
     f.close();
     if (f) MoveFileExW(tmp.c_str(), File().c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 }
 
 void LogSettings() {
     std::ostringstream text;
-    text << Table();
+    text << Table(Get());
     std::istringstream lines(text.str());
     LOGR("Settings:");
     for (std::string line; std::getline(lines, line);)

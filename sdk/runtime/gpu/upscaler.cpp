@@ -405,13 +405,16 @@ public:
         sl::Resource out(sl::ResourceType::eTex2d, in.output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         sl::Extent re{0, 0, in.render_w, in.render_h};
         sl::Extent oe{0, 0, in.out_w, in.out_h};
+        sl::Resource reactive(sl::ResourceType::eTex2d, in.reactive, kRead);
         sl::ResourceTag tags[] = {
             sl::ResourceTag(&color, sl::kBufferTypeScalingInputColor, sl::ResourceLifecycle::eValidUntilEvaluate, &re),
             sl::ResourceTag(&depth, sl::kBufferTypeDepth, sl::ResourceLifecycle::eValidUntilEvaluate, &re),
             sl::ResourceTag(&motion, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilEvaluate, &re),
             sl::ResourceTag(&out, sl::kBufferTypeScalingOutputColor, sl::ResourceLifecycle::eValidUntilEvaluate, &oe),
+            // the effects drawn before the upscale (smoke, fire volumes): DLSS leans on this frame's colour there
+            sl::ResourceTag(&reactive, sl::kBufferTypeBiasCurrentColorHint, sl::ResourceLifecycle::eValidUntilEvaluate, &re),
         };
-        if (g_sl.tag(*token, view, tags, 4, in.cl) != sl::Result::eOk) return false;
+        if (g_sl.tag(*token, view, tags, in.reactive ? 5u : 4u, in.cl) != sl::Result::eOk) return false;
         const sl::BaseStructure* inputs[] = {&view};
         sl::Result r = g_sl.evaluate(sl::kFeatureDLSS, *token, inputs, 1, in.cl);
         if (r != sl::Result::eOk) {
@@ -648,7 +651,8 @@ public:
         d.depth = ffxApiGetResourceDX12(in.depth, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
         d.motionVectors = ffxApiGetResourceDX12(in.motion, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
         d.exposure = ffxApiGetResourceDX12(nullptr);
-        d.reactive = ffxApiGetResourceDX12(nullptr);
+        d.reactive = in.reactive ? ffxApiGetResourceDX12(in.reactive, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ)
+                                 : ffxApiGetResourceDX12(nullptr);
         d.transparencyAndComposition = ffxApiGetResourceDX12(nullptr);
         d.output = ffxApiGetResourceDX12(in.output, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
         float sx, sy;
@@ -713,7 +717,8 @@ public:
         xess_d3d12_init_params_t p{};
         p.outputResolution = {d.out_w, d.out_h};
         p.qualitySetting = Quality(d.quality);
-        p.initFlags = XESS_INIT_FLAG_INVERTED_DEPTH | XESS_INIT_FLAG_LDR_INPUT_COLOR;
+        // the responsive pixel mask: the effects drawn before the upscale (UpscaleInputs::reactive, always given)
+        p.initFlags = XESS_INIT_FLAG_INVERTED_DEPTH | XESS_INIT_FLAG_LDR_INPUT_COLOR | XESS_INIT_FLAG_RESPONSIVE_PIXEL_MASK;
         xess_result_t r = init(u->ctx_, &p);
         if (r != XESS_RESULT_SUCCESS) {
             LOGW("XeSS: init failed (%d)", int(r));
@@ -731,10 +736,12 @@ public:
     const char* Name() const override { return name_.c_str(); }
 
     bool Evaluate(const UpscaleInputs& in) override {
+        if (!in.reactive) return false;  // made with the responsive pixel mask: it needs one
         xess_d3d12_execute_params_t e{};
         e.pColorTexture = in.color;
         e.pVelocityTexture = in.motion;
         e.pDepthTexture = in.depth;
+        e.pResponsivePixelMaskTexture = in.reactive;  // made with XESS_INIT_FLAG_RESPONSIVE_PIXEL_MASK: one each frame
         e.pOutputTexture = in.output;
         float sx, sy;
         JitterSign(sx, sy);

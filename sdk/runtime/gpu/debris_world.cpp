@@ -50,7 +50,6 @@ Vec Flow(const airflow::Volume& air,Vec wind,Vec p) {
     }
     return flow;
 }
-Vec Wind(const Scene& s,Vec p) { return Flow(s.air,s.wind,p); }
 struct Hit { float t=1.00001f; Vec n,velocity,at; };
 void Sweep(const Mesh& mesh,Vec from,Vec to,float dt,Hit& hit) {
     // In the moving surface's frame, sweep against its most recent pose.
@@ -148,7 +147,7 @@ Vec Eject(Vec p,Vec v) {
         // Keep the authored sideways throw. Supply missing forward momentum
         // only when the game did not already include it.
         float speed=Length(m->velocity);
-        if (speed>3) v=v+m->velocity*std::clamp(.92f-Dot(v,m->velocity)/(speed*speed),0.f,1.f);
+        if (speed>3) v=v+m->velocity*std::clamp(.98f-Dot(v,m->velocity)/(speed*speed),0.f,1.f);
     }
     return v;
 }
@@ -163,6 +162,15 @@ bool Sea() {
     return s && s->sea;
 }
 
+bool OpenWater(Vec p) {
+    auto s=current.load();
+    if (!s) return true;
+    Hit h;
+    const Vec from{p.x,std::max(p.y,0.f)+8,p.z},to{p.x,std::min(p.y,0.f)-1.5f,p.z};
+    for (const auto& mesh:s->meshes) Sweep(mesh,from,to,0,h);
+    return !(h.t<=1 && h.at.y>-.75f);
+}
+
 bool Step(Vec from,Vec& to,Vec& velocity,float dt,Kind kind,uint32_t id) {
     auto s=current.load();
     if (!s || !(dt>0 && dt<=.2f) || !(Dot(from,from)<1e12f && Dot(to,to)<1e12f && Dot(velocity,velocity)<1e8f)) return false;
@@ -174,8 +182,11 @@ bool Step(Vec from,Vec& to,Vec& velocity,float dt,Kind kind,uint32_t id) {
         Vec sink{0,casing?-.8f:-1.65f,0};
         v=sink+(v-sink)*std::exp(-dt*9);
     } else {
-        Vec rel=Wind(*s,from)-v;
-        float drag=casing ? .36f+.005f*Length(rel) : kind==Kind::Spark ? .65f : .045f;
+        // casings, fragments and sparks are heavy for their size: braked by still air, not carried by the wind or
+        // the planes' wakes (the wakes' push and swirl, tuned for smoke and cloud, flung casings back past the camera)
+        Vec rel=Vec{0,0,0}-v;
+        // a casing drops away under its aircraft and falls behind it over a second or so
+        float drag=casing ? .1f+.0022f*Length(rel) : kind==Kind::Spark ? .65f : .045f;
         v=v+rel*std::min(.8f,drag*dt);
     }
     to=from+v*dt;

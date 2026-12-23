@@ -3,7 +3,7 @@
 cmake_minimum_required(VERSION 3.25)
 # the release version: the launcher shows it;
 # tools/make_release.ps1 packs this version
-project(crimsonskies VERSION 1.25.0 LANGUAGES C CXX)
+project(crimsonskies VERSION 1.27.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -42,6 +42,7 @@ add_xbe_image(RedSkies default.xbe game.toml ${GAME_PARTITIONS} game)
 
 # the pre-game launcher (src/common/launcher.cpp) draws with ImGui on Direct3D 11, before the game's window
 target_sources(RedSkies PRIVATE ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp)
+set_source_files_properties(${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp PROPERTIES COMPILE_OPTIONS "-w")
 target_link_libraries(RedSkies PRIVATE d3d11 comdlg32 winhttp bcrypt shell32)
 target_compile_definitions(RedSkies PRIVATE CS_VERSION="${PROJECT_VERSION}")
 target_sources(RedSkies PRIVATE vendor/bc7enc/bc7enc.cpp)
@@ -56,6 +57,32 @@ target_link_libraries(RedSkies PRIVATE rl_achievements)
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/subtitles)
     add_custom_command(TARGET RedSkies POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_CURRENT_SOURCE_DIR}/subtitles" "$<TARGET_FILE_DIR:RedSkies>/subtitles")
+endif()
+# Effekseer 1.8 for the modern particle system's effect files (sdk/runtime/gpu/effekseer_layer.cpp): build.bat fetches
+# and builds it into vendor/effekseer/install (Release, the DLL runtime); without it the GPU particles draw every effect
+set(EFFEKSEER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/vendor/effekseer/install)
+if(EXISTS ${EFFEKSEER_DIR}/lib/Effekseer.lib AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+    # its headers from its source tree: the installed DX12 renderer's include one another by paths of that tree
+    set(EFFEKSEER_SRC ${CMAKE_CURRENT_SOURCE_DIR}/vendor/effekseer/src/Dev/Cpp)
+    if(EXISTS ${EFFEKSEER_SRC}/Effekseer/Effekseer.h)
+        target_include_directories(RedSkies SYSTEM PRIVATE ${EFFEKSEER_SRC}/Effekseer ${EFFEKSEER_SRC}/EffekseerRendererDX12
+            ${EFFEKSEER_SRC}/EffekseerRendererLLGI ${EFFEKSEER_SRC}/EffekseerRendererCommon)
+    else()
+        target_include_directories(RedSkies SYSTEM PRIVATE ${EFFEKSEER_DIR}/include)
+    endif()
+    target_link_libraries(RedSkies PRIVATE
+        ${EFFEKSEER_DIR}/lib/EffekseerRendererDX12.lib ${EFFEKSEER_DIR}/lib/EffekseerRendererLLGI.lib
+        ${EFFEKSEER_DIR}/lib/LLGI.lib ${EFFEKSEER_DIR}/lib/EffekseerRendererCommon.lib ${EFFEKSEER_DIR}/lib/Effekseer.lib
+        d3d12 dxgi d3dcompiler)
+    target_compile_definitions(RedSkies PRIVATE XBE_HAVE_EFFEKSEER=1)
+    message(STATUS "Effekseer: found in ${EFFEKSEER_DIR}")
+else()
+    message(STATUS "Effekseer: not found (build.bat fetches it): the modern particles play no effect files")
+endif()
+# the modern particle system's effect files (effects/<family>.efkefc), beside the exe
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/effects)
+    add_custom_command(TARGET RedSkies POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/effects" "$<TARGET_FILE_DIR:RedSkies>/effects")
 endif()
 
 # Local refinement scripts only. Never stage generated game assets or model weights.

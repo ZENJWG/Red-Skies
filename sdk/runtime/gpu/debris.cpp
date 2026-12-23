@@ -48,7 +48,7 @@ void Direction(float (&d)[3], float a, float b, float lift) {
 }
 }  // namespace
 
-void Debris::Burst(const float pos[3], float size, const float col[3], uint32_t id, float strength) {
+void Debris::Burst(const float pos[3], float size, const float col[3], uint32_t id, float strength, bool smoke) {
     if (strength <= 0) return;
     const float S = std::clamp(size, 20.0f, 260.0f);
     bursts_++;
@@ -97,7 +97,7 @@ void Debris::Burst(const float pos[3], float size, const float col[3], uint32_t 
         p.src = id;
         Add(p);
     }
-    for (int i = 0, n = count(10); i < n; i++) {
+    for (int i = 0, n = smoke ? count(10) : 0; i < n; i++) {
         Part p{};
         float d[3];
         Direction(d, Rand(), Rand(), 0.25f);

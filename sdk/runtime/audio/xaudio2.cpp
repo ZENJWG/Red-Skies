@@ -41,9 +41,9 @@ std::atomic<bool> g_mode_changed{false};
 // XAudio2 stops for good once its device goes (unplugged, an HDMI display changing mode)
 struct DeviceWatch : IXAudio2EngineCallback {
     std::atomic<bool> lost{false};
-    void STDMETHODCALLTYPE OnProcessingPassStart() override {}
-    void STDMETHODCALLTYPE OnProcessingPassEnd() override {}
-    void STDMETHODCALLTYPE OnCriticalError(HRESULT) override { lost = true; }
+    void STDMETHODCALLTYPE OnProcessingPassStart() noexcept override {}
+    void STDMETHODCALLTYPE OnProcessingPassEnd() noexcept override {}
+    void STDMETHODCALLTYPE OnCriticalError(HRESULT) noexcept override { lost = true; }
 };
 DeviceWatch g_device;
 

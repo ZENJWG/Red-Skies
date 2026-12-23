@@ -71,6 +71,7 @@ const char* kCommonTail = R"(    float4 spread[4];
     float4 mesh_depth;
     float4 alpha_distance;
     float4 pvol[17];
+    float4 windv[2];  // DrawConstants::wind
 };
 // Perspective-scaled foliage motion, shared by guest vertex programs and fixed-function vertices.
 // Cap the screen displacement close to the camera, so near cards cannot tear across the view.
@@ -86,7 +87,15 @@ static float2 FoliageShift(float4 clip, float3 local, float u) {
     float ph = dot(local, float3(0.11, 0.05, 0.09)) + sway.w;
     float t = sway.y;
     float d = sin(t * 0.45 + ph * 0.3) * 0.5 + sin(t * 1.4 + ph) * 0.35 + sin(t * 3.3 + ph * 2.3) * 0.15;
-    float2 shift = sway.x * float2(d, 0.18 * sin(t * 2.1 + ph * 3.1));
+    // downwind on screen (the wind's direction there, turned a little per tree and over time by the variation), with
+    // the gusts swelling it and a slow surge passing from tree to tree
+    float var = windv[0].w;
+    float2 sd = windv[1].zw;
+    sd = dot(sd, sd) > 0.0025 ? normalize(sd) : float2(1, 0);
+    float turn = var * 0.5 * sin(t * 0.07 + sway.w * 1.9);
+    sd = float2(sd.x * cos(turn) - sd.y * sin(turn), sd.x * sin(turn) + sd.y * cos(turn));
+    float env = (1.0 + windv[1].x * 0.7) * (1.0 + 0.35 * var * sin(t * 0.19 + sway.w * 2.3));
+    float2 shift = sway.x * env * (sd * (d + 0.25) + float2(-sd.y, sd.x) * 0.18 * sin(t * 2.1 + ph * 3.1));
     float limit = clip.w * 0.025;
     return weight * clamp(shift, -limit, limit);
 }
@@ -535,8 +544,16 @@ float3 groundCover(float3 col, float3 albedo, float3 P, float fog) {
 
     float time = wake[70].x;
     float2 windDir = float2(cos(wake[69].w),sin(wake[69].w));  // the level's wind (gpu/wind.h)
+    // swirled across the ground by broad eddies drifting downwind (wind_variation), as the tall grass
+    {
+        float2 q = P.xz*.0045-windDir*wake[70].y*.0045*time;
+        float a = (.55*sin(q.x*1.3+sin(q.y*.9+time*.05)*1.7)+.35*sin(q.y*1.9-q.x*.7+time*.031))*.8*windv[0].w;
+        windDir = float2(windDir.x*cos(a)-windDir.y*sin(a),windDir.x*sin(a)+windDir.y*cos(a));
+    }
+    // waves running downwind through it, the sweep a meadow shows
     float gust = .69+.19*sin(dot(P.xz,float2(.49,.28))-time*.9)
                     +.12*sin(dot(P.xz,float2(-1.36,2.32))-time*1.6);
+    gust *= 1+(.12+.18*saturate(windv[0].w))*sin(dot(P.xz,windDir)*.32-time*(1.1+wake[70].y*.1));
     float4 wakeForce = WakeAt(P);
     float2 bend = (windDir*gust*(wake[70].y*.038)+wakeForce.xz*.095)*wake[70].z;
     float flatten = saturate((abs(wakeForce.y)*.05+wakeForce.w)*wake[70].z);
@@ -1186,6 +1203,18 @@ float4 hudArt(float2 uv, uint id) {
 )";
 
 // texture shader stage i, per its mode
+// PixelKey::env_block at stage i: the cube's mean colour (its last mip on all six faces) for a base pass, else the
+// texel through envpick with env_sel; empty for any other stage
+std::string EnvBlockSample(const PixelKey& k, int i, const std::string& dir) {
+    if ((k.env_block & kEnvStageMask) != uint32_t(i) + 1) return {};
+    if (k.env_block & kEnvOpaque)
+        return F("((tex%d.SampleLevel(smp%d, float3(1,0,0), 16) + tex%d.SampleLevel(smp%d, float3(-1,0,0), 16) + "
+                 "tex%d.SampleLevel(smp%d, float3(0,1,0), 16) + tex%d.SampleLevel(smp%d, float3(0,-1,0), 16) + "
+                 "tex%d.SampleLevel(smp%d, float3(0,0,1), 16) + tex%d.SampleLevel(smp%d, float3(0,0,-1), 16)) / 6)",
+                 i, i, i, i, i, i, i, i, i, i, i, i);
+    return F("envpick(tex%d.Sample(smp%d, %s), %s)", i, i, dir.c_str(), dir.c_str());
+}
+
 std::string TexFetch(const PixelKey& k, int i) {
     uint32_t mode = (k.tex_modes >> (i * 5)) & 0x1F;
     const TexInfo& t = k.tex[i];
@@ -1209,6 +1238,7 @@ std::string TexFetch(const PixelKey& k, int i) {
     };
     auto cube = [&](const std::string& dir) {
         if ((k.env & kEnvStageMask) == uint32_t(i) + 1) return F("envpick(tex%d.Sample(smp%d, %s), %s)", i, i, dir.c_str(), dir.c_str());
+        if (std::string b = EnvBlockSample(k, i, dir); !b.empty()) return b;
         std::string c = Hooks().Cube(t, i, dir);
         return c.empty() ? F("tex%d.Sample(smp%d, %s)", i, i, dir.c_str()) : c;
     };
@@ -2815,7 +2845,8 @@ float4 MarchBank(float2 uv, float mask, float seed) {
     return float4(colour, (1-tr)*mask*(.34+.52*saturate(sunfx.w)));
 }
 )";
-    if (k.env) s += kEnvHlsl;
+    const bool env_pass = k.env_block && !(k.env_block & kEnvOpaque) && !k.env;
+    if (k.env || env_pass) s += kEnvHlsl;
     // the scene's depth before the 3D particles, which collide with it
     if (k.soft) s += "Texture2D<float> soft_depth : register(t4);\n";
     if (k.volume) s += k.soft ? std::string("#define PV_DEPTH 1\n") + kVolumeHlsl : std::string(kVolumeHlsl);
@@ -2977,6 +3008,8 @@ float2 traceRelief(float2 uv, float4 pos) {
             else if (t.kind == kTex2D) body += F("float4 t%d = tex%d.Sample(smp%d, %s);\n", i, i, i, uv.c_str());
             else if (t.kind == kTexCube && (k.env & kEnvStageMask) == uint32_t(i) + 1)
                 body += F("float4 t%d = envpick(tex%d.Sample(smp%d, tc%d.xyz), tc%d.xyz);\n", i, i, i, i, i);
+            else if (std::string b; t.kind == kTexCube && !(b = EnvBlockSample(k, i, F("tc%d.xyz", i))).empty())
+                body += F("float4 t%d = %s;\n", i, b.c_str());
             else if (t.kind == kTexCube && !(cube = Hooks().Cube(t, i, F("tc%d.xyz", i))).empty()) body += F("float4 t%d = %s;\n", i, cube.c_str());
             else if (t.kind) body += F("float4 t%d = tex%d.Sample(smp%d, tc%d.xyz);\n", i, i, i, i);
             else body += F("float4 t%d = float4(1,1,1,1);\n", i);
@@ -3015,6 +3048,16 @@ float2 traceRelief(float2 uv, float4 pos) {
         // a modulating pass: drawn with the cube at its neutral, so the target keeps its colour
         if (k.env & kEnvModulate)
             body += F("outc.rgb = saturate(outc.rgb + env_w * %s);\n", k.env & kEnvModulate2x ? "0.5" : "1.0");
+    } else if (env_pass) {
+        // the game's shine or lighting pass blocked: drawn with the cube black, a modulating pass with it at its
+        // neutral (the white minus black difference added back), so nothing of the game's cube reaches the target
+        if (k.env_block & kEnvModulate) {
+            body = "float4 env_hi;\n{\nenv_sel = 1;\n" + body + "env_hi = outc;\n}\nenv_sel = 0;\n" + body;
+            body += F("outc.rgb = saturate(outc.rgb + max(env_hi.rgb - outc.rgb, 0) * %s);\n",
+                      k.env_block & kEnvModulate2x ? "0.5" : "1.0");
+        } else {
+            body = "env_sel = 0;\n" + body;
+        }
     }
     if (k.cloud) {
         // Replace the colour combiner and alpha test, keeping the game's fade.
@@ -3022,6 +3065,91 @@ float2 traceRelief(float2 uv, float4 pos) {
         if (k.cloud != 4) body += "outc.a *= saturate(v0.a);\n";
     } else if (k.alphatest && !k.volume) body += "alphatest(outc.a, maskCoverage, i.pos.xy);\n";  // a volume's own edge
     if (k.volume) body += "float pv_scene = 1e9;\n";
+    if (k.fxlook & 15) {
+        // the modern look on the game's tracers, muzzle flashes and rocket flames (PixelKey::fxlook): their shape
+        // drawn here from where each pixel lies on the game's card (its texture coordinates), not the game's
+        // picture, placed, turned and moved by the game's vertex program as Crimson Skies does. A source of ONE
+        // (fxlook 16): the colour premultiplied by the shape, as that blend reads no alpha
+        const std::string raw = (k.programmable || (k.proj & 1)) ? "tc0.xy / tc0.w" : "tc0.xy";
+        body += "{\n"
+                "    float2 q = " + raw + ";\n"
+                "    uint fw, fh; tex0.GetDimensions(fw, fh);\n"
+                "    float4 fo;\n";
+        if ((k.fxlook & 15) == 1)
+            // a tracer (a pellet of magnesium and a strontium or barium salt burning in its base): the point of light
+            // smeared over the distance it flies while the shutter is open, so an even bar with rounded ends (not a
+            // comet's fading tail), a thin white hot core in a rim of the salt's colour (the game's picture's, at its
+            // brightest), the glow round it the bloom's; brighter far off, where it is a pixel wide
+            body += "    bool along_v = fh >= fw;\n"
+                    "    float2 sa = along_v ? float2(0.5, 0.15) : float2(0.15, 0.5);\n"
+                    "    float2 sb = along_v ? float2(0.5, 0.85) : float2(0.85, 0.5);\n"
+                    "    float4 ta = tex0.SampleLevel(smp0, sa, 0), tm = tex0.SampleLevel(smp0, float2(0.5, 0.5), 0), tb = tex0.SampleLevel(smp0, sb, 0);\n"
+                    "    float la = max(ta.r, max(ta.g, ta.b)) * ta.a, lm = max(tm.r, max(tm.g, tm.b)) * tm.a, lb = max(tb.r, max(tb.g, tb.b)) * tb.a;\n"
+                    "    float4 tb4 = lm >= max(la, lb) ? tm : (lb >= la ? tb : ta);\n"
+                    "    float3 tint = tb4.rgb / max(max(tb4.r, max(tb4.g, tb4.b)), 1e-4) * i.d0.rgb;\n"
+                    "    float t = along_v ? q.y : q.x;\n"
+                    // a thin bar: the middle 40% of the card's width (the whole width had read far thicker than the
+                    // guns' flashes); the glow round it is the bloom's
+                    "    float x = ((along_v ? q.x : q.y) * 2 - 1) / 0.4;\n"
+                    // rounded ends: the bar's half width over its length (the card's own proportion, its texture's)
+                    "    float cap = 0.2 * float(min(fw, fh)) / float(max(fw, fh));\n"
+                    "    float e = max(cap - t, t - (1 - cap)) / max(cap, 1e-3);\n"
+                    "    float r = sqrt(x * x + max(e, 0) * max(e, 0));\n"
+                    "    float core = exp(-r * r * 24.0), glow = exp(-r * r * 5.0) * 0.2;\n"
+                    "    float I = 1 - smoothstep(0.85, 1.0, r);\n"
+                    "    float reach = 1 + 0.6 * smoothstep(300.0, 2500.0, i.pos.w);\n"
+                    "    float3 col = lerp(tint * 0.9 + 0.1, float3(1.0, 0.97, 0.9), saturate(core * 0.9));\n"
+                    "    fo = float4(col * (1 + 0.6 * core * I) * reach, saturate((core * 1.2 + glow) * I) * i.d0.a);\n";
+        else if ((k.fxlook & 15) == 2)
+            // a flame (a gun's burning powder gas, a rocket's motor): its outline the game's picture blurred (so it
+            // starts at the muzzle as the game placed it), no hard or ragged edge; its colour by its heat, a deep
+            // orange at its fringe through yellow to a white core
+            // (a rocket's motor and the boost: as they were; the fuller gun flash, fxlook 5, below)
+            body += "    float4 env4 = tex0.SampleBias(smp0, q, 2.5);\n"
+                    "    float env = max(env4.r, max(env4.g, env4.b)) * env4.a;\n"
+                    "    float s = smoothstep(0.04, 0.55, env);\n"
+                    "    float h = saturate(s * 0.75 + smoothstep(0.45, 0.9, env) * 0.5);\n"
+                    "    float3 hot = lerp(float3(1.0, 0.33, 0.06), lerp(float3(1.0, 0.68, 0.22), float3(1.0, 0.96, 0.86), saturate(h * 2 - 1)), saturate(h * 2));\n"
+                    "    fo = float4(hot * (1 + 0.7 * h * h), s * i.d0.a);\n";
+        else if ((k.fxlook & 15) == 5)
+            // a gun's muzzle flash: fuller than the game's picture's bright middle alone (it had read as a candle's
+            // flame beside the tracers), but round: its outline mostly the picture blurred far (the starburst's
+            // own points, taken at a low threshold, had stood out as white balls of radial spikes at the guns),
+            // faded inside the card, a white yellow core in a soft orange fringe
+            body += "    float4 e4 = tex0.SampleBias(smp0, q, 3.0), b4 = tex0.SampleBias(smp0, q, 6.0);\n"
+                    "    float env = lerp(max(e4.r, max(e4.g, e4.b)) * e4.a, max(b4.r, max(b4.g, b4.b)) * b4.a * 1.3, 0.65);\n"
+                    "    float2 pq = q * 2 - 1;\n"
+                    "    float s = smoothstep(0.03, 0.45, env) * (1 - smoothstep(0.6, 1.0, dot(pq, pq)));\n"
+                    "    float h = saturate(s * 0.75 + smoothstep(0.35, 0.8, env) * 0.5);\n"
+                    "    float3 hot = lerp(float3(1.0, 0.34, 0.06), lerp(float3(1.0, 0.70, 0.24), float3(1.0, 0.96, 0.86), saturate(h * 2 - 1)), saturate(h * 2));\n"
+                    "    fo = float4(hot * (1.05 + 0.8 * h * h), s * i.d0.a);\n";
+        else if ((k.fxlook & 15) == 4)
+            // a lamp (a corona, a strobe, a beacon, a coloured flare, a flak burst's flash): a point of light seen
+            // through the eye or a lens. A small hot core, white where it is brightest, in the veiling glare round it,
+            // which falls off as about 1 over the angle squared (Spencer et al. 1995, "Physically-Based Glare Effects
+            // for Digital Images"), tinted the lamp's colour (its texture's average, its smallest mip); faded well
+            // inside the card so no edge shows
+            body += "    float2 p = q * 2 - 1;\n"
+                    "    float r2 = dot(p, p);\n"
+                    "    float4 avg = tex0.SampleLevel(smp0, float2(0.5, 0.5), 16.0);\n"
+                    "    float am = max(avg.r, max(avg.g, avg.b));\n"
+                    "    float3 tint = (am > 1e-3 ? avg.rgb / am : float3(1, 1, 1)) * i.d0.rgb;\n"
+                    "    float core = exp(-r2 * 60.0);\n"
+                    "    float glare = 0.012 / (0.012 + r2);\n"
+                    "    float edge = 1 - smoothstep(0.3, 1.0, r2);\n"
+                    "    float3 col = lerp(tint, max(tint.r, max(tint.g, tint.b)).xxx, saturate(core * 1.5));\n"
+                    "    fo = float4(col * (1 + 0.8 * core), saturate(core + glare * 0.6) * edge * i.d0.a);\n";
+        else
+            // a rocket's flare: the motor's light, a white hot core in a warm round halo
+            body += "    float2 p = q * 2 - 1;\n"
+                    "    float r2 = dot(p, p);\n"
+                    "    float core = exp(-r2 * 20.0), halo = exp(-r2 * 3.5) * 0.5;\n"
+                    "    float3 col = lerp(float3(1.0, 0.72, 0.42), float3(1.0, 0.97, 0.92), saturate(core * 1.2));\n"
+                    "    fo = float4(col * (1 + 0.5 * core), saturate(core + halo) * (1 - smoothstep(0.8, 1.0, sqrt(r2))) * i.d0.a);\n";
+        if (k.fxlook & 16) body += "    fo.rgb *= fo.a;\n";
+        body += "    outc = fo;\n"
+                "}\n";
+    }
     if (k.soft) {
         // the scene's distance here from the depth copy. A z buffer reversed: d = 1 - z/w ~ near / w, so
         // w_scene = w * d / d_scene. A w buffer: d = zparams.x * (zparams.y / w - 1), so w = x y / (d + x).
@@ -3065,6 +3193,11 @@ float2 traceRelief(float2 uv, float4 pos) {
                                : std::string("float2(0.5, 0.5)");
         body += "outc = ParticleVolume(outc, i.pos, i.d0, " + uv + ", pv_scene, pv_prim);\n";
     }
+    // the tall grass and moss take their colour from the ground as the game lit it and fogged it, before the relief,
+    // the material's highlights and reflections and the ground cover's painted blades: those follow the eye (the
+    // sun's glint and the sky's reflection slide over the ground as the camera turns, the relief fades with the
+    // distance) or the wind, and read under a root they made the 3D blades' colours ripple as the camera moved
+    if (k.ground_cover && k.grass_out) body += "float3 grassBase = outc.rgb;\n";
     if (k.relief) {
         // surface detail: the texture's brightness as height, its slope over a texel along u and v turned to screen
         // space by the coordinates' derivatives; the side of a bump facing the sun on screen brighter, the other darker.
@@ -3139,7 +3272,7 @@ float2 traceRelief(float2 uv, float4 pos) {
     if (k.haze == 2) body += "haze = float4(float2(1, sqrt(saturate(i.pos.z))) * (1 - fogin.a), 0, 1);\n";
     else if (k.haze) body += "haze = float4(1, sqrt(saturate(i.pos.z)), 0, saturate(outc.a));\n";
     if (k.ground_cover && k.grass_out)
-        body += "grass_mask = grassMaskOut(groundAlbedo, i.wake_world, fogin.a, outc.rgb, i.pos.z);\n";
+        body += "grass_mask = grassMaskOut(groundAlbedo, i.wake_world, fogin.a, grassBase, i.pos.z);\n";
     if (k.material & kMaterialOut)
         body += "MatOut mo;\nmo.c = outc;\nmo.m = matpack(mat_n, mat_r, mat_m, i.pos.z);\nreturn mo;\n}\n";
     else if (k.env)

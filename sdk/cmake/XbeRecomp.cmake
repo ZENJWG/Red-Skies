@@ -73,6 +73,8 @@ set(XBE_IMGUI_SOURCES
     ${imgui_SOURCE_DIR}/imgui_widgets.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_dx12.cpp)
+# third-party: its own sources include its headers by relative path, past the SYSTEM include, so silence them here
+set_source_files_properties(${XBE_IMGUI_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")
 
 file(GLOB XBE_RUNTIME_SOURCES CONFIGURE_DEPENDS ${XBE_SDK_DIR}/runtime/*/*.cpp)
 # SDL's headers go to the input code alone (it is linked LINK_ONLY)

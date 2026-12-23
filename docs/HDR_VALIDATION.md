@@ -31,7 +31,7 @@ scene, preferably with free camera paused. The standalone launcher is SDR; use I
 | DLSS-G / FSR FG / XeSS-FG, one at a time where supported | Same HDR calibration on regular and HUD-less frames; a calibration change skips interpolation then resets its history. |
 | Exit and restart | All four settings are preserved. |
 | Windows HDR off / unsupported | Auto remains SDR; brightness controls save but cannot change SDR output. |
-| F12 screenshot | Remains SDR without overlays, as before. |
+| Screenshot (F3 or F12) | SDR PNG without overlays as before, plus a 16-bit Rec. 2020 PQ HDR PNG (`_hdr.png`, cICP) of the HDR output without overlays (`screenshot_hdr`). |
 
 Look for `d3d12: HDR10 (PQ, Rec. 2020) output` and the live `HDR paper white ...` log line. Any HDR fallback or failed
 color-space/resize operation should be visible in the log. Real nits depend on the display's own tone mapping, brightness,

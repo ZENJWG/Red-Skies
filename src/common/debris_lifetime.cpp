@@ -1,6 +1,7 @@
 // The game owns orientation, emitter rates, lifetimes and cleanup.
 // Sweep native position changes against the last completed world snapshot.
 #include "gpu/debris_world.h"
+#include "common/particle_bridge.h"
 #include "app/app.h"
 #include "cpu/x86_context.h"
 
@@ -33,12 +34,27 @@ void Debris_Fragment(X86Context& ctx, uint8_t* base) {
 void Debris_Texture(X86Context& ctx, uint8_t* base) {
     const char* name = ctx.eax ? reinterpret_cast<const char*>(base + ctx.eax) : "";
     const bool shell = _stricmp(name, "shell_70mm.tga") == 0;
+    particle_bridge::Emitter(ctx.edi, name);
     std::lock_guard lock(emitter_mutex);
     if (shell) casings.insert(ctx.edi);
     else casings.erase(ctx.edi);
 }
 
+// 184282 and 18429F store an emitter's ranges squared from the camera: past the first, its update (185130) frees
+// every live particle at once (183DA0), a smoke column vanishing whole as the camera moved off; within the second
+// one with none starts. Its particles now live out their lives at any range, and it starts from twice as far.
+void Debris_EmitterRange(X86Context& ctx, uint8_t* base) {
+    uint8_t* emitter = base + ctx.edi;
+    float start;
+    std::memcpy(&start, emitter + 0xA0, 4);
+    if (start > 0 && start < 1e30f) start *= 4.0f;
+    const float keep = 3.0e38f;
+    std::memcpy(emitter + 0x9C, &keep, 4);
+    std::memcpy(emitter + 0xA0, &start, 4);
+}
+
 void Debris_Release(X86Context& ctx, uint8_t*) {
+    particle_bridge::Release(ctx.ecx);
     std::lock_guard lock(emitter_mutex);
     casings.erase(ctx.ecx);
 }
@@ -47,6 +63,14 @@ void Debris_Release(X86Context& ctx, uint8_t*) {
 // particle. Its colour ramp uses total minus remaining, so extend both.
 void Debris_Particle(X86Context& ctx, uint8_t* base) {
     const auto scale = app::Get().debris_lifetime;
+    {
+        // every particle's birth to the modern particle system (its emitter's family decides what it throws off)
+        float bp[3], bv[3], life;
+        std::memcpy(bp, base + ctx.edi, 12);
+        std::memcpy(bv, base + ctx.edi + 12, 12);
+        std::memcpy(&life, base + ctx.edi + 0x3C, 4);
+        particle_bridge::Born(ctx.esi, ctx.edi, bp, bv, life);
+    }
     {
         std::lock_guard lock(emitter_mutex);
         if (!casings.contains(ctx.esi)) return;

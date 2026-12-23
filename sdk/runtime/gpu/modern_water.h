@@ -40,6 +40,12 @@ public:
     // the sea's wind in m/s (gpu/weather.h), 0: the water_wind setting; in steps of half a metre a second, as each
     // change makes the spectrum again
     void SetWind(float mps) { wind_ = mps > 0 ? std::round(mps * 2.0f) / 2.0f : 0.0f; }
+    // the wind's direction (gpu/wind.h): the level's own (base, radians) shapes the waves, steps of 10 degrees so the
+    // spectrum is made again only when it really turns; the moment's (x, z) carries the foam
+    void SetWindDir(float base, float x, float z) {
+        spectrum_dir_want_ = std::round(base / 0.17453292f) * 0.17453292f;
+        wind_dir_[0] = x, wind_dir_[1] = z;
+    }
 
     // descriptors in the shader visible heap: kViews of them a frame
     static constexpr uint32_t kViews = 5 * 4 + 1 + 2 * 2 * 4 + 6;  // FFT, waves, up to two coastal steps, drawing
@@ -169,6 +175,8 @@ private:
     static constexpr uint32_t kCbSlots = 8, kCbSize = 1280;
     bool made_spectrum_ = false;
     float spectrum_wind_ = -1;
+    float spectrum_dir_want_ = 0.6435f, spectrum_dir_ = -100.0f;  // the waves' wind angle wanted and made
+    float wind_dir_[2] = {0.8f, 0.6f};
     double last_seconds_ = -1, last_coast_seconds_ = -1;
     uint32_t sim_chop_ = ~0u, sim_foam_ = ~0u;
     uint32_t sim_frame_ = 0;

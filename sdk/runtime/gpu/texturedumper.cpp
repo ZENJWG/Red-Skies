@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
@@ -1255,6 +1256,176 @@ void WritePngAsync(std::filesystem::path path, std::vector<uint8_t> bgra, uint32
             if (SUCCEEDED(hr)) hr = encoder->Commit();
             ok = SUCCEEDED(hr);
             if (ok) LOGR("screenshot: %s", Utf8(path).c_str());
+            else LOGE("screenshot: %s not written (0x%08lx)", Utf8(path).c_str(), static_cast<unsigned long>(hr));
+        }
+        if (SUCCEEDED(co)) CoUninitialize();
+        if (done) done(ok);
+    }).detach();
+}
+
+namespace {
+uint32_t Crc32(const uint8_t* p, size_t n, uint32_t c = 0xFFFFFFFFu) {
+    for (size_t i = 0; i < n; i++) {
+        c ^= p[i];
+        for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+    }
+    return c;
+}
+uint32_t Be32(const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; }
+void PutBe32(std::vector<uint8_t>& v, uint32_t x) {
+    for (int s = 24; s >= 0; s -= 8) v.push_back(uint8_t(x >> s));
+}
+// WIC's PNG with a cICP chunk after its IHDR, and no gAMA, cHRM, sRGB or iCCP, which would contradict it; empty if the
+// file is not as expected
+std::vector<uint8_t> WithCicp(const uint8_t* png, size_t n) {
+    static const uint8_t kSig[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+    if (n < 33 || std::memcmp(png, kSig, 8) != 0 || std::memcmp(png + 12, "IHDR", 4) != 0) return {};
+    std::vector<uint8_t> out(png, png + 33);  // the signature and IHDR (13 bytes of data)
+    const uint8_t cicp[8] = {'c', 'I', 'C', 'P', 9, 16, 0, 1};  // BT.2020, SMPTE ST 2084 (PQ), RGB, full range
+    PutBe32(out, 4);
+    out.insert(out.end(), cicp, cicp + 8);
+    PutBe32(out, Crc32(cicp, 8) ^ 0xFFFFFFFFu);
+    for (size_t at = 33; at + 12 <= n;) {
+        const size_t len = Be32(png + at);
+        if (at + 12 + len > n) return {};
+        const uint8_t* type = png + at + 4;
+        const bool drop = !std::memcmp(type, "gAMA", 4) || !std::memcmp(type, "cHRM", 4) ||
+                          !std::memcmp(type, "sRGB", 4) || !std::memcmp(type, "iCCP", 4);
+        if (!drop) out.insert(out.end(), png + at, png + at + 12 + len);
+        at += 12 + len;
+    }
+    return out;
+}
+}  // namespace
+
+void WriteHdrPngAsync(std::filesystem::path path, std::vector<uint16_t> rgb16, uint32_t w, uint32_t h,
+                      void (*done)(bool)) {
+    std::thread([path = std::move(path), px = std::move(rgb16), w, h, done] {
+        HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        bool ok = false;
+        {
+            ComPtr<IWICImagingFactory> wic;
+            ComPtr<IStream> memory;
+            ComPtr<IWICStream> stream;
+            ComPtr<IWICBitmapEncoder> encoder;
+            ComPtr<IWICBitmapFrameEncode> frame;
+            WICPixelFormatGUID format = GUID_WICPixelFormat48bppRGB;
+            HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
+            if (SUCCEEDED(hr)) hr = CreateStreamOnHGlobal(nullptr, TRUE, &memory);
+            if (SUCCEEDED(hr)) hr = wic->CreateStream(&stream);
+            if (SUCCEEDED(hr)) hr = stream->InitializeFromIStream(memory.Get());
+            if (SUCCEEDED(hr)) hr = wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder);
+            if (SUCCEEDED(hr)) hr = encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache);
+            if (SUCCEEDED(hr)) hr = encoder->CreateNewFrame(&frame, nullptr);
+            if (SUCCEEDED(hr)) hr = frame->Initialize(nullptr);
+            if (SUCCEEDED(hr)) hr = frame->SetSize(w, h);
+            if (SUCCEEDED(hr)) hr = frame->SetPixelFormat(&format);
+            if (SUCCEEDED(hr) && format != GUID_WICPixelFormat48bppRGB) hr = WINCODEC_ERR_UNSUPPORTEDPIXELFORMAT;
+            if (SUCCEEDED(hr)) {
+                hr = frame->WritePixels(h, w * 6, UINT(px.size() * 2),
+                                        reinterpret_cast<BYTE*>(const_cast<uint16_t*>(px.data())));
+            }
+            if (SUCCEEDED(hr)) hr = frame->Commit();
+            if (SUCCEEDED(hr)) hr = encoder->Commit();
+            HGLOBAL mem = nullptr;
+            if (SUCCEEDED(hr)) hr = GetHGlobalFromStream(memory.Get(), &mem);
+            std::vector<uint8_t> file;
+            if (SUCCEEDED(hr)) {
+                STATSTG st{};
+                hr = memory->Stat(&st, STATFLAG_NONAME);
+                const uint8_t* p = SUCCEEDED(hr) ? static_cast<const uint8_t*>(GlobalLock(mem)) : nullptr;
+                if (p) {
+                    file = WithCicp(p, size_t(st.cbSize.QuadPart));
+                    GlobalUnlock(mem);
+                }
+                if (file.empty() && SUCCEEDED(hr)) hr = E_UNEXPECTED;
+            }
+            if (SUCCEEDED(hr)) {
+                std::ofstream f(path, std::ios::binary);
+                f.write(reinterpret_cast<const char*>(file.data()), std::streamsize(file.size()));
+                f.close();
+                if (!f) hr = E_FAIL;
+            }
+            ok = SUCCEEDED(hr);
+            if (ok) LOGR("screenshot: %s (HDR: 16-bit, Rec. 2020, PQ)", Utf8(path).c_str());
+            else LOGE("screenshot: %s not written (0x%08lx)", Utf8(path).c_str(), static_cast<unsigned long>(hr));
+        }
+        if (SUCCEEDED(co)) CoUninitialize();
+        if (done) done(ok);
+    }).detach();
+}
+
+namespace {
+uint16_t Half(float f) {
+    uint32_t x;
+    std::memcpy(&x, &f, 4);
+    const uint32_t sign = (x >> 16) & 0x8000u;
+    x &= 0x7FFFFFFFu;
+    if (x >= 0x477FE000u) return uint16_t(sign | 0x7BFFu);  // past the largest half (65504): held at it
+    if (x < 0x38800000u) {                                     // under the smallest normal half: in steps of 2^-24
+        float a;
+        std::memcpy(&a, &x, 4);
+        return uint16_t(sign | uint32_t(std::lround(a * 16777216.0f)));
+    }
+    x += 0xC8000000u;                    // the exponent rebiased (127 to 15)
+    x += 0x0FFFu + ((x >> 13) & 1u);     // rounded to the nearest, ties to even
+    return uint16_t(sign | (x >> 13));
+}
+}  // namespace
+
+void WriteHdrJxrAsync(std::filesystem::path path, std::vector<uint16_t> rgb16, uint32_t w, uint32_t h,
+                      void (*done)(bool)) {
+    std::thread([path = std::move(path), px = std::move(rgb16), w, h, done] {
+        // PQ to nits (a table of the 65536 codes), Rec. 2020 to Rec. 709 (out of its gamut: below 0, as scRGB keeps)
+        std::vector<float> eotf(65536);
+        for (uint32_t i = 0; i < 65536; i++) {
+            const double m1 = 0.1593017578125, m2 = 78.84375, c1 = 0.8359375, c2 = 18.8515625, c3 = 18.6875;
+            const double p = std::pow(i / 65535.0, 1.0 / m2);
+            eotf[i] = float(10000.0 * std::pow(std::max(p - c1, 0.0) / (c2 - c3 * p), 1.0 / m1) / 80.0);
+        }
+        std::vector<uint16_t> half(size_t(w) * h * 4);
+        for (size_t i = 0, n = size_t(w) * h; i < n; i++) {
+            const float r = eotf[px[i * 3]], g = eotf[px[i * 3 + 1]], b = eotf[px[i * 3 + 2]];
+            half[i * 4 + 0] = Half(1.660491f * r - 0.587641f * g - 0.072850f * b);
+            half[i * 4 + 1] = Half(-0.124550f * r + 1.132900f * g - 0.008349f * b);
+            half[i * 4 + 2] = Half(-0.018151f * r - 0.100579f * g + 1.118730f * b);
+            half[i * 4 + 3] = 0x3C00u;  // 1
+        }
+        HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        bool ok = false;
+        {
+            ComPtr<IWICImagingFactory> wic;
+            ComPtr<IWICStream> file;
+            ComPtr<IWICBitmapEncoder> encoder;
+            ComPtr<IWICBitmapFrameEncode> frame;
+            ComPtr<IPropertyBag2> props;
+            WICPixelFormatGUID format = GUID_WICPixelFormat64bppRGBAHalf;
+            HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
+            if (SUCCEEDED(hr)) hr = wic->CreateStream(&file);
+            if (SUCCEEDED(hr)) hr = file->InitializeFromFilename(path.c_str(), GENERIC_WRITE);
+            if (SUCCEEDED(hr)) hr = wic->CreateEncoder(GUID_ContainerFormatWmp, nullptr, &encoder);
+            if (SUCCEEDED(hr)) hr = encoder->Initialize(file.Get(), WICBitmapEncoderNoCache);
+            if (SUCCEEDED(hr)) hr = encoder->CreateNewFrame(&frame, &props);
+            if (SUCCEEDED(hr) && props) {
+                PROPBAG2 option{};
+                option.pstrName = const_cast<LPOLESTR>(L"Lossless");
+                VARIANT v;
+                VariantInit(&v);
+                v.vt = VT_BOOL;
+                v.boolVal = VARIANT_TRUE;
+                hr = props->Write(1, &option, &v);
+            }
+            if (SUCCEEDED(hr)) hr = frame->Initialize(props.Get());
+            if (SUCCEEDED(hr)) hr = frame->SetSize(w, h);
+            if (SUCCEEDED(hr)) hr = frame->SetPixelFormat(&format);
+            if (SUCCEEDED(hr) && format != GUID_WICPixelFormat64bppRGBAHalf) hr = WINCODEC_ERR_UNSUPPORTEDPIXELFORMAT;
+            if (SUCCEEDED(hr)) {
+                hr = frame->WritePixels(h, w * 8, UINT(half.size() * 2), reinterpret_cast<BYTE*>(half.data()));
+            }
+            if (SUCCEEDED(hr)) hr = frame->Commit();
+            if (SUCCEEDED(hr)) hr = encoder->Commit();
+            ok = SUCCEEDED(hr);
+            if (ok) LOGR("screenshot: %s (HDR: lossless JPEG XR, scRGB)", Utf8(path).c_str());
             else LOGE("screenshot: %s not written (0x%08lx)", Utf8(path).c_str(), static_cast<unsigned long>(hr));
         }
         if (SUCCEEDED(co)) CoUninitialize();

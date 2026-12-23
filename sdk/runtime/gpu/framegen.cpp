@@ -49,6 +49,9 @@ public:
     const char* LatencyName() const override { return "NVIDIA Reflex"; }
     // DLSS-G needs Reflex on: off becomes on
     bool SetLatency(uint32_t mode, uint32_t fps) override { return ReflexApply(mode ? mode : 1, fps) && fps; }
+    // with DLSS-G on, Reflex's frame limit holds the frames presented: a rendered cap of 78 given as it is held the
+    // game to 39 rendered (78 shown)
+    bool LimitsShownFrames() const override { return true; }
     bool RetainsResources() const override { return true; }
     bool Frame(const FrameGenInputs* in) override { return DlssgFrame(in); }
     void BeforeResize() override { DlssgFrame(nullptr); }

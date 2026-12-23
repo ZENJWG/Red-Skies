@@ -293,7 +293,8 @@ upper range expanded with a smooth cubic knee. Zero Highlights leaves game white
 brightest game pixel reach the selected peak. This is inverse SDR tone mapping to HDR10, not a fully scene-linear
 HDR renderer. ImGui overlays and subtitles are drawn separately into a transparent BGRA target, decoded and
 composited at paper white (without highlight expansion). The original game's baked-in HUD is part of the game
-frame. The final pass converts to Rec. 2020 and ST.2084 PQ. Screenshots remain SDR.
+frame. The final pass converts to Rec. 2020 and ST.2084 PQ. Screenshots in HDR save the SDR picture as a PNG and the
+final pass once more, without the overlays, into 16 bits a channel as a cICP-marked HDR PNG (`screenshot_hdr`).
 
 Calibration is snapshotted before the frame, shared with the HUD-less frame-generation output, and HDR metadata
 is refreshed on calibration/format changes (cleared on SDR). Shader luminance is authoritative; Windows or the
@@ -653,7 +654,7 @@ The lens water itself is `kLensHlsl` (gpu/spray.cpp). Every drop lives on its ow
 - **What drives them:** below about 0.9 of top speed, two layers run down under gravity. Above 0.1, a polar layer is dragged outward by the airflow, faster with speed.
 - **Settings:**
   - `lens_water_density` (0 to 300%, default 100) scales how many beads and running drops a wet lens holds. At 0, only the splash of a sudden soaking is left.
-  - `spray_strength` (0 to 400%, default 100) scales the sea spray under low, fast planes: how high and wide it rises, and how much it wets the lens. In the launcher these are "Lens droplet density" and "Sea spray strength".
+  - `spray_strength` (0 to 400%, default 250) scales the sea spray under low, fast planes: how high and wide it rises, and how much it wets the lens. In the launcher these are "Lens droplet density" and "Sea spray strength".
 
 ## Ray traced ambient occlusion and global illumination
 

@@ -87,5 +87,13 @@ bool ScaleBgra(const std::vector<uint8_t>& in, uint32_t w, uint32_t h, std::vect
 
 // a BGRA image, rows packed, as a PNG file, written on a thread of its own; done(true) once written, done(false) if not
 void WritePngAsync(std::filesystem::path path, std::vector<uint8_t> bgra, uint32_t w, uint32_t h, void (*done)(bool));
+// an HDR picture as a PNG the same way: 16-bit RGB, rows packed, already PQ encoded in Rec. 2020 primaries, the file
+// marked so by its cICP chunk (PNG third edition: primaries 9, transfer 16, full range) for HDR viewers
+void WriteHdrPngAsync(std::filesystem::path path, std::vector<uint16_t> rgb16, uint32_t w, uint32_t h,
+                      void (*done)(bool));
+// the same picture (16-bit RGB, PQ in Rec. 2020) as a lossless JPEG XR the way Windows keeps HDR stills: scRGB, linear
+// Rec. 709 half floats with 1 at 80 nits
+void WriteHdrJxrAsync(std::filesystem::path path, std::vector<uint16_t> rgb16, uint32_t w, uint32_t h,
+                      void (*done)(bool));
 
 }  // namespace gpu::texturedumper

@@ -32,6 +32,11 @@ RaytracingAccelerationStructure scene : register(t0);
 #endif
 Texture2D<float> depth : register(t1);
 Texture2D<float2> haze : register(t7);
+// 1 while the pixel Surface read was a blade (Blocked starts its ray above the blade's ground)
+static float gBlade = 0;
+// the tall grass and moss (D3D12Backend::GrassFlagView): rgb the ground's normal, a where a blade was drawn; a null
+// view (0) without
+Texture2D<float4> grassflag : register(t8);
 // the alpha tested part: its indices (3 a triangle, at 0), then at cut_at.x their texture coordinates (2 floats a
 // vertex), at .y each triangle's mask, at .z the masks (data offset, w | h << 16), at .w the masks' bytes
 ByteAddressBuffer cut : register(t4);
@@ -95,6 +100,33 @@ bool SurfaceStep(float2 px, float2 axis, float d, float3 p, float footprint, out
 float Footprint(float2 px, float d, float3 p) {
     return max(length(Relative(px+float2(1,0),d)-p), length(Relative(px+float2(0,1),d)-p));
 }
+// the tall grass and moss (the blades' flag: rgb the ground's normal at the clump, a coverage). A blade, and the
+// ground between blades, faces the way the ground does: the normal the depth gives among blades a pixel or two wide
+// turns with the view, tilts the ground between them (its rays into the terrain: dark occlusion, spread onto the
+// blades by the upsample, darker the farther as the grass thickens on screen) and the blades brightened and dimmed
+// as the camera moved. w how much (0: not grass). A pixel next to a blade takes that blade's ground when it lies
+// near it in depth (not a wall or a plane behind the grass)
+float4 GroundNormal(int2 p, float3 c) {
+    float4 g = grassflag.Load(int3(clamp(p, 0, int2(size.xy)-1), 0));
+    if (g.a > 0.5) return float4(normalize(g.rgb * 2 - 1), 1);
+    float best = g.a;
+    float3 n = g.rgb;
+    int2 at = p;
+    static const int2 kAround[12] = {int2(1,0),int2(-1,0),int2(0,1),int2(0,-1),int2(2,0),int2(-2,0),int2(0,2),
+                                     int2(0,-2),int2(2,2),int2(-2,2),int2(2,-2),int2(-2,-2)};
+    [unroll] for (int k = 0; k < 12; k++) {
+        int2 q = clamp(p + kAround[k], 0, int2(size.xy)-1);
+        float4 h = grassflag.Load(int3(q, 0));
+        if (h.a > best) { best = h.a; n = h.rgb; at = q; }
+    }
+    if (best < 0.02) return 0;
+    if (any(at != p)) {
+        float3 b = Relative(float2(at)+0.5,ReadDepth(at));
+        float dc = length(c - 0), db = length(b - 0);
+        if (!(abs(dc - db) < max(1.5, 0.04 * dc))) return 0;
+    }
+    return float4(normalize(n * 2 - 1), saturate(best * 2));
+}
 bool Surface(float2 px, out float3 p, out float3 n, out float dist, out float footprint, out bool normal_ok) {
     p = n = 0; dist = footprint = 0; normal_ok = false;
     float d = ReadDepth(int2(px));
@@ -114,6 +146,17 @@ bool Surface(float2 px, out float3 p, out float3 n, out float dist, out float fo
     // depth belongs to another surface. Bias toward the visible side instead.
     n = normal_ok ? candidate * rsqrt(max(nl,1e-20)) : -p/dist;
     if (dot(n,p) > 0) n = -n;
+    // a blade (its own pixel, not the ground beside it) faces its ground's way: the normal its depth gives turns with
+    // the view. The ground beside a blade keeps its own: given the clump's normal (a smoother one, from metres
+    // around at a distance) a rock's facet could take the wrong side of the sun, start its ray inside the rock and
+    // shadow itself in dark patches wherever the moss grew
+    gBlade = 0;
+    float4 g = GroundNormal(int2(px), p);
+    if (g.w >= 1) {
+        n = g.xyz;
+        normal_ok = true;
+        gBlade = 1;
+    }
     return true;
 }
 float4x4 Inverse4(float4x4 m) {
@@ -198,6 +241,9 @@ bool Blocked(float3 p, float3 n, float dist, float footprint, float3 dir, bool n
     // error band even at tangency. Keep only the minimum offset there,
     // and taper the camera pull so it cannot undo that clearance.
     float side = incidence < 0.0 ? -1.0 : 1.0;
+    // a blade stands on its ground, a little into it (the root's sink, the glue's error at a distance): its ray
+    // starts above that ground, outward whatever side the sun is on (behind the face, the rock still blocks it)
+    if (gBlade > 0) side = 1.0;
     float ramp = saturate(abs(incidence) / 0.15);
     float grazing = 1.0 - saturate(abs(incidence));
     // Depth is sampled on rasterized triangles. On distant slopes even
@@ -205,6 +251,7 @@ bool Blocked(float3 p, float3 n, float dist, float footprint, float3 dir, bool n
     // Limit the extra clearance to the origin, keeping TMin and contact hits.
     float clearance = min(0.35, footprint * (0.08 + 0.16 * grazing)) * tune.x;
     float normalBias = max(bias, clearance) * max(1.0, ramp * (1.0 + 2.0 * grazing * grazing));
+    if (gBlade > 0) normalBias = max(normalBias, max(0.1, footprint * 2.0));
     RayDesc r;
     r.Origin = eye.xyz + (p + n*normalBias*side - p/max(dist,1e-3)*(0.25*bias*ramp) + dir*(0.10*bias));
     r.Direction = dir;
@@ -639,9 +686,11 @@ bool RtShadows::Init(ID3D12Device* dev, const DeviceCaps& caps, ReleaseFn releas
     }
     }
     // t1 depth, t2 t3 the cloud noise; t5 the soft shadows' trace (4th in the table)
-    D3D12_DESCRIPTOR_RANGE ranges[3] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 1, 0, 0},
+    // t7 the translucent coverage (6th), t8 the blades' flag (7th)
+    D3D12_DESCRIPTOR_RANGE ranges[4] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 1, 0, 0},
                                         {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 5, 0, 3},
-                                        {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 7, 0, 5}};
+                                        {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 7, 0, 5},
+                                        {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 8, 0, 6}};
     D3D12_ROOT_PARAMETER params[5] = {};
     params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;  // t4 the alpha tested part
     params[4].Descriptor = {4, 0};
@@ -650,7 +699,7 @@ bool RtShadows::Init(ID3D12Device* dev, const DeviceCaps& caps, ReleaseFn releas
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;  // t1 depth
     if (raster_) ranges[1].NumDescriptors = 2; // t5 mask, t6 cascade atlas
-    params[1].DescriptorTable = {3, ranges};
+    params[1].DescriptorTable = {4, ranges};
     params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;  // b0
     params[2].Constants = {0, 0, 40};
@@ -1043,7 +1092,19 @@ void RtShadows::Gather(const float vp[16]) {
     // dynamic part meanwhile.
     const uint32_t static_tris = uint32_t(std::min<size_t>(static_indices_ / 3, UINT32_MAX));
     const uint32_t refresh = kStaticRefresh * std::clamp(static_tris / 250000u, 1u, 4u);
-    if (!reuse || uint32_t(frame_ - static_frame_) >= refresh) {
+    // A static entry gone from the selection (a rock's other level of detail superseding it, or expired) is rebuilt
+    // out now, not at the next refresh: until then the old shape stayed in the static part beside the new one drawn,
+    // and where the two differ the surface on screen lay inside the other and shadowed itself in dark patches that
+    // came and went as the camera's distance switched the levels
+    bool static_stale = false;
+    if (reuse && !opaque_serials_.empty()) {
+        std::vector<uint64_t> present;
+        present.reserve(selected.size());
+        for (auto* e : selected) present.push_back(e->serial);  // selected is sorted by serial
+        for (uint64_t sv : opaque_serials_)
+            if (!std::binary_search(present.begin(), present.end(), sv)) { static_stale = true; break; }
+    }
+    if (!reuse || static_stale || uint32_t(frame_ - static_frame_) >= refresh) {
         static_frame_ = frame_;
         for (auto* e : selected)
             if (!e->mask && (!reuse || uint32_t(frame_ - e->first) >= kSettleFrames)) opaque.push_back(e->serial);

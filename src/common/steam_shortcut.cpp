@@ -198,12 +198,16 @@ std::string Unquote(std::string s) {
     return s;
 }
 
+fs::path Utf8Path(const std::string& s) {
+    return fs::path(std::u8string(s.begin(), s.end()));
+}
+
 bool SamePath(const std::string& a, const std::string& b) {
     std::error_code ec;
-    fs::path pa = fs::weakly_canonical(fs::u8path(Unquote(a)), ec);
-    if (ec) pa = fs::u8path(Unquote(a));
-    fs::path pb = fs::weakly_canonical(fs::u8path(Unquote(b)), ec);
-    if (ec) pb = fs::u8path(Unquote(b));
+    fs::path pa = fs::weakly_canonical(Utf8Path(Unquote(a)), ec);
+    if (ec) pa = Utf8Path(Unquote(a));
+    fs::path pb = fs::weakly_canonical(Utf8Path(Unquote(b)), ec);
+    if (ec) pb = Utf8Path(Unquote(b));
     std::wstring wa = pa.wstring(), wb = pb.wstring();
     auto low = [](std::wstring& w) {
         std::transform(w.begin(), w.end(), w.begin(), [](wchar_t c) { return wchar_t(std::towlower(c)); });

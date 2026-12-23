@@ -141,13 +141,21 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (ImGui::GetCurrentContext() && ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) return 1;
     }
     if (intptr_t result = 0; kGame.message && kGame.message(hwnd, msg, wp, lp, &result)) return result;
+    // the screenshot key (screenshot_key), on its first press, not the auto-repeat; Print Screen sends only its release
+    if (const uint32_t key = Get().screenshot_key; wp == key) {
+        const bool down = (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && !(lp & (1 << 30));
+        const bool up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+        if (key == VK_SNAPSHOT ? up : down) gpu::g_screenshot = true;
+    }
     switch (msg) {
         case WM_KEYDOWN:
-            if (wp == VK_F3) DumpThreads();
+            // the threads' stacks to the log: F3, or Ctrl+F3 while F3 is the screenshot key
+            if (wp == VK_F3 && (Get().screenshot_key != VK_F3 || (GetKeyState(VK_CONTROL) & 0x8000))) DumpThreads();
             if (wp == VK_F12 && !(lp & (1 << 30))) gpu::g_screenshot = true;  // first press, not the auto-repeat
             if (wp == VK_F4 && !(lp & (1 << 30))) gpu::g_rt_toggle = true;
             if (wp == VK_F6 && !(lp & (1 << 30))) gpu::g_sky_toggle = true;
             if (wp == VK_F11 && !(lp & (1 << 30))) gpu::g_water_toggle = true;
+            if (wp == Get().vanilla_key && !(lp & (1 << 30))) RequestVanillaToggle();
             return 0;
         case WM_ACTIVATE:
             if (LOWORD(wp) == WA_INACTIVE) {

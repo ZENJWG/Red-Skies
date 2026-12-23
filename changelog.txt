@@ -1,198 +1,131 @@
-Red Skies (unreleased)
-======================
+Red Skies 1.27.0
+================
 
 License
-- Red Skies is now under the GNU General Public License v3 (GPLv3),
-  copyright Zeneric. Code from the projects it is built on keeps its MIT
-  notices (LICENSE-MIT, sdk/LICENSE). Earlier releases keep their MIT license.
+- Red Skies is now GPLv3, copyright Zeneric. Code it is built on keeps its
+  MIT notices (LICENSE-MIT, sdk/LICENSE); earlier releases stay MIT.
+
+Particles
+- New Particles tab with three systems. GPU particles + Effekseer (default)
+  redraws smoke, fire, explosions, dust, spray and sparks on the GPU: soft,
+  lit by the sun, sky and fires, volumetric, sorted without errors, with
+  sparks, embers and droplets that ride the wind and plane wakes. Enhanced
+  keeps the game's particles with 3D volumes; Vanilla is the original.
+- Explosions, fires, shockwaves and electric arcs play Effekseer effects made
+  from scratch for Crimson Skies, where the effect stands still.
+- Tracers, muzzle flashes, rocket and boost flames, flares and lamps stay
+  where the game puts them, drawn by the shader: tracers as bars of light
+  with a white-hot core, flames coloured by heat, lamps as a core in soft
+  glare. The game's own particles no longer flicker in.
+- Water impacts splash; rockets light their smoke; rain falls round the
+  camera; particles are upscaled and anti-aliased with the frame and keep
+  steady under frame generation. Settings for quality, collision, fluid
+  simulation and an adaptive GPU budget.
+- Explosion smoke is sunlit grey instead of a flat black cloud that looked
+  like a shadow, and fireballs glow orange for a moment instead of a cream
+  white flash lasting seconds. Explosions on open sea are splash and spray
+  only (no fireball standing on the water). Close, thick smoke no longer
+  turns into a solid black mass or flashes white (its blending sums ran
+  past what half floats hold; they are 32 bit now). Shock rings are always ours
+  (never the game's sprite) and fit where they happen: a bending ring in the
+  air, a dust skirt on the ground, a dark slick, white water and spray on the
+  sea; no more black disc where their refraction had no scene to bend. Close smoke and fire
+  march fewer steps, so explosions no longer slow the frame. The cloud wisps that fly by (GPU
+  particles) are grey-white streaks along the plane's flight past them, not
+  pale blobs. They come more often with speed and boost and inside clouds,
+  mist or smoke; their amount, streaks and width are on the Particles tab.
+  Big blasts (a blimp) no longer fill the screen with fire, and fireballs
+  fade as the camera flies into them. A particle bouncing off the scene can no longer turn invalid
+  (NaN) and send a collision ray that never ends.
+- Tracers are a thin white-hot bar (40% of their old width) and the guns'
+  muzzle flashes are fuller and brighter, so the two balance. Tracers leave
+  a thin, wavering smoke trail that drifts on the wind (Particles tab), for
+  everyone's guns: the player's, wingmen, enemies, boats and ground AA.
+- The flak burst's white flash (burst1) no longer shows on explosions or
+  on hits at the sea's surface; elsewhere it is drawn by the shader, never
+  the game's picture. Rounds hitting the sea no longer each set off a full
+  explosion (a white blob over the water).
+- Moving fireballs (rising from a blast, on a falling plane) are drawn as our
+  own billowing orange fire, not the game's spiked starburst picture.
+- Explosions no longer show white balls ringed in spikes: smoke, dust, mist,
+  spray and sparks no longer draw the game's sprite pictures (blast3's dark
+  starburst, the water drops' white discs, the spark bursts), only their
+  colour and fade, in shapes of our own; none are handed back to the game.
+  Our explosion's flash is smaller and warmer, its white streaks gone.
+- Smoke, fire, dust and spray fade out slowly (one and a half to four
+  seconds) and drift on when the game ends them, also inside thick smoke,
+  where they had still popped out.
+- Smoke no longer vanishes and reappears as the camera moves: the game freed
+  an emitter's whole smoke at once past a set distance from the camera. Its
+  puffs now live out their time, and emitters start from twice as far.
+- Smoke columns no longer pop in full grown, flicker or vanish at once: a
+  draw holding one newborn (zero-size) puff had been skipped whole. Smoke
+  puffs thin out softly to their edges, so trails read as plumes, not beads.
+- Smoke and fire move smoothly under DLSS and frame generation: the game's
+  puffs now carry their real motion (they had been reported standing still,
+  so moving smoke smeared and juddered), and keep one noise pattern as they
+  move instead of boiling and flickering.
+- Smoke puffs are lit volumes: billowing 3D smoke eroded into wisps at its
+  edges, bright where the sun falls on it, dark in its core.
+- Smoke no longer casts shadows on the world: they showed as dark blots (at
+  times pure black) on the sea and ground under explosions' smoke and spray.
+- Fixed the plane leaning to one side while firing: the alive camera's
+  kicks were left in the game's camera, which the flight steers by.
+
+Grass and wind
+- Grass and moss return (Vegetation tab), drawn by mesh shaders up to
+  10000 m, growing on slopes, walls and overhangs; needs Shader Model 6.5.
+  Coverage setting; no floating blades.
+- Fixed a GPU hang (device removed) with grass on: the pass that maps grass
+  onto walls and cliffs is rebuilt as one pass over the screen and one over
+  its cells, replacing the second screen pass where the GPU stopped.
+  (Its shader had failed to compile, so grass and moss drew nowhere; fixed.)
+- Grass that takes too long on the GPU is thinned and drawn less far, and
+  restored when there is room.
+- Each level has its own wind and gusts, shared by grass, trees, sea,
+  smoke, clouds and rain. Planes stir smoke and mist as they pass.
 
 Graphics
-- New defaults: draw distance 300%, the Balanced effects preset, and the
-  cutscene dump keeps the original Bink files (MP4 still a choice).
-- 3D particles are held back for now: off, and not offered in the launcher
-  or the menus, while their look is reworked. The game's own particle
-  sprites are drawn as before. The notes below describe the work so far.
-- 3D particles: the game's flat particle sprites are
-  replaced by volumes, marched in 3D along each view ray. A sprite only gives
-  its place, size, colour and fade. Smoke billows and is lit by the sun
-  through itself; fire and explosions burn as glowing, rising volumes;
-  glows are balls of hot, shimmering gas; debris puffs are grainy dust;
-  shockwaves are shells of hot gas; tracers are glowing filaments. World
-  space noise moving with the wind shapes every one, so no two look alike.
-  Lamp halos and light cones drawn with a screen blend become volumes too.
-  Damage decals, lightning and rain streaks stay as drawn. Strength 0 to
-  100% in Effects.
-- Fixed patches cut out of the ray traced shadows: ground textures' layer
-  blend no longer punches holes in casters, and hills or buildings the game
-  skips drawing for a few frames keep their shadow.
-- The ray traced shadows' fixed tunings are now settings (Ray tracing):
-  ray bias, edge filter, caster grace, off-screen shadow memory and budget,
-  and foliage shadow detail.
-- The fire and flame lights from 3D particles flicker with their flames and
-  take their colour (deep orange, yellower as they flare).
-- "Modern target markers" is now "High quality HUD". Like the target
-  brackets, pointers and gunsights, the rest of the HUD is now drawn by
-  shaders at the screen's resolution in the originals' colours and
-  see-through parts: the dials and gauges, radar and map frames, map and
-  radar symbols, numerals, weapon icons, the boss meter, threat arrow, bars
-  and pause panel. Text and the level maps are drawn sharp from their own
-  textures.
-- Explosion and fire smoke from Red Skies' own debris is now a real 3D
-  volume (ray marched, lit by the sun through itself, cut where it meets
-  the ground, walls or planes) instead of a flat disc; water drops are lit
-  spheres. Embers, drops and smoke collide with the ground, rocks,
-  buildings and planes like the sparks already did.
-- Fixed 200-450 ms hitches the first time a shader-drawn HUD sprite or a 3D
-  particle appeared where the draw could not wait: their shaders compile on
-  a worker while the sprite is drawn as it is for those few frames.
-- Fixed lamp glows (the hangar's) showing as soft squares: a 3D light now
-  fades out within its sprite's own glow.
-- 3D smoke, mist and dust use the sky's cloud model, made small: each puff
-  a cluster of billows (number, sizes, spread and stretch its own) shaped
-  by Perlin-Worley noise and lit like the sky's clouds (light depth toward
-  the sun, multiple scattering with a silver lining, Beer-Powder, the open
-  sky above). Mist is low, wide and thin; dust dense and lumpy. Each puff's
-  look follows where it is (it no longer jumps between puffs as the game
-  re-sorts them: flicker).
-- With the modern sky on, the game's cloud puff sprites are left to its
-  volumetric clouds and terrain mist (one world-space volume, lit as
-  clouds). Drawn one by one they swam, flickered, were grainy, showed
-  coloured rims and cost their overdraw.
-- 3D particles are made only from the game's particle textures and its
-  lights' glows. Other blended world surfaces were guessed at from their
-  pictures and turned into volumes too: lava into burning smoke puffs, neon
-  signs into tracers, a ship's glass into a shockwave, and plain translucent
-  geometry into smoke puffs. They are now drawn as the game draws them.
-- 3D smoke and mist puffs no longer show a mesh of dots or odd brown
-  shading far away: each pixel's place in the world is now worked out
-  without rounding its depth to a few steps, so every pixel of a puff agrees
-  on its middle, size and plane.
-- 3D smoke and mist keep their hue when lit toward a low sun (brought into
-  range by the brightest channel, not clipped channel by channel), and take
-  their noise about each puff's own middle.
-- 3D smoke's cellular (Worley) noise fades to its average once its cells
-  near a pixel's size, as its other noise already did. Left in, it aliased
-  into a shimmering mesh of dots with coloured fringes on small or distant
-  puffs.
-- 3D particles take the camera as the sprites are drawn, with the temporal
-  upscaler's (DLSS/FSR/XeSS) jitter. Without it every puff's place, size and
-  shape moved a little each frame, which the upscaler turned into a mesh of
-  dots and row streaks over all 3D smoke and mist.
-- The log lists the 3D particles by texture (its dump name, what it became,
-  or why it stayed 2D).
-- Flak bursts' smoke puffs (Burst3) were rendered as burning fireballs,
-  giving the rainbow-cored puffs (dark red, orange, yellow, white) clustered
-  round planes in the sky. They are now white smoke, and the burst's flash
-  (Burst1) is now a white glow. blast3, a dark dirt smoke, is no longer
-  fire. Boat wakes, waterfalls and the tornado funnel keep their own card
-  instead of turning into round smoke balls.
-- New HUD texture override (HUD tab, off by default): on, a texture pack's
-  HUD images (upscaled or PBR) replace the shader-drawn HUD where the pack
-  has them.
-- Less CPU time on effects: finding a palette texture for an effect's light
-  no longer searches every texture each draw.
-- cpu_profile = true in settings.toml logs where the CPU time goes (a
-  sampling profiler, results every 15 s).
-- Fixed stretched, broken characters (the hangar's NPCs) with refined
-  meshes on: skinned models keep their original mesh.
-- Fixed Local refinement stopping at "Private runtime incomplete" with
-  High or Ultra AI materials.
-- Fixed a crash in flight when two background shader compiles finished
-  the same shader: the second freed the first while draws still used it.
-- Each level has a wind of its own: its direction wanders, its speed swells
-  and eases, and it gusts. Levels with a Weather entity (the storm levels)
-  use its wind angle, strength and gust timings; other levels get a
-  direction of their own.
-- The launcher and the in-game menu are more compact: a smaller header,
-  tighter rows and a shorter description box, so more rows fit.
-- That wind drives the effects: explosion and fire smoke and embers drift
-  with it and its gusts and are pushed by planes' wakes and nearby blasts;
-  clouds and the terrain mist drift with the wind aloft (a little faster,
-  veered); rain falls slanted the way it blows; debris pieces follow its
-  direction instead of a fixed one.
+- Vanilla visuals switch: a button in the in-game menu's top left corner and
+  the Delete key (set under Display) flip between the original game's look
+  and Red Skies'. Your own settings are kept and come back.
+- Settings are named for their technique instead of "Modern": Physical sky
+  (Nubis clouds), Aerial perspective fog, FFT ocean, Heat haze boost effect,
+  and DXR or raster names for the lighting (XeGTAO, SSILVB, PCSS, SSSR).
+- Ray traced shadows fixes; High quality HUD drawn by shaders.
+- Screenshots on F3 (F12 still works): SDR PNG, and with HDR a 16-bit HDR
+  PNG and a lossless JPEG XR. F2 toggles and saves the FPS counter, which
+  now has no panel, outlined text and the GPU's frame time.
+- Fixed white squares and a GPU hang at explosions, broken skinned
+  characters, and a crash when two shader compiles finished together.
+- With material maps (PBR) on, the game's environment maps are blocked: its
+  cube-map shine and the lighting it looked up through its normal maps no
+  longer stack on top of PBR (water, sky and ray traced reflections kept).
 
-Game
-- New Skip intro option (Game tab): boots straight to the start menu without
-  the logo and attract movies. Off by default.
-- The Frame rate row is gone: the game's own timer follows the FPS cap
-  (Display > Frame pacing and latency), which can be Unlimited.
-- New defaults: FPS cap Unlimited with the G-SYNC / FreeSync cap on, Skip
-  intro on, render resolution 75% with the upscaler at Quality and 10%
-  sharpness, frame generation off, Performance effects with a 6 ms GPU
-  budget, draw distance 200%, refined meshes High with distant meshes
-  Medium from 1250 units, local meshes, textures and materials on with
-  Ultra AI materials and material replacements off, diagnostics on, debris
-  lasts 10x, fog distance 10000, sky dome 70%, sun size 75%, free camera
-  speed 31, English subtitles at 100% with a 10% box, and no closed, music
-  or menu captions.
-- Graphics > Sharpening is merged into Advanced graphics > Upscaler sharpness:
-  one setting for every upscaler, never applied twice.
+Game and frame pacing
+- Skip intro option; the game's timer follows the FPS cap.
+- Frame pacing and latency page: FPS caps, Reflex / Anti-Lag 2 / XeLL,
+  queued frames, timer and thread priorities.
+- Fixed DLSS frame generation holding the game at half its cap.
+- Fewer hitches; one upscaler sharpness setting; new defaults; more compact
+  launcher and menu.
 
-Frame pacing and latency
-- New Display > Frame pacing and latency page: FPS cap, G-SYNC / FreeSync cap,
-  frame limiter, low latency, queued frames, timer resolution and priorities.
-- Low latency runs NVIDIA Reflex (with Boost), AMD Anti-Lag 2 or Intel XeLL,
-  with or without frame generation. On by default.
-- The FPS cap is held by the low latency driver at the frame's start, so the
-  game and the renderer follow one pacer. Fixes uneven motion with DLSS frame
-  generation.
-- New precise limiter: high resolution timer, then a short spin, on fixed
-  deadlines. A slow frame no longer lets the next ones through back to back.
-- 0.5 ms Windows timer, no power throttling, MMCSS Games threads, above normal
-  priority and a high priority GPU queue. Each can be turned off.
+Build
+- build.bat installs missing tools and fetches and builds Effekseer 1.8 and
+  the effect files.
 
-Local refinement
-- Fixed AI materials falling back to rules only at High and Ultra: the
-  Marigold and SigLIP 2 packages were never installed.
-- refine.log keeps the setup's install steps, and model downloads log each
-  percentage once.
-
-Red Skies 1.25.1
-================
-
-- Tweaked default settings in the launcher, Insert menu and RecompLauncher.
-
-Red Skies 1.25.0
-================
-
-Upgrade notes
+Red Skies 1.25
+==============
+- 1.25.1: tweaked default settings.
+- Less stutter in flight from GPU caching and fewer scene rebuilds. Fixed
+  striped menu shadows; better terrain shadows, weapon lighting, sky colors
+  and coastal water. F4 toggles sun shadows.
+- Debris bounces off scenery and vehicles, sinks in water, lasts longer.
+- Local refinement: distance-switched mesh presets, 5x faster mesh builds,
+  better materials and AI material tiers, upscaled cutscenes.
+- Launcher: larger text, sound captions in three languages, interface
+  animation choices, diagnostics and logs page.
 - Rebuild older mesh presets for this release.
-- To keep editable originals, turn off Delete source PNGs before loading
-  replacements. Lossy BC7 conversion deletes PNGs by default, even in play.
-
-Rendering and effects
-- GPU caching and fewer scene rebuilds reduce stutter in flight, especially
-  with Medium and High refinement. Optimized clouds and texture loading.
-- Fixed striped menu shadows and lighting on animated meshes in Raster
-  and DXR. Press F4 to toggle sun shadows.
-- Improved terrain shadows, weapon lighting and sky colors. Restored
-  coastal water and removed stray water over the Arixo desert.
-- Debris bounces off scenery, vehicles and other debris. Casings drift in
-  aircraft wakes. Debris sinks in water and sparks go out.
-- Advanced graphics > Water and effects controls debris physics and
-  lifetime (4x default, 1x original, up to 10x).
-
-Local refinement and asset packs
-- Graphics > Local refinement lets you switch between two mesh presets
-  by distance. Mesh builds are about 5x faster, texture upscaling 2.5x.
-- Improved aircraft, terrain, buildings, ships and the title banner.
-  Refinement installs its tools locally and clears temporary files.
-- Improved reflections on paint, glass and metal. Fixed sRGB material maps
-  and inconsistent aircraft shine. Set Packs > Materials > Gloss to 0%
-  for the previous look.
-- Local material detection cut unclassified textures from 372 to 48.
-  AI materials offers Standard, High and Ultra with rule-based fallback.
-- Asset packs > Process game videos upscales cutscenes and keeps original
-  audio. Builds resume after stops. Custom videos take priority.
-
-Launcher and Insert menu
-- Text is 10% larger. Subtitles > Sound captions covers effects and scenes
-  in English, German and French. Captions stay up at least 3 seconds.
-- Display adds smoother target markers and Full, Reduced or Off interface
-  animations. Fixed HUD tracking and the FPS counter turning itself on. F2
-  toggles the counter for the session only.
-- Display > Diagnostics and logs controls logging and timers (on by
-  default). Background logging caps non-error output at 64 MB per session.
 
 Earlier releases
 ----------------

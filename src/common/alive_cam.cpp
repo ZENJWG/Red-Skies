@@ -350,7 +350,19 @@ void Reset() {
 }  // namespace
 
 void Frame(uint8_t* base, bool flight) {
-    (void)base;
+    // the game's own views back between frames: the move is for the picture only. Left in the game's camera, its
+    // flight and aim (which steer toward where the camera looks) read it, and each gun kick and lean turned the plane
+    // the player flies (it leaned off to one side while firing)
+    for (int i = 0; i < g_nwritten; i++) {
+        const Written& w = g_written[i];
+        if (Same(Read(base, w.vp + 0x04), w.eye) && Same(Read(base, w.vp + 0x10), w.at) &&
+            Same(Read(base, w.vp + 0x1C), w.up)) {
+            Write(base, w.vp + 0x04, w.orig_eye);
+            Write(base, w.vp + 0x10, w.orig_at);
+            Write(base, w.vp + 0x1C, w.orig_up);
+        }
+    }
+    g_nwritten = 0;
     flight = flight && Enabled();
     // the main view: the one that covers most of the screen (not split screen)
     g_main_cam = g_main_vp = 0;

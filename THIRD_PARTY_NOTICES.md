@@ -112,6 +112,18 @@ Copyright (c) 2018 RetroAchievements.org) and [cJSON](https://github.com/DaveGam
 Copyright (c) 2009-2017 Dave Gamble and cJSON contributors), each with its license in
 `vendor/rl_achievements/sdk/third_party/`.
 
+## Effekseer
+
+https://github.com/effekseer/Effekseer (tag 1808, Effekseer 1.8): The MIT License, Copyright (c) 2011 Effekseer
+Project. The modern particle system plays its effect files (`sdk/runtime/gpu/effekseer_layer.cpp`); build.bat fetches
+and builds it into `vendor/effekseer/`, and the release carries its license as `licenses/effekseer.txt`. Its DX12
+renderer includes [LLGI](https://github.com/altseed/LLGI) (zlib License, Copyright (c) 2019 Altseed;
+`licenses/llgi.txt`).
+
+## NVIDIA Flow
+
+build.bat fetches the `flow` folder of https://github.com/NVIDIA-Omniverse/PhysX into `vendor/nvflow/` for a later
+fluid simulation. Nothing of it is built, linked or shipped yet.
 ## Dear ImGui example code
 
 The launcher's window and Direct3D 11 device setup follow Dear ImGui's `example_win32_directx11` (MIT License,

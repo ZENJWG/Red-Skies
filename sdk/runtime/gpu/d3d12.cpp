@@ -75,6 +75,10 @@
 #include "gpu/meshpack.h"
 #include "gpu/foliage_material.h"
 #include "gpu/grass_blades.h"
+#include "gpu/gpu_particles.h"
+#include "gpu/particle_volume.h"
+#include "gpu/particle_effects.h"
+#include "gpu/effekseer_layer.h"
 #include "gpu/wind.h"
 #include "gpu/upscale_resolution.h"
 #include "gpu/texturedumper.h"
@@ -647,6 +651,8 @@ RaytracingAccelerationStructure world : register(t3);
 bool Hidden(float3 from, float3 to) {
     float3 d = to - from;
     float len = length(d);
+    // (a broken place traced as a ray can run on until Windows removes the device)
+    if (any(!isfinite(from)) || any(!isfinite(to)) || !(len < 1e5)) return false;
     // Leave a small gap at an embedded source without skipping a whole wall.
     float reach = len - clamp(len*.025,.12,1.25);
     if (reach <= .035) return false;
@@ -1095,6 +1101,7 @@ struct Tex {
     // what the effect is, from the game's own texture (ParticleKind): 0 unknown (judged by its picture), else the 3D
     // particle mode + 1; its material (objects) and whether it burns
     uint8_t pt_kind = 0, pt_sub = 0, pt_warm = 0;
+    uint8_t pt_family = 0;  // its effect family (particle_effects.h Family), 0 unknown
     uint64_t pt_key = 0;  // its texture pack key (dumps\...\WxH_key_format), for the 3D particles' log by texture
     float floor_raw = 0;  // the background's brightness uncapped (a light's or a light shaft's grey card)
     bool foliage = false;   // cut out and green: leaves of a tree or bush (the foliage sway)
@@ -1535,6 +1542,8 @@ private:
         double all_game = 0, all_compile = 0, all_pack = 0, all_swap = 0, all_sleep = 0,
                all_gpu = 0, all_draw = 0, all_setup = 0, all_title_wait = 0;
         double all_mesh = 0, all_rt = 0, all_camera = 0, all_craft = 0;
+        // every pass's time over the stretch (its line: where the render thread's frame goes, not only in hitches)
+        std::vector<FrameSpan> spans;
         uint32_t fallbacks = 0, harvested = 0;
         std::chrono::steady_clock::time_point since{};
     } pacing_;
@@ -1542,6 +1551,7 @@ private:
     void LogFrameTime(double ms);
     // frame generation's frames per rendered one, for the fps cap (app::PacedFps; 0 off)
     void SetGenerated(uint32_t n);
+    uint32_t generated_ = 0;  // as SetGenerated was last told
     // the frame's start: the low latency mode and who holds the fps cap (gpu/low_latency.h, or the generator's own)
     void ApplyLatency();
     bool LatencyOwned() const { return fg_ && fg_->LatencyName(); }
@@ -1620,6 +1630,7 @@ private:
     // BlitFrame's FSR 1 steps: post_[i] at w x h, kept between frames, its view at kRtvCount + kFrames + i
     ID3D12Resource* PostTarget(int i, uint32_t w, uint32_t h);
     void CopyScreenshot(ID3D12Resource* bb, D3D12_RESOURCE_STATES& bs);  // DrawFrame, before the overlays
+    void CopyHdrScreenshot(ID3D12Resource* sdr);  // HDR output: the same frame as PQ, 16 bits (sdr_ readable)
     void SaveScreenshot();                                               // the next Present, before its frame
     void FsrPass(const char* entry, ID3D12Resource* src, DXGI_FORMAT fmt, const float c[20]);
     void RenderUi();
@@ -1688,6 +1699,30 @@ private:
         if (dt > 0.25) dt = anim_dt_;  // a load or a pause: no jump
         anim_dt_ += (std::clamp(dt, 0.001, 0.1) - anim_dt_) * 0.05;
         anim_seconds_ += anim_dt_;
+    }
+    // the effects' simulation step (the debris, the modern particles, Effekseer): the even step of each shown frame
+    // (anim_dt_) while the game runs, 0 while it is paused. The game's clock, read here from another thread at some
+    // point of its frame, stepped them unevenly (nothing one frame, two the next): smooth play, juddering explosions.
+    // reset: the game's clock went back (a new level)
+    double sim_game_ = -1;
+    uint32_t sim_still_ = 0;
+    uint64_t sim_frame_ = ~0ull;
+    float sim_dt_ = 0;
+    bool sim_reset_ = false;
+    void SimTick() {
+        if (sim_frame_ == presents_) return;
+        sim_frame_ = presents_;
+        const double g = g_game_clock ? g_game_clock() : anim_seconds_;
+        sim_reset_ = sim_game_ >= 0 && g < sim_game_ - 0.5;
+        if (sim_game_ < 0 || sim_reset_) {
+            sim_dt_ = 0, sim_still_ = 0;
+        } else {
+            if (g > sim_game_) sim_still_ = 0;
+            else if (sim_still_ < 1000) sim_still_++;
+            // running while its clock moved within the last few frames (it misses a frame's tick now and then)
+            sim_dt_ = sim_still_ < 4 ? float(std::min(anim_dt_, 0.1)) : 0.0f;
+        }
+        sim_game_ = g;
     }
     void SkyDraw(const State& s, const Assembled& a);
     CloudConstants SkyClouds() const;
@@ -1831,8 +1866,10 @@ private:
     // env map draws since the last report: met, taken, then left as they are because: not a program or the sky,
     // not the world's target, no depth test, another blend, mirrored World, no info target
     uint32_t env_stats_[9] = {};  // [8]: lighting cubes (by the normal), left as they are
+    uint32_t env_blocked_ = 0;    // the game's env map draws blocked for the material maps (EnvBlock)
     std::map<uint64_t, uint32_t> env_blends_;  // the blends left to the game's env map: src | dst << 16 | op << 32
     uint32_t EnvStage(const State& s, const Assembled& a, const DrawShaders& sh, const PixelKey& pk);
+    uint32_t EnvBlock(const State& s, const Assembled& a, const DrawShaders& sh, const PixelKey& pk);
     void EnvApply();
     // the ray traced scene is built for the shadows, the water's or the env maps' reflections, or the GI
     bool RtScene() const { return rts_on_ || Reflections() || EnvReflections() || RtGiOn(); }
@@ -1856,10 +1893,20 @@ private:
         if (spray_frame_.have && !spray_frame_.applied) SprayApply();
         if (sky_frame_.have && !sky_frame_.applied) SkyOverlay();
         PropLayerApply();  // translucent effects over the fogged world
+        // the modern particles' volumes, haze and fluid before the upscale (particle_upscale "before"): it accumulates
+        // their noise over frames, and the reactive mask (ReactiveBegin, ReactiveEnd) keeps their history from smearing
+        if (up_frame_.have && !up_frame_.applied && spray_frame_.have && !spray_frame_.debris && ParticlesBeforeUpscale())
+            ModernParticlesApply(1);
+        if (up_frame_.have && !up_frame_.applied) EffekseerApply();
         if (up_frame_.have && !up_frame_.applied) Upscale();
         // the debris: after the upscale, at the output's size: drawn before it, the upscaler's history (which moves each pixel by
         // the depth behind it, as they write none) smeared them behind as the camera moved
-        if (spray_frame_.have && !spray_frame_.debris) DebrisApply();
+        if (spray_frame_.have && !spray_frame_.debris) {
+            DebrisApply();
+            // the modern particle system beside it (gpu_particles.h): its sharp light alone when its volumes were
+            // drawn before the upscale, else all of it
+            ModernParticlesApply(mp_pre_frame_ == presents_ ? 2 : 0);
+        }
         if (post_frame_.have && !post_frame_.applied) PostFxApply();
         if (spray_frame_.have && !spray_frame_.lens) LensApply();
         // Match the final scene, including all post-upscale effects, before the first guest HUD draw.
@@ -2010,6 +2057,9 @@ private:
         bool calm = false;  // a flash begun outside flight: a lamp over a menu's backdrop, never lit
         float gone = 0;     // seconds since it was last met: a frame or two without its effect is no new one
         float speed = 0;    // units a second, eased: a tracer or a muzzle flash on a moving plane
+        float wspeed = 0;   // units a second in the world, eased: a shot's glow flies on, an explosion stays
+        uint8_t seen = 0;   // frames it was met after its first
+        int8_t wet = -1;    // a flash at the open sea's surface (a shot into the water): 1, else 0; -1 not known yet
     };
     std::vector<uint32_t> fx_drawn_;  // the ids of the shown lights drawn last frame (the strongest kFxLights)
     uint32_t fx_late_ = 0, fx_late_frames_ = 0, fx_rt_flips_ = 0, fx_frames_ = 0;  // for the log: the lights' steadiness
@@ -2029,7 +2079,22 @@ private:
         float pos[3], size, col[3];
         uint32_t id;
     };
+    float wind_screen_[2] = {1, 0};  // the wind's direction on screen, x right, y up (WindTick)
     std::vector<DebrisSource> debris_bursts_, debris_fires_;
+    std::vector<DebrisSource> water_hits_;  // flashes at the open sea's surface: splashes in place of sparks and fire
+    // p at the open sea's surface or under it (a shot through shallow water hits the seabed): no land, rock or deck
+    // there, so a hit there is in water. above: how far over the surface still counts
+    bool OnSea(const float p[3], float above = 3.0f) const;
+    // its answers by column (3 units across, 4 high), kept a second and a half: a sweep against the world's meshes each,
+    // and a burst of dust or sparks asks for hundreds of points a frame (at most kSeaSweeps new ones a frame)
+    struct SeaCell {
+        uint64_t frame;
+        bool wet;
+    };
+    static constexpr uint32_t kSeaSweeps = 24;
+    mutable std::unordered_map<uint64_t, SeaCell> sea_cells_;
+    mutable uint64_t sea_frame_ = ~0ull;
+    mutable uint32_t sea_sweeps_ = 0;
     std::vector<uint32_t> debris_linger_;
     Debris debris_;
     struct Ripple { shards::Impact impact; double time; };
@@ -2038,6 +2103,285 @@ private:
     uint32_t fx_next_id_ = 1;
     void DebrisApply();
     ID3D12PipelineState* DebrisPipeline(DXGI_FORMAT fmt);
+    // the modern particle system (particle_system "modern", gpu_particles.h): the game's particle draws of a replaced
+    // family captured in Draw (ModernCapture) instead of drawn, its spawns and the explosions' and fires' sources as
+    // GPU emitters, all drawn by ModernParticlesApply after the upscale; Effekseer's effects (effekseer_layer.h)
+    // before it, at the render size with the depth
+    struct MpBatch {
+        ComPtr<ID3D12Resource> tex;
+        D3D12_SHADER_RESOURCE_VIEW_DESC sv;
+        uint32_t first, count;
+        bool oit;  // blended over (the order independent targets), else additive onto the frame
+    };
+    std::vector<modern_particles::QuadVertex> mp_verts_;
+    std::vector<MpBatch> mp_batches_;
+    // the game's smoke, fire, dust and spray puffs after it deletes them (MpGhosts): the last quad of one gone from
+    // its draws, drawn on fading out and spreading, instead of popping out at the end of its life
+    struct MpPuff {
+        ComPtr<ID3D12Resource> tex;
+        D3D12_SHADER_RESOURCE_VIEW_DESC sv;
+        bool oit;
+        uint8_t family;
+        float c[3], size, age, life;
+        float vel[3];  // units a second, from its last two frames (a ghost drifts on, slowing)
+        uint32_t first;  // its first vertex in mp_verts_ (this frame's)
+        float seed;      // its noise's seed, kept from its first frame (from its place then)
+        modern_particles::QuadVertex v[6];
+    };
+    std::vector<MpPuff> mp_prev_puffs_, mp_ghosts_;
+    void MpGhosts(float dt, bool reset);
+    // what throws off GPU particles this frame: the explosions and fires (DebrisApply), the captured fire and sparks
+    struct MpSource {
+        float pos[3], size, vel[3];
+        uint32_t family;
+        float count, heat;  // particles (before particle_quality's and the budget's scale), 0 to 1
+    };
+    std::vector<MpSource> mp_sources_;
+    // explosions for the GPU particles: told by the game (an explosion texture's emitter loaded anew, its first
+    // particles born: the hooks) or, for those the hooks miss, found from the effect lights (DebrisApply). One burst
+    // of sparks, embers (and, found from a light, smoke) each: one within reach of another in the last second is it
+    struct MpBurst {
+        float pos[3], size;
+        double at;
+    };
+    std::vector<MpBurst> mp_found_bursts_, mp_recent_bursts_;
+    // smoke's shadow on the world (particle_shadows): the frame's thick smoke as spheres, x y z and radius, w their
+    // density; the world under them darkened toward the sun before the particles are drawn (ModernSmokeShadows)
+    struct MpCaster {
+        float pos[3], radius, density;
+    };
+    std::vector<MpCaster> mp_casters_;
+    ComPtr<ID3D12Resource> mp_shadow_copy_;
+    D3D12_RESOURCE_STATES mp_shadow_copy_state_ = D3D12_RESOURCE_STATE_COMMON;
+    uint32_t mp_shadow_w_ = 0, mp_shadow_h_ = 0;
+    DXGI_FORMAT mp_shadow_fmt_ = DXGI_FORMAT_UNKNOWN;
+    void ModernSmokeShadows(Target& rt, Target& ds, const float inv[16], const float eye[3]);
+    // the fluid simulation (gpu/particle_volume.h; fluid_simulation selective, full): local smoke and fire grids
+    struct FluidInst {
+        bool live = false, explosion = false, cleared = false;
+        float centre[3] = {}, size = 0, lo[3] = {}, box = 0;
+        double born = 0, fed = 0;
+        uint32_t n = 0, dcur = 0, pcur = 0;
+        ComPtr<ID3D12Resource> vel[2], den[2], pres[2], div;
+        D3D12_RESOURCE_STATES vel_s[2] = {}, den_s[2] = {}, pres_s[2] = {}, div_s = {};
+    };
+    std::array<FluidInst, fluid::kMaxInstances> fluid_{};
+    ComPtr<ID3D12RootSignature> fluid_cs_root_, fluid_root_;
+    ComPtr<ID3D12PipelineState> fluid_clear_, fluid_advect_, fluid_div_, fluid_pres_, fluid_proj_;
+    std::unordered_map<uint32_t, ComPtr<ID3D12PipelineState>> fluid_draw_;  // by the target's format
+    bool fluid_failed_ = false;
+    uint32_t fluid_live_ = 0;
+    bool FluidInit();
+    bool FluidResources(FluidInst& f, uint32_t n);
+    void FluidApply(Target& rt, Target& ds, const float vp[16], const float inv[16], const float eye[3]);
+    std::unordered_map<uint32_t, uint64_t> mp_seen_emitters_;  // an explosion emitter's load: the present first met
+    // the captured draws that could be Effekseer's, this frame's and the last's: an effect file plays where it stands,
+    // so a draw is given to Effekseer only once it is seen standing still (not a gun's flame on a plane in flight, a
+    // rocket's flame, a fireball flying: those stay the game's own sprites, moving as the game moves them)
+    struct MpStill {
+        float pos[3];
+        float size;
+        uint8_t family;
+        double at;
+    };
+    std::vector<MpStill> mp_still_now_, mp_still_prev_;
+    uint64_t mp_still_frame_ = UINT64_MAX;
+    bool MpStandsStill(uint8_t family, const float pos[3], float size) {
+        if (mp_still_frame_ != presents_) {
+            mp_still_frame_ = presents_;
+            mp_still_prev_.swap(mp_still_now_);
+            mp_still_now_.clear();
+            std::erase_if(mp_still_prev_, [&](const MpStill& m) { return anim_seconds_ - m.at > 0.25; });
+        }
+        if (mp_still_now_.size() < 256) mp_still_now_.push_back({{pos[0], pos[1], pos[2]}, size, family, anim_seconds_});
+        // the nearest of the family last frame within reach: still when it moved under 4 units a second
+        const float reach = std::max(size * 2.0f, 30.0f);
+        float best = reach * reach;
+        const MpStill* closest = nullptr;
+        for (const MpStill& m : mp_still_prev_) {
+            if (m.family != family) continue;
+            float d2 = 0;
+            for (int c = 0; c < 3; c++) d2 += (m.pos[c] - pos[c]) * (m.pos[c] - pos[c]);
+            if (d2 < best) best = d2, closest = &m;
+        }
+        if (!closest) return false;  // not seen before: the game's sprite this frame, Effekseer's once it is known still
+        const double dt = anim_seconds_ - closest->at;
+        return dt > 1e-4 && std::sqrt(best) / dt < 4.0;
+    }
+    std::vector<modern_particles::Emitter> mp_heat_;     // hot sources for the heat distortion, this frame
+    // the effects' motion (EffectsMotion): what the particles drew before the upscale this frame, drawn again into
+    // the upscaler's motion target: their constants, buffers and size
+    struct MpMotion {
+        uint64_t frame = ~0ull;
+        std::vector<float> cb;
+        D3D12_GPU_VIRTUAL_ADDRESS quads = 0, parts = 0, lists = 0;
+        bool gpu = false;
+        uint32_t w = 0, h = 0;
+    } mp_motion_;
+    bool mp_motion_failed_ = false;
+    bool mp_motion_logged_ = false;
+    void EffectsMotion(Target& ds, D3D12_CPU_DESCRIPTOR_HANDLE rtv, uint32_t w, uint32_t h, const float to_prev[16]);
+    ComPtr<ID3D12Resource> mp_parts_, mp_lists_, mp_args_, mp_readback_;
+    D3D12_RESOURCE_STATES mp_parts_state_ = D3D12_RESOURCE_STATE_COMMON, mp_lists_state_ = D3D12_RESOURCE_STATE_COMMON,
+                          mp_args_state_ = D3D12_RESOURCE_STATE_COMMON;
+    ComPtr<ID3D12Resource> mp_acc_, mp_rev_, mp_copy_;
+    D3D12_RESOURCE_STATES mp_acc_state_ = D3D12_RESOURCE_STATE_COMMON, mp_rev_state_ = D3D12_RESOURCE_STATE_COMMON,
+                          mp_copy_state_ = D3D12_RESOURCE_STATE_COMMON;
+    uint32_t mp_oit_w_ = 0, mp_oit_h_ = 0, mp_copy_w_ = 0, mp_copy_h_ = 0;
+    DXGI_FORMAT mp_copy_fmt_ = DXGI_FORMAT_UNKNOWN;
+    ComPtr<ID3D12RootSignature> mp_cs_root_, mp_root_;
+    ComPtr<ID3D12PipelineState> mp_emit_cs_, mp_sim_cs_;
+    // the simulation with world collision against the ray traced scene (particle_collision world, hybrid): made the
+    // first time it is wanted, with DXC (shader model 6.5); failed: depth collision stands in
+    ComPtr<ID3D12PipelineState> mp_sim_world_cs_;
+    // the particles' GPU time (their passes, and Effekseer's) and how far they have stepped down to keep within
+    // modern_particles::kGpuBudgetMs (particle_budget adaptive)
+    GpuTimer mp_timer_, efk_timer_, mp_post_timer_;  // mp_post_timer_: the stage after the upscale (ModernParticlesApply 2)
+    bool mp_timed_ = false, efk_timed_ = false, mp_post_timed_ = false;
+    // the modern particles in two stages (particle_upscale "before", with a temporal upscaler): the simulation, the
+    // volumes (blended), the haze and the fluid before the upscale; the sharp light (sparks, tracers, flashes) after.
+    // mp_pre_frame_: the present stage 1 ran in (stage 2 follows it, else stage 0 does it all after the upscale)
+    uint64_t mp_pre_frame_ = UINT64_MAX;
+    bool ParticlesBeforeUpscale() const {
+        return app::ParticlesModern() && app::Get().particle_upscale == "before" && UpscaleOn() && !mp_failed_;
+    }
+    // the reactive mask (UpscaleInputs::reactive): the frame copied before the effects drawn ahead of the upscale
+    // (ReactiveBegin, once a present), then each pixel's change marked (ReactiveEnd in Upscale), else cleared
+    UpTex up_reactive_;
+    ComPtr<ID3D12Resource> react_before_;
+    D3D12_RESOURCE_STATES react_before_state_ = D3D12_RESOURCE_STATE_COMMON;
+    DXGI_FORMAT react_before_fmt_ = DXGI_FORMAT_UNKNOWN;
+    uint32_t react_before_w_ = 0, react_before_h_ = 0;
+    ID3D12Resource* react_src_ = nullptr;
+    uint64_t react_frame_ = UINT64_MAX;
+    void ReactiveBegin(Target& rt);
+    void ReactiveEnd(Target& rt, uint32_t w, uint32_t h);
+    // the blended layer's temporal accumulation (particle_temporal, drawn after the upscale): this frame resolved
+    // (mp_cur_), blended with the last frames' reprojected and clamped to its neighbours (mp_hist_, ping-ponged)
+    ComPtr<ID3D12Resource> mp_cur_, mp_hist_[2];
+    D3D12_RESOURCE_STATES mp_cur_state_ = D3D12_RESOURCE_STATE_COMMON, mp_hist_state_[2] = {};
+    uint32_t mp_hist_w_ = 0, mp_hist_h_ = 0, mp_hist_i_ = 0;
+    uint64_t mp_hist_frame_ = UINT64_MAX;  // the present the history was last written in
+    float mp_prev_vp_[16] = {};
+    uint32_t mp_degrade_ = 0;
+    double mp_degrade_at_ = 0;
+    bool mp_world_failed_ = false;
+    ID3D12PipelineState* ModernWorldSim();
+    ComPtr<ID3D12CommandSignature> mp_draw_sig_;
+    std::unordered_map<uint32_t, ComPtr<ID3D12PipelineState>> mp_psos_;
+    uint32_t mp_capacity_ = 0, mp_head_ = 0, mp_alive_ = 0, mp_captured_ = 0;
+    float mp_adapt_ = 1;          // particle_budget adaptive: emission eased down near the budget
+    double mp_clock_ = -1, mp_told_ = 0;
+    float mp_dt_ = 0;     // the last frame's game time step (the captured draws' emission)
+    // the camera's last place and its velocity (the particles' camv: what rides on the game's motion blurs against it)
+    float mp_eye_prev_[3] = {}, mp_camv_[3] = {};
+    float wisp_speed_ = 0, wisp_env_ = 0;
+    // the frame's tracers, their ends (ModernCapture): their smoke left along them (tracer_smoke)
+    struct TracerTrail {
+        float a[3], b[3];
+    };
+    std::vector<TracerTrail> tracer_trails_;  // the cloud wisps' rate: the plane's speed and boost, the air it is in (eased)
+    bool mp_eye_have_ = false;
+    bool mp_failed_ = false, mp_ready_ = false, mp_kill_ = false;
+    std::unique_ptr<effekseer::Layer> efk_;
+    // the Effekseer effects playing (their space), read once a present: a game sprite inside one stays hidden (its
+    // effect stands in), so a fire or blast judged moving some frames (MpStandsStill) does not flick back to the
+    // game's sprite between them
+    std::vector<effekseer::Spot> efk_spots_;
+    uint64_t efk_spots_frame_ = ~0ull;
+    // an explosion now or a moment ago within reach of pos: a shock (an explosion's first 0.7 s), a blast still
+    // remembered (4 s), an explosion sprite's hot source this frame or an Effekseer effect playing there
+    bool NearExplosion(const float pos[3], float reach) {
+        auto close_to = [&](const float* p, float r) {
+            float d2 = 0;
+            for (int c = 0; c < 3; c++) d2 += (p[c] - pos[c]) * (p[c] - pos[c]);
+            return d2 < (r + reach) * (r + reach);
+        };
+        for (const Shock& sk : shocks_)
+            if (close_to(sk.pos, sk.size * 3.0f + 10.0f)) return true;
+        for (const GrassBlast& gb : grass_blasts_)
+            if (anim_seconds_ - gb.birth < 3.0 && close_to(gb.pos, gb.size * 3.0f + 10.0f)) return true;
+        for (const modern_particles::Emitter& h : mp_heat_)
+            if (h.family == uint32_t(particles::Family::Explosion) && close_to(h.pos, h.size * 2.0f)) return true;
+        return InEffekseerSpot(pos, reach);
+    }
+    // a draw's middle in the world and its half reach, from up to 16 of its vertices
+    bool DrawMiddle(const State& s, const Assembled& a, bool prog, float mid[3], float& reach);
+    bool InEffekseerSpot(const float pos[3], float size) {
+        if (efk_spots_frame_ != presents_) {
+            efk_spots_frame_ = presents_;
+            efk_spots_.clear();
+            if (efk_) efk_->Spots(efk_spots_);
+        }
+        for (const effekseer::Spot& e : efk_spots_) {
+            float d2 = 0;
+            for (int c = 0; c < 3; c++) d2 += (e.pos[c] - pos[c]) * (e.pos[c] - pos[c]);
+            const float reach = e.radius + size * 0.5f;
+            if (d2 < reach * reach) return true;
+        }
+        return false;
+    }
+    DXGI_FORMAT efk_fmt_ = DXGI_FORMAT_UNKNOWN;
+    bool efk_failed_ = false;
+    double efk_clock_ = -1;
+    // the scene Effekseer reads (EffekseerScene): the frame copied (its distortion) and its depth as R32_FLOAT (its
+    // soft particles); simultaneous access, so they are back in COMMON whenever a command list has run
+    ComPtr<ID3D12Resource> efk_bg_, efk_depth_;
+    // the frame as Effekseer left it, copied to be read back over it (EffekseerSanitize)
+    ComPtr<ID3D12Resource> efk_fix_;
+    uint32_t efk_fix_w_ = 0, efk_fix_h_ = 0;
+    DXGI_FORMAT efk_fix_fmt_ = DXGI_FORMAT_UNKNOWN;
+    void EffekseerSanitize(Target& rt);
+    bool FixCopy(Target& rt);          // efk_fix_ made for rt and holding a copy of it (rt left a render target)
+    void UpscaleSanitize(Target& rt);  // the upscaler's input held to 0 to 1 and made finite
+    bool up_fmt_logged_ = false;
+    uint32_t efk_scene_w_ = 0, efk_scene_h_ = 0;
+    DXGI_FORMAT efk_bg_fmt_ = DXGI_FORMAT_UNKNOWN;
+    uint64_t efk_scene_frame_ = ~uint64_t(0);
+    uint64_t efk_drawn_frame_ = ~uint64_t(0);
+    // the game's tracers as ModernCapture took them, logged every 10 s while any are drawn
+    // a tracer drawn as the game builds it (its strip, turned to the camera by the game, seen fine from behind the
+    // guns, as the vanilla particles show), only shaded as a burning round; rebuilt facing the camera in vsquad
+    // instead, from its middle, axis and width, every tracer fired ahead was lost
+    static constexpr bool kRebuildTracers = false;
+    // the modern system's particle draws (the families it replaces) not drawn by it: dropped (none of the game's
+    // shown: before the system was ready, after the upscale, the frame's quads full), or left to the game, with why
+    struct VanillaDiag {
+        uint32_t dropped = 0, left = 0;
+        const char* why_dropped = "";
+        const char* why_left = "";
+        const char* family = "";  // the last skipped for quads it cannot read
+    } van_;
+    struct TracerDiag {
+        uint32_t draws = 0, quads = 0, rebuilt = 0, widthless = 0, bad = 0, left = 0, added = 0, blended = 0;
+        // how bright the game makes them (its vertex colour times alpha, the brightest channel) seen end on (within
+        // about 25 degrees of the line of sight) and side on: a game that fades its strips edge on leaves none to see
+        uint32_t end_n = 0, side_n = 0;
+        float end_lum = 0, side_lum = 0;
+        // how far off (under 50, 200, 800 units, beyond) and how long (half its length, summed; the longest)
+        uint32_t span[4] = {};
+        float half_sum = 0, half_max = 0, width_sum = 0, width_min = 1e9f;
+        // the last one's texture stage 0 (colour op, args; alpha op, args), texture factor, programs, picture
+        uint32_t cop = 0, ca1 = 0, ca2 = 0, aop = 0, aa1 = 0, aa2 = 0, tf = 0;
+        bool vprog = false, pshader = false;
+        float tex_col[3] = {}, tex_alpha = 0, tex_cover = 0;
+        const char* why = "";
+        uint64_t logged = 0;
+    } trd_;
+    bool TracerLeft(bool tracer, const char* why) {  // a tracer draw left to the game: counted, false
+        if (tracer) trd_.left++, trd_.why = why;  // (the modern system's own count: skip, in ModernCapture)
+        return false;
+    }  // the present Effekseer last drew in (EffekseerApply: once a present)
+    bool EffekseerScene(Target& rt, Target& ds);
+    bool ModernCapture(const State& s, const Assembled& a, const DrawShaders& sh, const PsoKey& k,
+                       const DrawTextures& stages, bool glow_sprite);
+    bool ModernInit(uint32_t capacity);
+    ID3D12PipelineState* ModernPipeline(uint32_t kind, DXGI_FORMAT fmt);
+    // stage 0: all of it after the upscale; 1: before it (simulation, volumes, haze, fluid); 2: after it (the light)
+    void ModernParticlesApply(int stage);
+    void EffekseerApply();
+    bool EffekseerMake(DXGI_FORMAT fmt);
+    void EffekseerPreload(const Target& front);
     bool EnsureBloomTargets(uint32_t width, uint32_t height);
     Surface fx_last_rt_, fx_last_zs_;
     bool fx_occluded_ = false;
@@ -2119,17 +2463,46 @@ private:
     uint64_t mat_frame_ = ~0ull;           // the frame it was cleared in
     float mat_cam_[6][4] = {};             // DrawConstants::matcam of the frame (the next frame's draws)
     // tall grass (gpu/grass_blades.h): the mask the ground cover's draws write at the render size, cleared at the
-    // frame's first; the blades from it after the world (GrassApply)
-    ComPtr<ID3D12Resource> grass_tex_, grass_roots_, grass_args_;
+    // frame's first; after the world (GrassApply) the mask goes into the world field (grass_field_, kept from frame
+    // to frame; grass_best_ the field's pass's scratch) and the mesh shaders draw the blades from the field
+    ComPtr<ID3D12Resource> grass_tex_, grass_field_, grass_best_;
     D3D12_RESOURCE_STATES grass_state_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
-    D3D12_RESOURCE_STATES grass_roots_state_ = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-    D3D12_RESOURCE_STATES grass_args_state_ = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    D3D12_RESOURCE_STATES grass_field_state_ = D3D12_RESOURCE_STATE_COMMON;
+    D3D12_RESOURCE_STATES grass_best_state_ = D3D12_RESOURCE_STATE_COMMON;
+    // the surfaces (walls, cliffs, overhangs: grass_blades.h cssurf): the hash's slots, their tags, the nearest
+    // pixels' keys
+    ComPtr<ID3D12Resource> grass_surf_, grass_surf_tag_, grass_surf_best_;
+    D3D12_RESOURCE_STATES grass_surf_state_ = D3D12_RESOURCE_STATE_COMMON;
+    D3D12_RESOURCE_STATES grass_surf_tag_state_ = D3D12_RESOURCE_STATE_COMMON;
+    D3D12_RESOURCE_STATES grass_surf_best_state_ = D3D12_RESOURCE_STATE_COMMON;
     ComPtr<ID3D12RootSignature> grass_cs_root_, grass_root_;
-    ComPtr<ID3D12PipelineState> grass_cs_;
-    ComPtr<ID3D12CommandSignature> grass_sig_;
-    std::unordered_map<uint32_t, ComPtr<ID3D12PipelineState>> grass_psos_;  // by the target's format
+    ComPtr<ID3D12PipelineState> grass_clear_cs_, grass_field_cs_, grass_valid_cs_;
+    ComPtr<ID3D12PipelineState> grass_sclear_cs_, grass_surf_cs_, grass_surfw_cs_, grass_svalid_cs_;
+    std::unordered_map<uint32_t, ComPtr<ID3D12PipelineState>> grass_psos_;  // by the target's format and the pass
+    // the field emptied before its next pass (made, or the camera jumped: a new level or a cut)
+    bool grass_field_reset_ = true;
+    float grass_field_eye_[3] = {};
+    // a mesh shader pipeline (AS, MS and the PS of d, its other states too); null when it cannot be made
+    ComPtr<ID3D12PipelineState> MeshPipeline(const D3D12_GRAPHICS_PIPELINE_STATE_DESC& d, ID3DBlob* as, ID3DBlob* ms);
+    // the blades' mesh draws for the kinds on (moss first, under the grass), on the bound targets: the ground's rings
+    // by rings, the surfaces' slots by surfs
+    void GrassDispatch(D3D12_GPU_VIRTUAL_ADDRESS cb, bool grass, bool moss, uint32_t grass_top, uint32_t moss_top,
+                       ID3D12PipelineState* rings, ID3D12PipelineState* surfs);
     bool grass_failed_ = false;
     uint32_t grass_w_ = 0, grass_h_ = 0;
+    // the blades' flag (at the mask's size): where a blade was drawn this frame (grass_flag_frame_) and the ground's
+    // normal under it, for the RT shadows and the occlusion and bounce light, which take that normal for the blades and
+    // the ground between them instead of rebuilding one from the depth (it turns with the view among blades a pixel
+    // or two wide)
+    ComPtr<ID3D12Resource> grass_flag_;
+    D3D12_RESOURCE_STATES grass_flag_state_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    uint64_t grass_flag_frame_ = ~0ull;
+    ComPtr<ID3D12PipelineState> grass_debug_pso_;  // grass_debug's view of the field
+    bool grass_debug_failed_ = false;
+    static constexpr DXGI_FORMAT kGrassFlagFormat = DXGI_FORMAT_R8G8B8A8_UNORM;  // rgb the ground's normal, a coverage
+    // the flag's view at cpu, a null one when no blade was drawn into this frame's w x h world (it reads 0); the
+    // flag left in PIXEL_SHADER_RESOURCE
+    void GrassFlagView(D3D12_CPU_DESCRIPTOR_HANDLE cpu, uint32_t w, uint32_t h);
     struct {
         bool have = false, applied = false;
         Surface rt, zs;
@@ -2150,7 +2523,14 @@ private:
     void WindTick();
     bool GrassBegin(const State& s);
     bool GrassInit();
-    ID3D12PipelineState* GrassPipeline(DXGI_FORMAT fmt);
+    // the blades' DXIL, compiled (or read from the disk cache) on a worker: AS, MS, psmain, psedge, MS and PS of the
+    // motion pass, then the surfaces' AS, MS and motion MS; false until it is in (or when it failed)
+    static constexpr size_t kGrassBlobs = 9;
+    std::future<std::array<ComPtr<ID3DBlob>, kGrassBlobs>> grass_job_;
+    std::array<ComPtr<ID3DBlob>, kGrassBlobs> grass_blobs_;
+    bool grass_blobs_ready_ = false;
+    bool GrassBlobsReady();
+    ID3D12PipelineState* GrassPipeline(DXGI_FORMAT fmt, bool edges, bool surfaces = false);
     void GrassApply();
     // the blades' own motion for the upscalers (grass_blades.h vsmotion): last frame's camera and time, and what this
     // frame's draw needs to be drawn again into the motion target
@@ -2161,9 +2541,11 @@ private:
         uint64_t frame = ~0ull;
         D3D12_GPU_VIRTUAL_ADDRESS cb = 0;
         ID3D12Resource* depth = nullptr;
-        uint32_t blades = 0, leaves = 0;
+        bool grass = false, moss = false;
+        uint32_t grass_top = 0, moss_top = 0;  // the kinds' top rings
+        uint32_t srv = 0;  // the frame's mask (the blades' Grounded test drops the same blades)
     } grass_motion_;
-    ComPtr<ID3D12PipelineState> grass_motion_pso_;
+    ComPtr<ID3D12PipelineState> grass_motion_pso_, grass_motion_surf_pso_;
     bool grass_motion_failed_ = false;
     void GrassMotion(Target& ds, D3D12_CPU_DESCRIPTOR_HANDLE rtv, uint32_t w, uint32_t h);
     bool mat_cam_ok_ = false;
@@ -2181,6 +2563,56 @@ private:
         bool have = false, seen = false;
     };
     std::unordered_map<uint64_t, WakeTrail> wakes_;
+    // every unit's place and velocity, tracked by the particles once a frame from the aircraft snapshot (whatever the
+    // wakes' settings and distance): what a particle born on one moves with
+    struct MpCraft {
+        float pos[3] = {}, vel[3] = {};
+        float size = 0;
+        uint64_t frame = 0;
+        bool moving = false;  // its velocity measured
+    };
+    std::unordered_map<uint32_t, MpCraft> mp_crafts_;
+    uint64_t mp_crafts_frame_ = ~0ull;
+    void TrackCrafts() {
+        if (mp_crafts_frame_ == presents_) return;
+        mp_crafts_frame_ = presents_;
+        const size_t n = CraftSnapshot();
+        const float dt = float(std::clamp(anim_dt_, 1e-3, 0.1));
+        for (size_t i = 0; i < n; i++) {
+            const Craft& cr = craft_snapshot_[i];
+            MpCraft& m = mp_crafts_[cr.id];
+            const bool known = m.frame && m.frame + 1 == presents_;
+            float v[3], v2 = 0;
+            for (int c = 0; c < 3; c++) v[c] = (cr.pos[c] - m.pos[c]) / dt, v2 += v[c] * v[c];
+            if (!known || v2 > 600.0f * 600.0f) {  // new, lost a frame, or a jump (a respawn)
+                for (float& x : m.vel) x = 0;
+                m.moving = false;
+            } else {
+                for (int c = 0; c < 3; c++) m.vel[c] = m.moving ? m.vel[c] + (v[c] - m.vel[c]) * 0.5f : v[c];
+                m.moving = true;
+            }
+            for (int c = 0; c < 3; c++) m.pos[c] = cr.pos[c];
+            m.size = cr.size;
+            m.frame = presents_;
+        }
+        std::erase_if(mp_crafts_, [&](const auto& kv) { return kv.second.frame + 2 < presents_; });
+    }
+    // the velocity of the flying aircraft p is on (a gun's muzzle flash, an engine fire); null when it is on none, or
+    // on one barely moving
+    const float* CarrierVelocity(const float p[3]) {
+        TrackCrafts();
+        const float* best = nullptr;
+        float score = 1;
+        for (const auto& [id, m] : mp_crafts_) {
+            if (!m.moving || m.frame != presents_) continue;
+            const float r = std::clamp(m.size * 0.7f, 6.0f, 40.0f);
+            float d2 = 0, v2 = 0;
+            for (int c = 0; c < 3; c++) d2 += (p[c] - m.pos[c]) * (p[c] - m.pos[c]), v2 += m.vel[c] * m.vel[c];
+            if (v2 < 9.0f) continue;
+            if (d2 / (r * r) < score) score = d2 / (r * r), best = m.vel;
+        }
+        return best;
+    }
     airflow::Assets air_assets_;
     uint64_t air_collect_frame_=UINT64_MAX;
     uint32_t air_collect_count_=0;
@@ -2230,6 +2662,17 @@ private:
     ComPtr<ID3D12Resource> fx_tex_;  // kFxLights x 2 RGBA32F texels
     D3D12_RESOURCE_STATES fx_tex_state_ = D3D12_RESOURCE_STATE_COPY_DEST;
     GpuTimer fx_timer_, post_timer_, env_timer_;
+    // the frame's own GPU work (its command list, from its reset to its submit at the present) and the grass'; the
+    // frame timer's period is the GPU's whole frame, so the difference is what runs between: the frame generator's
+    // in-between frames and the present
+    GpuTimer frame_timer_, grass_timer_;
+    // the grass's load guard (GrassLoad): a step of kGrassLoads, cutting the blades' density and reach when their GPU
+    // time runs long, so too much grass (high density, height and width together) slows the frame instead of
+    // hanging the GPU until Windows removes the device
+    uint32_t grass_step_ = 0, grass_seen_ = 0, grass_over_ = 0, grass_under_ = 0, grass_cuts_ = 0;
+    float grass_worst_ms_ = 0;
+    uint64_t grass_load_log_ = 0;
+    bool frame_timed_ = false, grass_timed_ = false;
     bool post_timed_=false, env_timed_=false;
     void FxCollect(const State& s, const Assembled& a, const DrawShaders& sh, const PsoKey& k);
     bool FxAdd(const FxLight& l);
@@ -2311,7 +2754,7 @@ private:
         } else {
             cam = WorldCamera(vp, inv, eye);
         }
-        pvol_ok_ = st.particles_3d && st.particles_3d_strength > 0 && g_reversed_depth && cam;
+        pvol_ok_ = st.particles_3d && app::ParticlesEnhanced() && st.particles_3d_strength > 0 && g_reversed_depth && cam;
         if (!pvol_ok_) return false;
         // the camera as the sprites are drawn: jittered for the temporal upscaler (before it, at the render size).
         // Without it each pixel's place in the world was off by this frame's jitter, so every puff's middle, size and
@@ -2595,6 +3038,16 @@ private:
     static constexpr uint32_t kExitHistoryRtv = kExitMaskRtv + 1;
     static constexpr uint32_t kHazeRtv = kExitHistoryRtv + 1;
     static constexpr uint32_t kGrassRtv = kHazeRtv + 1;  // the tall grass mask (GrassBegin)
+    static constexpr uint32_t kGrassFlagRtv = kGrassRtv + 1;  // the blades' flag (GrassBegin)
+    static constexpr uint32_t kMpAccRtv = kGrassFlagRtv + 1;  // the modern particles' order independent targets
+    static constexpr uint32_t kMpRevRtv = kMpAccRtv + 1;
+    static constexpr uint32_t kEfkDepthRtv = kMpRevRtv + 1;  // Effekseer's copy of the scene's depth (EffekseerScene)
+    static constexpr uint32_t kReactiveRtv = kEfkDepthRtv + 1;  // the upscaler's reactive mask (ReactiveEnd)
+    static constexpr uint32_t kMpCurRtv = kReactiveRtv + 1;     // the blended layer resolved (temporal)
+    static constexpr uint32_t kMpHistRtv = kMpCurRtv + 1;       // and its two histories
+    static constexpr uint32_t kShotRtv = kMpHistRtv + 2;        // the HDR screenshot (CopyHdrScreenshot)
+    static constexpr uint32_t kEfkBgRtv = kShotRtv + 1;        // Effekseer's scene copy drawn (a format it cannot take)
+    static constexpr uint32_t kRtvHeapSize = kEfkBgRtv + 1;
     static constexpr DXGI_FORMAT kHazeFormat = DXGI_FORMAT_R16G16_FLOAT;
     PropLayer haze_;
     bool BeginHaze(const State& s);
@@ -2612,8 +3065,10 @@ private:
     bool SetOutputColorSpace(bool on);
     void UpdateHdrCalibration();
     D3D12_BOX frame_box_{};               // the frame's rectangle in the backbuffer, BlitFrame's last
-    ComPtr<ID3D12Resource> shot_;         // F12: the frame copied out of the backbuffer, saved at the next present
+    ComPtr<ID3D12Resource> shot_;         // the screenshot key: the frame copied out of the backbuffer, saved at the next present
     uint32_t shot_w_ = 0, shot_h_ = 0;
+    ComPtr<ID3D12Resource> shot_hdr_;     // HDR output: the same frame as the screen's PQ, R16G16B16A16 (CopyHdrScreenshot)
+    UpTex shot_pq_;                       // its whole backbuffer sized pass, released once read back
     float scale_ = 1.0f;    // host pixels per console pixel, down (the render scale)
     // and across: wider on a widescreen output, where the console's 4:3 frame is shown at the output's shape, so the
     // world is drawn at the output's own width rather than 4:3's and stretched (every target, the same two ratios)
@@ -2779,7 +3234,12 @@ bool D3D12Backend::Init(uint32_t width, uint32_t height) {
     up_timer_.Init(dev_.Get(), queue_.Get());
     fx_timer_.Init(dev_.Get(), queue_.Get());
     post_timer_.Init(dev_.Get(), queue_.Get());
+    mp_timer_.Init(dev_.Get(), queue_.Get());
+    efk_timer_.Init(dev_.Get(), queue_.Get());
+    mp_post_timer_.Init(dev_.Get(), queue_.Get());
     env_timer_.Init(dev_.Get(), queue_.Get());
+    frame_timer_.Init(dev_.Get(), queue_.Get());
+    grass_timer_.Init(dev_.Get(), queue_.Get());
     auto warm_start = PerfClock::now();
     if (RtGiOn()) rtgi_->WarmPipelines(kBgra);
     if (EnvReflections()) env_->WarmPipelines(kBgra);
@@ -2947,7 +3407,7 @@ void D3D12Backend::CreateBackBufferViews() {
 void D3D12Backend::CreateHeaps() {
     srv_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSrvCount, true, srv_heap_);
     smp_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, kSamplerCount, true, smp_heap_);
-    rtv_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kGrassRtv + 1, false, rtv_heap_);  // includes HDR UI and the cinematic FG scene target
+    rtv_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kRtvHeapSize, false, rtv_heap_);  // includes HDR UI and the cinematic FG scene target
 
     dsv_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, kDsvCount, false, dsv_heap_);
     CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 3, true, ui_heap_);
@@ -4596,200 +5056,6 @@ uint8_t FindHudArt(uint64_t key) {
     return 0;
 }
 
-// The game's particle textures by what they show (keyed as the texture packs key them, from dumps/names.txt), so
-// each effect is replaced by its own kind of 3D effect: smoke, mist and spray volumes; fire and explosions burning
-// volumes; dust clouds; lights (lamps, flares, strobes, beacons, glows) and sparks that light the scene; electric
-// arcs; light shafts; shockwave shells; tracer filaments; and solid objects for debris (rock, dirt clods, wood,
-// shell casings, glass, water drops). Mode as in ParticleVolume; sub the object's material; warm a burning one
-struct ParticleKind {
-    uint64_t key;
-    uint8_t mode, sub, warm;
-};
-constexpr ParticleKind kParticleKinds[] = {
-    {0x007c10934abf2659ull, 3, 0, 0},  // damage_small1.tga
-    {0x04fa19fcec1da04bull, 8, 0, 0},  // bolt!4.tga
-    {0x07b3abe35e22a2c7ull, 0, 0, 0},  // extrusion_smoke2.tga
-    {0x08f1edc25a481bfaull, 8, 0, 0},  // lightninghit1.tga
-    {0x093e85503a2aae91ull, 0, 0, 1},  // extrusion_fire2.tga
-    {0x0a37c355776f9105ull, 0, 1, 0},  // cloudpuff.tga (sub 1: mist)
-    {0x0b7a7961a5a94666ull, 3, 0, 0},  // decal_grass_crater.tga
-    {0x0bacac1c3f42f9c1ull, 0, 0, 1},  // 15_frame!6.tga
-    {0x0bda355fba66bcc5ull, 3, 0, 0},  // waterfall2.tga (falling streaks: the card)
-    {0x0c55a982d0b570a8ull, 0, 0, 1},  // 15_frame!12.tga
-    {0x110afbda08a0d777ull, 2, 0, 0},  // blast_dirt1.tga
-    {0x144723ebb7a5f2fbull, 0, 0, 1},  // 15_frame!8.tga
-    {0x159d64cb42e53436ull, 10, 0, 0},  // lightcone.tga
-    {0x1bcee3d2fba4e40cull, 0, 0, 1},  // fireball_a!8.tga
-    {0x1e607c5f08d37f08ull, 2, 0, 0},  // duststorm.tga
-    {0x20a1922e5804a775ull, 4, 0, 0},  // firering_add.tga
-    {0x231bc66a4cbd8881ull, 0, 0, 1},  // 15_frame!5.tga
-    {0x259aa12fae2c2afdull, 0, 0, 1},  // 15_frame!7.tga
-    {0x29b090f8936c29b0ull, 0, 0, 1},  // 15_frame!4.tga
-    {0x2bc0ce7ce4306a0aull, 0, 0, 0},  // splash2.tga
-    {0x31d6ce17281586d9ull, 0, 0, 1},  // fireball_a!7.tga
-    {0x3a67c96143db8b90ull, 3, 0, 0},  // ripples.tga
-    {0x3b0222cf2c05d0cdull, 0, 0, 1},  // fireball_a!3.tga
-    {0x3b33d7c868128345ull, 3, 0, 0},  // decal_dirt_crater.tga
-    {0x3b761087ef39164cull, 3, 0, 0},  // waterfall1.tga (falling streaks: the card)
-    {0x499166e4c77497ccull, 8, 0, 0},  // bolt!0.tga
-    {0x4d56f88377654f77ull, 8, 0, 0},  // bolt!7.tga
-    {0x5166cad5d68d4c1aull, 0, 0, 0},  // bullet_water.tga
-    {0x558d733348ca4360ull, 0, 0, 1},  // 15_frame!10.tga
-    {0x5d8898343d308de6ull, 4, 0, 0},  // firering.tga
-    {0x5ff15eb015af27a2ull, 8, 0, 0},  // bolt!1.tga
-    {0x6247d56470ff3c1aull, 0, 0, 1},  // extrusion_fire1.tga
-    {0x6254858d4cbcea3bull, 0, 0, 1},  // aa_flak_flame.tga
-    {0x67ea1bd4d86ea6edull, 3, 0, 0},  // decal_rock.tga
-    {0x6b3eb88095f68b94ull, 3, 0, 0},  // decal_brickwall_aagun.tga
-    {0x6ccbb7f1ef0f30c8ull, 3, 0, 0},  // decal_brickwall.tga
-    {0x79f7d38df63d714cull, 3, 0, 0},  // boatwake2.tga (foam on the water: the card)
-    {0x7a27661e42ab08fdull, 3, 0, 0},  // damage_small2.tga
-    {0x7ef9666b74122f49ull, 0, 0, 1},  // fireball_a!5.tga
-    {0x80761dc0b97230eeull, 0, 0, 1},  // fireball_a!0.tga
-    {0x8947701f125b2a88ull, 0, 0, 1},  // fireball_a!1.tga
-    {0x8d6ac0b3ef7c4093ull, 8, 0, 0},  // bolt!2.tga
-    {0x95a5e14ca84f8132ull, 0, 0, 1},  // blast1.tga
-    {0x96cbbf6b5f0fbccaull, 0, 0, 1},  // 15_frame!9.tga
-    {0x98556debbe2f6f5full, 0, 1, 0},  // cloudpuff2.tga
-    {0x9f265093fbc605f9ull, 0, 0, 1},  // 15_frame!13.tga
-    {0xa90f6e21f2ae6ddeull, 3, 0, 0},  // pa__faneffect.tga
-    {0xa9c9543300f7c443ull, 8, 0, 0},  // bolt!6.tga
-    {0xab4d53e5b2c527adull, 6, 0, 0},  // corona.tga
-    {0xae2d097633a14764ull, 0, 0, 1},  // fireball_a!6.tga
-    {0xaeb786450b06a0acull, 4, 0, 0},  // shockwave_blue.tga
-    {0xaf2ad1cad1e55fdbull, 6, 0, 0},  // flare_blue.tga
-    {0xb2b78397f82946daull, 0, 0, 1},  // fireball_a!2.tga
-    {0xb70d3b7e3727c143ull, 4, 0, 0},  // shockwave1.tga
-    {0xb9d766732065d89cull, 8, 0, 0},  // bolt!5.tga
-    {0xbc119e6434e98695ull, 0, 0, 1},  // 15_frame!3.tga
-    {0xc7e65f5360e73636ull, 0, 0, 0},  // splash1.tga
-    {0xcd78aab0f144125aull, 0, 0, 1},  // 15_frame!0.tga
-    {0xcff291803c0dab30ull, 0, 0, 0},  // extrusion_smoke1.tga
-    {0xd51c0ee0de25e9bfull, 8, 0, 0},  // bolt!3.tga
-    {0xd5c923a76c87a671ull, 0, 0, 1},  // fireball2.tga
-    {0xd6dff7b34fcd9f26ull, 6, 0, 0},  // flare_red.tga
-    {0xd9efde214923dd33ull, 0, 0, 1},  // 15_frame!11.tga
-    {0xdade2ddd1d2df1b9ull, 0, 0, 1},  // fireball7.tga
-    {0xdbc52fcbace5105aull, 3, 0, 0},  // decal_cement.tga
-    {0xe1164129da735004ull, 0, 0, 1},  // 15_frame!1.tga
-    {0xe67948f221d82513ull, 0, 0, 1},  // fireball_a!4.tga
-    {0xe881cf24832bc76cull, 3, 0, 0},  // boatwake1.tga (foam on the water: the card)
-    {0xeed762c28640c06eull, 0, 0, 1},  // blast4.tga
-    {0xf10ea38bee496298ull, 8, 0, 0},  // lightningbolt.tga
-    {0xf563205f85690845ull, 0, 0, 1},  // 15_frame!2.tga
-    {0xf95acf4361e65bd6ull, 0, 0, 0},  // blast3.tga (dark dirt smoke, not fire)
-    {0x182574a762242606ull, 5, 0, 0},  // tracer_aagun_flak.tga
-    {0x24c2970d2f6956e2ull, 5, 0, 0},  // tracer_gatling.tga
-    {0x347939b286a47c4eull, 5, 0, 0},  // tracer_orange!1.tga
-    {0x4e1a62ec15ebab46ull, 5, 0, 0},  // tracer!2.tga
-    {0x4e3b4340214108efull, 5, 0, 0},  // tracer!0.tga
-    {0x5f01637815961cabull, 5, 0, 0},  // tracer_orange!0.tga
-    {0x63a7f229a87e707aull, 5, 0, 0},  // tracer!1.tga
-    {0xaa590b7c46dcda64ull, 5, 0, 0},  // tracer_orange!3.tga
-    {0xf3f223492f9b6e60ull, 5, 0, 0},  // tracer_orange!2.tga
-    {0xf88e0dbf27f69313ull, 5, 0, 0},  // tracer_machinegun.tga
-    {0xfa1eebe452fa51aaull, 5, 0, 0},  // tracer!3.tga
-    {0xb4ca6c62a9a588dbull, 6, 0, 0},  // holedmg_glow.tga
-    {0xc0a3d3bddff914edull, 10, 0, 0},  // pa_projectionlight.tga
-    {0x5b6ee57f98f115f3ull, 3, 0, 0},  // tornado_small.tga (a tall funnel: the card)
-    {0x08a8572eea07cfd1ull, 9, 3, 0},  // flakshell2.tga
-    {0x218d1fcd3cd3244full, 6, 0, 0},  // beacon_white.tga
-    {0x3c16abf02eeb699dull, 9, 3, 0},  // flakshell.tga
-    {0x52b28124121881c7ull, 9, 0, 0},  // rock1.tga
-    {0x74b0fb3d812a7118ull, 6, 0, 0},  // pa_roomglow.tga
-    {0xaecf2460c5a9a689ull, 9, 0, 0},  // wep_debris_edge.tga
-    {0x00a473be985a9989ull, 6, 0, 0},  // strobe_white.tga
-    {0x04fb843faf36c6baull, 0, 0, 0},  // burst3.tga (a flak burst's lingering white smoke, not fire)
-    {0x05c72a52a696b788ull, 9, 0, 0},  // debris_rock_grey1.tga
-    {0x09a849444e630565ull, 1, 0, 1},  // muzzle_machine_side.tga
-    {0x0bc07a86fcc21cc0ull, 0, 0, 0},  // smoke4.tga
-    {0x0d15fa8af0c4583dull, 7, 0, 0},  // sparks1.tga
-    {0x0f2a11c5b7e6a025ull, 2, 0, 0},  // bullet_dirt.tga
-    {0x1358bbdd61ab5220ull, 1, 0, 1},  // flakflash.tga
-    {0x15b0b8bb304f017bull, 6, 0, 0},  // rocketflare.tga
-    {0x1acdf2bf0d59fc70ull, 1, 0, 1},  // boost.tga
-    {0x1c122cd784e5c3c9ull, 1, 0, 1},  // rocketexhaust_ap.tga
-    {0x1f39ab99eb9c9d99ull, 0, 0, 1},  // fireball3.tga
-    {0x24e13a0389b11d5bull, 0, 0, 1},  // fireball.tga
-    {0x24e6c22e6724062full, 3, 0, 0},  // decal_blast1.tga
-    {0x281a51f32d14e817ull, 2, 0, 0},  // bullet_grass.tga
-    {0x289360b1c1c9b3d4ull, 0, 0, 0},  // smoke2.tga
-    {0x2e83a1d941b5ed6dull, 0, 0, 1},  // fireball0.tga
-    {0x30a6949a8ed3d214ull, 2, 0, 0},  // bullet_wood.tga
-    {0x31ecefc42d46f1a8ull, 1, 0, 1},  // muzzle_rocket_end.tga
-    {0x3282fe1a497d1bb3ull, 3, 0, 0},  // mask_far.tga
-    {0x33105b9940901956ull, 0, 0, 0},  // smoke0.tga
-    {0x33ba89dde9b39ad7ull, 0, 0, 1},  // fire_flame1.tga
-    {0x376b5f4f1a824f65ull, 6, 0, 0},  // pa_greenglow.tga
-    {0x3985325012578ef1ull, 0, 0, 0},  // smoke5.tga
-    {0x39bd8437fd59b9a8ull, 3, 0, 0},  // decal_default.tga
-    {0x3e69a3c883c7cb87ull, 1, 0, 1},  // muzzle_rocket_side.tga
-    {0x47dba1ba245189e3ull, 0, 0, 0},  // smoke7.tga
-    {0x4864d25d227362a7ull, 0, 0, 0},  // aaflak_smoke_fire.tga
-    {0x4ae40d94de36a69bull, 0, 0, 0},  // fire_smoke1.tga
-    {0x4fda74378247a3dbull, 1, 0, 1},  // muzzle_machine_end.tga
-    {0x50424be537323ccbull, 0, 0, 0},  // smoke10.tga
-    {0x533665257c3e44b8ull, 1, 0, 1},  // muzzle_flak_end.tga
-    {0x55fdf1053a92ddfbull, 9, 4, 0},  // bullet_glass2.tga
-    {0x5665e98c7351b152ull, 6, 0, 0},  // pa_blueglow.tga
-    {0x58f4922eafc84a85ull, 9, 0, 0},  // debris_rock_red1.tga
-    {0x5c9f175aaf544fb9ull, 9, 4, 0},  // bullet_glass.tga
-    {0x60f33e5c65f69779ull, 6, 0, 0},  // strobe_yellow.tga
-    {0x6338a7d60ac0b11cull, 0, 0, 1},  // fireball1.tga
-    {0x638a4e8c68db5084ull, 1, 0, 1},  // muzzleglow1.tga
-    {0x674fc965e43c05d1ull, 1, 0, 1},  // muzzle_flak_side.tga
-    {0x6a39bca86dba7a06ull, 0, 0, 1},  // blast2.tga
-    {0x6ae56cddc3ed9783ull, 6, 0, 0},  // pa_yellowglow.tga
-    {0x72ad36a6b965df8full, 6, 0, 0},  // headlight.tga
-    {0x76329f0da1b92b68ull, 0, 0, 0},  // smoke6.tga
-    {0x79b22192f409b36bull, 6, 0, 0},  // flare.tga
-    {0x7ec29ba05694d601ull, 6, 0, 0},  // strobe_streetlight.tga
-    {0x804b73307d0030c4ull, 3, 0, 0},  // mask_near.tga
-    {0x825356bb31dc4118ull, 9, 5, 0},  // waterdrop2.tga
-    {0x83be9da1fb8a648cull, 3, 0, 0},  // feather.tga
-    {0x867dc5d99f9c6384ull, 0, 0, 1},  // fire_flame2.tga
-    {0x8b81018182b99649ull, 0, 0, 0},  // smoke9.tga
-    {0x9ae2caa9d882800eull, 6, 0, 0},  // strobe_red.tga
-    {0x9bbbdde3bccf18b3ull, 1, 0, 1},  // muzzle_machine_end!1.tga
-    {0x9e4232b2ce80ed2full, 6, 0, 0},  // strobe_blue.tga
-    {0xa0aa1b70522cb6cbull, 0, 0, 0},  // smoke11.tga
-    {0xa2651379461af16aull, 6, 0, 0},  // strobe_green.tga
-    {0xa3a62f6fa6a0c06aull, 0, 0, 1},  // fireball4.tga
-    {0xace701fe451cd268ull, 3, 0, 0},  // bullet.tga
-    {0xaf145bebb4d91825ull, 1, 0, 0},  // burst1.tga (a flak burst's white flash: glowing gas)
-    {0xb1e196ae077451d0ull, 0, 0, 1},  // fireball6.tga
-    {0xb926406dabe7c11cull, 0, 0, 0},  // smoke8.tga
-    {0xba6c43026eae830aull, 9, 0, 0},  // bullet_rock_debris.tga
-    {0xbac17de026ee0badull, 1, 0, 1},  // muzzle_gun40_end.tga
-    {0xbc68688774d9b176ull, 7, 0, 0},  // spark1.tga
-    {0xc2784165bd3be4a5ull, 9, 5, 0},  // waterdrop.tga
-    {0xc654a6b1fa353c42ull, 0, 0, 0},  // splash.tga
-    {0xc893c23dc32c7680ull, 1, 0, 1},  // muzzle_machine_end!0.tga
-    {0xcc85264be4732feeull, 9, 2, 0},  // debris_wood.tga
-    {0xd64226fc40a5ff06ull, 5, 0, 0},  // tracer1.tga
-    {0xd7d38bb640b85a65ull, 1, 0, 1},  // muzzle_gun40_side.tga
-    {0xdd5e8f40f8fc1038ull, 6, 0, 0},  // rocketflare_red.tga
-    {0xde0c215b797221a2ull, 3, 0, 0},  // decal_zepbag.tga
-    {0xe22fc76dafc9402aull, 6, 0, 0},  // rocketflareorange.tga
-    {0xe828c0963dddc07bull, 6, 0, 0},  // rocketflare_blue.tga
-    {0xe9d7aa46ba172249ull, 0, 0, 0},  // smoke3.tga
-    {0xeff7ebdc0c8466bcull, 2, 0, 0},  // bullet_cement.tga
-    {0xf3b270b9ed996196ull, 9, 3, 0},  // shell_70mm.tga
-    {0xf43bed19dc5718a9ull, 0, 0, 1},  // burst2.tga
-    {0xf501a0a5a55054c9ull, 0, 0, 1},  // fireball5.tga
-    {0xf7617bad9a24013cull, 0, 0, 0},  // smoke1.tga
-    {0xfdb392be42762290ull, 9, 1, 0},  // dirt_debris.tga
-    {0xfe4e39083b679a0bull, 7, 0, 0},  // sparks2.tga
-    {0xff59058777123ad7ull, 0, 1, 0},  // cloudpuff3.tga
-    {0x62c76293be3e5c01ull, 6, 0, 0},  // particle.tga
-    {0x1249aa2993ce4e2bull, 6, 0, 0},  // particle2.tga
-};
-
-static const ParticleKind* FindParticleKind(uint64_t key) {
-    for (const ParticleKind& k : kParticleKinds)
-        if (k.key == key) return &k;
-    return nullptr;
-}
 
 // Tex::pt_*: what a particle's picture looks like, so a 3D object can be drawn in its place
 static void ParticleStats(Host host, const std::vector<uint8_t>& px, uint32_t w, uint32_t h, uint32_t pitch, Tex& tx) {
@@ -5022,14 +5288,15 @@ ID3D12Resource* D3D12Backend::BindGuestTexture(const State& s, int stage, const 
             }
             tx.propwash = tx.shore = tx.shore_foam = tx.prop_disc = false;
             // the particle textures' kinds: the sizes they come in (16x64 tracers to 256x512 tornado)
-            tx.pt_kind = tx.pt_sub = tx.pt_warm = 0;
+            tx.pt_kind = tx.pt_sub = tx.pt_warm = tx.pt_family = 0;
             tx.pt_key = 0;
             if (!d.cube && d.depth <= 1 && !colours && d.width <= 256 && d.height <= 512 &&
                 ((d.width == d.height && d.width >= 32) || (d.width == 16 && d.height == 64) ||
                  (d.width == 256 && d.height == 512))) {
                 tx.pt_key = texturedumper::KeyOf(d, p, nullptr);
-                if (const ParticleKind* pkd = FindParticleKind(tx.pt_key)) {
+                if (const particles::ParticleKind* pkd = particles::FindParticleKind(tx.pt_key)) {
                     tx.pt_kind = uint8_t(pkd->mode + 1);
+                    tx.pt_family = uint8_t(pkd->family);
                     tx.pt_sub = pkd->sub;
                     tx.pt_warm = pkd->warm;
                 }
@@ -5962,6 +6229,15 @@ void D3D12Backend::UploadConstants(const State& s, const DrawShaders& sh, const 
     // Use only alpha-tested, depth-writing 3D vegetation. Reject the known terrain and effect identities
     // even when another stage happens to contain green cutout texels.
     c.sway[0] = c.sway[1] = c.sway[2] = c.sway[3] = 0.0f;
+    // the wind for the trees' sway and the painted blades (DrawConstants::wind)
+    WindTick();
+    {
+        const float gust_now = wind_.GustNow(std::fmod(anim_seconds_, 6283.185307179586));
+        c.wind[0][0] = wind_.Dir()[0], c.wind[0][1] = wind_.Dir()[1];
+        c.wind[0][2] = wind_.Speed() * (1.0f + gust_now), c.wind[0][3] = wind_.Variation();
+        c.wind[1][0] = gust_now, c.wind[1][1] = float(std::fmod(anim_seconds_, 6283.185307179586));
+        c.wind[1][2] = wind_screen_[0], c.wind[1][3] = wind_screen_[1];
+    }
     bool effect = stages.cliff_surface || stages.rt[0];
     for (unsigned i = 0; i < 4; ++i) {
         effect |= stages.cliff[i] || stages.cloud[i] || stages.propwash[i] || stages.prop_disc[i] || stages.shore[i];
@@ -5971,7 +6247,7 @@ void D3D12Backend::UploadConstants(const State& s, const DrawShaders& sh, const 
         SimpleState(s, kMAlphaTestEnable) && bound_rt_ && bound_rt_->gw == guest_w_ &&
         bound_rt_->gh == guest_h_ && s.rs[kRsZEnable] == 1) {
         float wind = weather_init_ ? weather_.wind : float(app::Get().water_wind);
-        c.sway[0] = foliage::Amplitude(app::Get().foliage_sway, wind);
+        c.sway[0] = foliage::Amplitude(app::Get().foliage_sway, wind * float(app::Get().wind_strength) * 0.01f);
         c.sway[1] = float(std::fmod(anim_seconds_, 6283.185307179586));
         c.sway[2] = float(stages.foliage_profile);
         // A transparent leaf edge writing depth over sky blocks later
@@ -7242,7 +7518,10 @@ void D3D12Backend::SkyWeather(const State& s) {
     } else {
         water_night_ += (water_night_target_-water_night_)*float(std::clamp(anim_dt_*0.5,0.0,1.0));
     }
-    if (water_) water_->SetWind(weather_.have ? weather_.wind : 0.0f);
+    if (water_) {
+        water_->SetWind(weather_.have ? weather_.wind * float(app::Get().wind_strength) * 0.01f : 0.0f);
+        water_->SetWindDir(wind_.BaseAngle(), wind_.Dir()[0], wind_.Dir()[1]);
+    }
 }
 
 namespace {
@@ -7926,6 +8205,53 @@ uint32_t D3D12Backend::EnvStage(const State& s, const Assembled& a, const DrawSh
     return (uint32_t(cube) + 1) | flags;
 }
 
+// PixelKey::env_block: with the material maps (PBR) on, the title's environment maps (env.h's reflections, the
+// texm3x3 lookups through its normal maps and diffuse.h's lighting cubes; the model_*env* and skin_env shaders) are
+// blocked so the material maps light the world alone. The stage + 1 of the cube with the pass's flags, 0 to leave the
+// draw as the game draws it: the sky's and the water's programs, what is not drawn into the world's target, and
+// blends whose neutral is not black (min, max, reverse subtract)
+uint32_t D3D12Backend::EnvBlock(const State& s, const Assembled& a, const DrawShaders& sh, const PixelKey& pk) {
+    const app::Settings& fx = app::Get();
+    if (!fx.material_maps || fx.normal_only || pk.quad || !sh.prog || a.pretransformed) return 0;
+    if (std::find(g_sky_programs.begin(), g_sky_programs.end(), s.vs->hash) != g_sky_programs.end() ||
+        std::find(g_water_programs.begin(), g_water_programs.end(), s.vs->hash) != g_water_programs.end())
+        return 0;
+    if (!bound_rt_ || bound_rt_->gw != guest_w_ || bound_rt_->gh != guest_h_) return 0;
+    int cube = -1;
+    for (int i = 0; i < 4; i++) {
+        uint32_t mode = (pk.tex_modes >> (i * 5)) & 0x1F;
+        if (pk.programmable ? mode == 0 : pk.ff[i][0] <= 1) {
+            if (pk.programmable) continue;
+            break;
+        }
+        if (pk.tex[size_t(i)].kind == kTexCube && !pk.tex[size_t(i)].shadow) {
+            cube = i;
+            break;
+        }
+    }
+    if (cube < 0) return 0;
+    uint32_t flags = 0;
+    const bool zwrite = s.rs[kRsZEnable] && SimpleState(s, kMZWriteEnable);
+    if (!SimpleState(s, kMBlendEnable) || zwrite) {
+        flags = kEnvOpaque;
+    } else {
+        constexpr uint32_t kZero = 0, kSrcColor = 0x300, kInvSrcColor = 0x301, kSrcAlpha = 0x302,
+                           kInvSrcAlpha = 0x303, kDestColor = 0x306;
+        uint32_t src = SimpleState(s, kMSrcBlend), dst = SimpleState(s, kMDestBlend), op = SimpleState(s, kMBlendOp);
+        D3D12_BLEND_OP bop = BlendOp(op);
+        bool adds = bop == D3D12_BLEND_OP_ADD || bop == D3D12_BLEND_OP_SUBTRACT || op == 0x8006 || op == 0x800A;
+        if (!adds) return 0;
+        if (src == kDestColor && dst == kSrcColor) flags = kEnvModulate | kEnvModulate2x;
+        else if ((src == kDestColor && dst == kZero) || (src == kZero && dst == kSrcColor)) flags = kEnvModulate;
+        else if (src == kDestColor || (src == kZero && dst == kInvSrcColor)) return 0;
+        else if (src == kZero) return 0;
+        else if (src == kSrcAlpha) flags = kEnvAlphaBlend;
+        else if (src == kInvSrcAlpha) flags = kEnvInvAlphaBlend;
+    }
+    env_blocked_++;
+    return (uint32_t(cube) + 1) | flags;
+}
+
 // the env maps' ray traced reflections, into the scene the RT pass just built
 void D3D12Backend::EnvApply() {
     SpanScope span_{this, "reflections"};
@@ -8137,7 +8463,8 @@ void D3D12Backend::RtApply() {
     if (!rt || !ds || !rt->res || !ds->res || rt->w != ds->w || rt->h != ds->h) return;
     Transition(rt->res.Get(), rt->state, D3D12_RESOURCE_STATE_RENDER_TARGET);
     Transition(ds->res.Get(), ds->state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-    uint32_t slot = AllocSrvSlots(6);  // depth, noise pair, shadow mask, atlas, translucent coverage
+    uint32_t slot = AllocSrvSlots(7);  // depth, noise pair, shadow mask, atlas, translucent coverage, blade flag
+    GrassFlagView(Cpu(srv_heap_.Get(), slot + 6, srv_inc_), rt->w, rt->h);
     auto& l = haze_;
     const bool have_haze = l.res && l.frame == frame_ && l.rt.data == rts_frame_.rt.data &&
                            l.w == rt->w && l.h == rt->h;
@@ -8216,6 +8543,11 @@ void D3D12Backend::RtGiApply(Target* rt, Target* ds) {
     Transition(rt->res.Get(), rt->state, D3D12_RESOURCE_STATE_RENDER_TARGET);
     Transition(ds->res.Get(), ds->state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     auto* pyramid = LightingPyramid(ds);
+    // the blades' flag: the ground's normal for them and the ground between them (rt_gi.cpp SurfaceNormal)
+    if (grass_flag_ && grass_flag_frame_ == frame_ && grass_w_ == rt->w && grass_h_ == rt->h) {
+        Transition(grass_flag_.Get(), grass_flag_state_, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        gp.grass = grass_flag_.Get();
+    }
     uint32_t slot = AllocSrvSlots(RtGi::kViews);
     RtGi::Views views{Cpu(srv_heap_.Get(), slot, srv_inc_), Gpu(srv_heap_.Get(), slot, srv_inc_), srv_inc_};
     rendered_.hiz |= pyramid != nullptr;
@@ -8598,6 +8930,11 @@ void D3D12Backend::FxSmooth() {
         // had been), eased only for a small step (a fire's flicker, merged sprites shifting its centre)
         float mx = n.pos[0] - best->l.pos[0], my = n.pos[1] - best->l.pos[1], mz = n.pos[2] - best->l.pos[2];
         float moved = std::sqrt(mx * mx + my * my + mz * mz);
+        if (dt > 0) {
+            const float ws = moved / dt;
+            best->wspeed = best->seen == 0 ? ws : best->wspeed + (ws - best->wspeed) * 0.5f;
+        }
+        if (best->seen < 255) best->seen++;
         float kp = n.streak || (!n.lamp && !n.fire && !n.brief) || moved > .15f * std::max(n.reach,1.f) ? 1.f : k;
         if (dt > 0) {
             float rx = mx - fx_eye_move_[0], ry = my - fx_eye_move_[1], rz = mz - fx_eye_move_[2];
@@ -8632,16 +8969,26 @@ void D3D12Backend::FxSmooth() {
             }
         }
         const bool calm = o.l.brief && o.calm;
+        // a flash is an explosion once it was seen twice, about in place: a shot's glow flying on (a cannon shell, a
+        // rocket: tens of its own sizes a second) is none, and made a smoke ball and a shockwave every few frames along
+        // its path. An explosion's centre shifts as its sprites come and go, but by little against its size
+        const bool still = o.seen >= 1 && o.wspeed < 8.0f * std::max(o.l.reach, 10.0f);
+        // one at the open sea's surface is a shot or a shell into the water: a splash, not a fireball and sparks
+        if (o.met && o.l.brief && still && o.wet < 0) o.wet = OnSea(o.l.pos) ? 1 : 0;
+        const bool wet = o.wet > 0;
         // a large additive flash just begun: an explosion (a lamp's glow starts one too, once, which is harmless)
-        if (o.met && o.l.brief && !calm && o.age < 0.7f && shocks_.size() < 4)
+        if (o.met && o.l.brief && !calm && still && !wet && o.age < 0.7f && shocks_.size() < 4)
             shocks_.push_back({{o.l.pos[0], o.l.pos[1], o.l.pos[2]}, o.age, o.l.reach / 5.0f});
-        bool lit = o.met && !calm && !(o.l.brief && o.age > 2.5f);
+        bool lit = o.met && !calm && !(o.l.brief && o.age > 2.5f) && !(o.l.brief && wet);
         // the debris: a burst when a flash begins, smoke from a fire that burns on; a flash that stays was a lamp
         if (app::Get().explosion_debris && flight) {
-            if (o.met && o.l.brief && !o.burst && o.age < 0.3f && debris_bursts_.size() < 8) {
-                o.burst = true;
-                debris_bursts_.push_back({{o.l.pos[0], o.l.pos[1], o.l.pos[2]}, o.l.reach / 5.0f,
-                                          {o.l.col[0], o.l.col[1], o.l.col[2]}, o.id});
+            if (o.met && o.l.brief && !o.burst && still && o.age < 0.3f) {
+                std::vector<DebrisSource>& to = wet ? water_hits_ : debris_bursts_;
+                if (to.size() < (wet ? 16u : 8u)) {
+                    o.burst = true;
+                    to.push_back({{o.l.pos[0], o.l.pos[1], o.l.pos[2]}, o.l.reach / 5.0f,
+                                  {o.l.col[0], o.l.col[1], o.l.col[2]}, o.id});
+                }
             }
             if (o.burst && !o.lingered && o.met && o.age > 2.5f) {
                 o.lingered = true;
@@ -8661,7 +9008,7 @@ void D3D12Backend::FxSmooth() {
     std::erase_if(fx_shown_, [](const FxShown& o) { return o.fade <= 0 && !o.met; });
     // what is drawn: the shown lights, faded, the strongest first
     fx_lights_.clear();
-    const bool st3d = app::Get().particles_3d && app::Get().particles_3d_strength > 0;
+    const bool st3d = app::Get().particles_3d && app::ParticlesEnhanced() && app::Get().particles_3d_strength > 0;
     const float k3d = float(std::min(app::Get().particles_3d_strength, 100u)) / 100.0f;
     for (const FxShown& o : fx_shown_) {
         if (o.fade <= 0) continue;
@@ -8903,7 +9250,8 @@ bool D3D12Backend::UploadRow(ComPtr<ID3D12Resource>& tex, D3D12_RESOURCE_STATES&
 // objects over the sea
 void D3D12Backend::SprayCollect(const State& s, const Assembled& a, const DrawShaders& sh) {
     const app::Settings& st = app::Get();
-    if (!st.water_spray && !st.lens_water) return;
+    // the modern particles draw beside the debris on this frame's targets too
+    if (!st.water_spray && !st.lens_water && !app::ParticlesModern()) return;
     const Target* rt = bound_rt_;
     if (!rt || !bound_ds_ || rt == up_swapped_ || rt->gw != guest_w_ || rt->gh != guest_h_ || !s.rs[kRsZEnable]) return;
     if (!spray_frame_.have) {
@@ -9043,20 +9391,35 @@ ID3D12PipelineState* D3D12Backend::DebrisPipeline(DXGI_FORMAT fmt) {
 
 // the explosions' and fires' sparks, embers and smoke (gpu/debris.h): moved on by the game's time (still while it is
 // paused), then drawn as camera facing quads over the fogged world, soft against its depth
+bool D3D12Backend::OnSea(const float p[3], float above) const {
+    if (!(water_drawn_ || kernel::g_level_sea.load()) || !std::isfinite(p[1]) || p[1] > above || p[1] < -40.0f) return false;
+    if (!std::isfinite(p[0]) || !std::isfinite(p[2]) || std::abs(p[0]) > 1e6f || std::abs(p[2]) > 1e6f) return false;
+    const auto cell = [](float v, float s) { return uint64_t(int64_t(std::floor(v / s))) & 0x1FFFFFull; };
+    const uint64_t key = cell(p[0], 3.0f) << 42 | cell(p[2], 3.0f) << 21 | cell(p[1], 4.0f);
+    if (sea_frame_ != presents_) sea_frame_ = presents_, sea_sweeps_ = 0;
+    auto it = sea_cells_.find(key);
+    if (it != sea_cells_.end() && presents_ - it->second.frame < 90) return it->second.wet;
+    // over this frame's sweeps: the column's older answer, else not the sea (asked again next frame)
+    if (sea_sweeps_ >= kSeaSweeps) return it != sea_cells_.end() && it->second.wet;
+    sea_sweeps_++;
+    if (sea_cells_.size() > 4096) sea_cells_.clear();
+    const bool wet = shards::OpenWater({p[0], p[1], p[2]});
+    sea_cells_[key] = {presents_, wet};
+    return wet;
+}
+
 void D3D12Backend::DebrisApply() {
     SpanScope span_{this, "debris"};
     spray_frame_.debris = true;
     const app::Settings& st = app::Get();
-    if (!st.explosion_debris || !st.effect_lights) {
+    if (!st.explosion_debris || !st.effect_lights || app::ParticlesVanilla()) {
         debris_.ClearFire();
-        debris_bursts_.clear(), debris_fires_.clear(), debris_linger_.clear();
+        debris_bursts_.clear(), debris_fires_.clear(), debris_linger_.clear(), water_hits_.clear();
     }
-    double game = g_game_clock ? g_game_clock() : anim_seconds_;
-    float dt = 0;
-    if (debris_clock_ >= 0 && game < debris_clock_ - 0.5) debris_.Clear();  // a new level: its clock began again
-    else if (debris_clock_ >= 0) dt = float(std::clamp(game - debris_clock_, 0.0, 0.1));
-    if (debris_clock_>=0 && game<debris_clock_-.5) ripples_.clear();
-    debris_clock_ = game;
+    SimTick();
+    if (sim_reset_) debris_.Clear(), ripples_.clear();  // a new level: its clock began again
+    const float dt = debris_clock_ >= 0 ? sim_dt_ : 0.0f;
+    debris_clock_ = 0;
     auto impacts=shards::TakeImpacts();
     if (st.debris_physics && st.water_spray && (water_drawn_ || kernel::g_level_sea.load())) {
         for (const auto& hit:impacts) {
@@ -9068,8 +9431,41 @@ void D3D12Backend::DebrisApply() {
     const float amount = float(std::min(st.debris_amount, 200u)) / 100.0f;
     float vp[16], inv[16], eye[3];
     const bool cam = WorldCamera(vp, inv, eye);
+    // shots and shells into the sea: rings on the water and its spray (the debris' splash, the GPU droplets and mist
+    // when modern), no sparks, embers or fire
+    for (const DebrisSource& w : water_hits_) {
+        const float strength = std::clamp(w.size / 10.0f, 0.15f, 1.0f);
+        if (st.water_spray && st.debris_physics) {
+            if (ripples_.size() >= 12) ripples_.erase(ripples_.begin());
+            ripples_.push_back({{{w.pos[0], 0.0f, w.pos[2]}, strength}, anim_seconds_});
+            if (!app::ParticlesModern()) debris_.Splash(w.pos[0], w.pos[2], strength);
+        }
+        if (app::ParticlesModern()) {
+            const float at[3] = {w.pos[0], 0.0f, w.pos[2]};
+            const float s = std::clamp(w.size * 0.5f, 0.5f, 12.0f);
+            mp_sources_.push_back({{at[0], at[1], at[2]}, s, {0, 0, 0}, uint32_t(particles::Family::Water),
+                                   std::clamp(w.size * 14.0f, 14.0f, 420.0f), 0.0f});
+            mp_sources_.push_back({{at[0], at[1] + s * 0.5f, at[2]}, s, {0, 0, 0}, uint32_t(particles::Family::Mist),
+                                   std::clamp(w.size * 2.0f, 3.0f, 40.0f), 0.0f});
+        }
+    }
+    water_hits_.clear();
+    // modern: the explosions (smoke, sparks and embers flying out and bouncing off the world: particle_collision) and
+    // the fires' smoke are GPU particles (ModernParticlesApply, where an explosion the game told of is preferred);
+    // without the GPU particles the explosions' sparks and embers stay the debris'
+    const bool modern = app::ParticlesModern();
+    const bool modern_gpu = modern && st.gpu_particles;
+    if (modern) {
+        for (const DebrisSource& b : debris_bursts_)
+            mp_found_bursts_.push_back({{b.pos[0], b.pos[1], b.pos[2]}, std::max(b.size, 0.5f), anim_seconds_});
+        for (const DebrisSource& f : debris_fires_)
+            mp_sources_.push_back({{f.pos[0], f.pos[1], f.pos[2]}, std::max(f.size, 0.5f), {0, 0, 0},
+                                   uint32_t(particles::Family::Fire), 40.0f * std::sqrt(std::max(f.size, 0.5f)) * dt, 1.0f});
+        debris_fires_.clear();
+    }
     for (uint32_t id : debris_linger_) debris_.Linger(id);
-    for (const DebrisSource& b : debris_bursts_) debris_.Burst(b.pos, b.size, b.col, b.id, amount);
+    if (!modern_gpu)
+        for (const DebrisSource& b : debris_bursts_) debris_.Burst(b.pos, b.size, b.col, b.id, amount, !modern);
     for (const DebrisSource& f : debris_fires_) {
         // fires far away give no smoke that would be seen
         float d2 = 0;
@@ -9175,23 +9571,2589 @@ void D3D12Backend::DebrisApply() {
     bound_rt_ = bound_ds_ = nullptr;
 }
 
+// ------------------------------------------------------------ the modern particle system (gpu_particles.h)
+
 namespace {
-std::string GrassSource() {
+// the modern particles' HLSL: defines (OIT for the order independent pass), the head, then the part
+std::string ModernSource(const char* defines, const char* part) {
     char head[48];
     std::snprintf(head, sizeof head, "#define WAKE_ROWS %u\n", kWakeRows);
-    return std::string(head) + grass::kHead + airflow::kKernelHlsl + grass::kBody + grass::kCompute + grass::kDraw;
+    return std::string(head) + defines + modern_particles::kHead + airflow::kKernelHlsl + modern_particles::kBody + part;
+}
+// particle_quality: 0 low to 4 cinematic
+uint32_t ParticleQuality() {
+    const std::string& q = app::Get().particle_quality;
+    return q == "low" ? 0u : q == "medium" ? 1u : q == "ultra" ? 3u : q == "cinematic" ? 4u : 2u;
+}
+float Rand01(uint32_t v) {
+    v ^= v >> 16, v *= 0x7feb352du, v ^= v >> 15, v *= 0x846ca68bu, v ^= v >> 16;
+    return float(v >> 8) * (1.0f / 16777216.0f);
+}
+// the register of a draw's texture coordinates: a two component one, the fixed function's first (9) before the rest;
+// -1 without
+int UvRegister(const Assembled& a) {
+    auto two = [&](int r) {
+        if (!(a.regs & (1u << r))) return false;
+        switch (DXGI_FORMAT(a.elements[size_t(r)].format)) {
+            case DXGI_FORMAT_R32G32_FLOAT:
+            case DXGI_FORMAT_R16G16_FLOAT:
+            case DXGI_FORMAT_R16G16_SNORM:
+                return true;
+            default:
+                return false;
+        }
+    };
+    if (two(9)) return 9;
+    for (int r = 1; r < 16; r++)
+        if (r != 3 && two(r)) return r;
+    return -1;
+}
+// the camera's right, up and forward from the inverse of its view and projection: up made from the other two, so
+// quads face it exactly
+void CameraBasis(const float inv[16], const float eye[3], float right[3], float up[3], float fwd[3]) {
+    auto unproject = [&](float x, float y, float out[3]) {
+        float h[4] = {x, y, 0.5f, 1};
+        float q[4];
+        for (int r = 0; r < 4; r++) q[r] = inv[r * 4] * h[0] + inv[r * 4 + 1] * h[1] + inv[r * 4 + 2] * h[2] + inv[r * 4 + 3];
+        for (int r = 0; r < 3; r++) out[r] = q[r] / q[3];
+    };
+    float c0[3], cx[3], cy[3];
+    unproject(0, 0, c0), unproject(0.01f, 0, cx), unproject(0, 0.01f, cy);
+    for (int c = 0; c < 3; c++) right[c] = cx[c] - c0[c], fwd[c] = c0[c] - eye[c];
+    auto norm = [](float v[3]) {
+        float l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+        if (l > 1e-9f) v[0] /= l, v[1] /= l, v[2] /= l;
+    };
+    norm(right), norm(fwd);
+    up[0] = fwd[1] * right[2] - fwd[2] * right[1];
+    up[1] = fwd[2] * right[0] - fwd[0] * right[2];
+    up[2] = fwd[0] * right[1] - fwd[1] * right[0];
+    norm(up);
+    if (up[0] * (cy[0] - c0[0]) + up[1] * (cy[1] - c0[1]) + up[2] * (cy[2] - c0[2]) < 0) up[0] = -up[0], up[1] = -up[1], up[2] = -up[2];
 }
 }  // namespace
 
-// the tall grass' root signatures, the clumps' pass, the indirect draw's signature and the buffers, made once
+// a blended world draw of a particle texture the modern system replaces (particle_effects.h Replaced): its quads,
+// colours and texture kept for ModernParticlesApply, and true so the draw is skipped. Anything it cannot read whole
+// (no texture coordinates, quads made in the vertex shader) stays the game's own draw
+bool D3D12Backend::ModernCapture(const State& s, const Assembled& a, const DrawShaders& sh, const PsoKey& k,
+                                 const DrawTextures& stages, bool glow_sprite) {
+    if (!app::ParticlesModern() || mp_failed_) return false;  // (failed: the game's particles stand in, logged)
+    // a draw of one of the families the modern system replaces (its texture's family), looked up once
+    int replaced = -1;
+    auto is_replaced = [&]() {
+        if (replaced < 0) {
+            replaced = 0;
+            TextureDesc d0;
+            if (s.textures[0] && Describe(s.textures[0], d0))
+                if (const Tex* t0 = TexByData(d0.data); t0 && particles::Replaced(particles::Family(t0->pt_family)))
+                    replaced = 1;
+        }
+        return replaced == 1;
+    };
+    // the game's particles never shown with the modern system on: a draw it cannot take this frame is skipped (true:
+    // drawn by nobody), not handed to the game, which had them flick between the two looks as the frame's order
+    // changed (a few drawn after the upscale some frames, the first frames before the system was ready)
+    auto drop = [&](const char* why) {
+        if (!k.blend || glow_sprite || !is_replaced()) return false;
+        van_.dropped++, van_.why_dropped = why;
+        return true;
+    };
+    if (!mp_ready_) return drop("before the modern system was ready");
+    if (presents_ - trd_.logged >= 600) {
+        if (van_.dropped || van_.left)
+            LOGR("modern particles: last 10 s: %u of the game's particle draws skipped (the last: %s%s%s), %u left to "
+                 "the game (the last: %s)",
+                 van_.dropped, van_.dropped ? van_.why_dropped : "none", *van_.family ? "; family " : "", van_.family,
+                 van_.left, van_.left ? van_.why_left : "none");
+        van_ = {};
+        if (trd_.draws || trd_.left)
+            LOGR("tracers: last 10 s: %u draws taken (%u blended additively, %u over: all drawn as light after the "
+                 "upscale), %u quads: %u measured, drawn as the game's own (%u came without width), %u unreadable dropped; "
+                 "brightness end on %.3f (%u), side on %.3f (%u); %u/%u/%u/%u under 50/200/800 units off and beyond "
+                 "(fog's end %.0f), half length %.1f on average, %.1f the longest, half width %.3f on average, %.4f the least; the last: stage 0 colour op %u "
+                 "(args %u, %u), alpha op %u (args %u, %u), texture factor %08X, %s, %s, its texture's colour %.2f "
+                 "%.2f %.2f, alpha %.2f over %.0f%% of it; %u draws left to the game%s%s",
+                 trd_.draws, trd_.added, trd_.blended, trd_.quads, trd_.rebuilt, trd_.widthless, trd_.bad,
+                 trd_.end_n ? trd_.end_lum / float(trd_.end_n) : 0.0f, trd_.end_n,
+                 trd_.side_n ? trd_.side_lum / float(trd_.side_n) : 0.0f, trd_.side_n, trd_.span[0], trd_.span[1],
+                 trd_.span[2], trd_.span[3], fog_end_ > 0 ? fog_end_ * float(app::Get().draw_distance) / 100.0f : 0.0f,
+                 trd_.rebuilt ? trd_.half_sum / float(trd_.rebuilt) : 0.0f, trd_.half_max,
+                 trd_.rebuilt ? trd_.width_sum / float(trd_.rebuilt) : 0.0f, trd_.rebuilt ? trd_.width_min : 0.0f, trd_.cop, trd_.ca1, trd_.ca2,
+                 trd_.aop, trd_.aa1, trd_.aa2, trd_.tf, trd_.vprog ? "a vertex program" : "fixed function vertices",
+                 trd_.pshader ? "a pixel shader" : "the texture stages", trd_.tex_col[0], trd_.tex_col[1],
+                 trd_.tex_col[2], trd_.tex_alpha, trd_.tex_cover * 100.0f, trd_.left,
+                 trd_.left ? ", the last: " : "", trd_.left ? trd_.why : "");
+        const uint64_t now = presents_;
+        trd_ = {};
+        trd_.logged = now;
+    }
+    // (for the tracers' log: a draw of a tracer texture left to the game before its family is looked up below)
+    auto left = [&](const char* why) {
+        if (is_replaced()) van_.left++, van_.why_left = why;
+        TextureDesc d0;
+        if (s.textures[0] && Describe(s.textures[0], d0))
+            if (const Tex* t0 = TexByData(d0.data); t0 && particles::Family(t0->pt_family) == particles::Family::Tracer)
+                trd_.left++, trd_.why = why;
+        return false;
+    };
+    if (!k.blend) return false;  // (opaque: never a tracer, not looked up)
+    if (glow_sprite) return left("a glow sprite");
+    // (the families it replaces never left to the game with the modern system on: skipped, counted with why)
+    auto skip = [&](const char* why) { return is_replaced() ? drop(why) : left(why); };
+    if (k.zwrite) return skip("writing depth");
+    if (a.pretransformed || sh.quad) return skip("made in screen space or the vertex shader");
+    if (a.topology != Topology::Triangles) return skip("not triangles (lines or points)");
+    if (!s.rs[kRsZEnable]) return skip("not depth tested");
+    if (up_frame_.applied) return drop("drawn after the upscale");
+    const Target* rt = bound_rt_;
+    // (another target: the game's particles of a replaced family are not drawn there either, never its pictures)
+    if (!rt || !bound_ds_ || rt == up_swapped_ || rt->gw != guest_w_ || rt->gh != guest_h_) return skip("another target");
+    const bool add = k.dst == 1, over = k.dst == 0x303;
+    if (!(add || over) || (k.src != 0x302 && k.src != 1) || BlendOp(k.op) != D3D12_BLEND_OP_ADD) return skip("another blend");
+    if (!stages.res[0] || stages.rt[0] || stages.movie[0] || stages.cloud[0] || stages.shore[0] || stages.shore_foam[0] ||
+        stages.prop_disc[0] || stages.propwash[0])
+        return false;
+    TextureDesc d;
+    if (!s.textures[0] || !Describe(s.textures[0], d)) return false;
+    const Tex* tx = TexByData(d.data);
+    if (!tx) return false;
+    const particles::Family family = particles::Family(tx->pt_family);
+    // a trail ribbon (a rocket's, a burning wreck's smoke and flame stretched along its path): redrawn modern as the
+    // ribbon it is, lit and soft, not cut into round puffs (each segment had come out a billowing brown puff, the
+    // flame's as hard white triangles), with nothing thrown off it and no Effekseer effect in its place
+    const bool ribbon = particles::Ribbon(tx->pt_key);
+    const bool rocket = particles::RocketExhaust(tx->pt_key);
+    // (a shock ring of the game's: ours plays in its place, never the game's, when its effect file is there)
+    const bool shock = family == particles::Family::Shockwave && efk_ && app::Get().effekseer_effects &&
+                       efk_->Has(uint8_t(family));
+    // (a tracer with tracer_smoke: its ends read for the smoke it leaves, the game drawing it still)
+    const bool trail = family == particles::Family::Tracer && app::Get().tracer_smoke && app::Get().gpu_particles &&
+                       app::ParticlesModern();
+    if (!particles::Replaced(family) && !rocket && !shock && !trail) return false;
+    const bool tracer = family == particles::Family::Tracer;
+    if (tracer) trd_.draws++, (k.dst == 1 ? trd_.added : trd_.blended)++;
+    // a triangle strip read as the list of its triangles (strip vertex t, t+1, t+2 each: no culling, so their
+    // alternating winding is no matter): read as a list, a 4 vertex strip's quad had been left to the game (the
+    // vanilla look flicking in among the modern), longer strips cut into the wrong triangles
+    const uint32_t m = a.index_count ? a.index_count : a.draw_count;
+    const uint32_t n = a.strip ? (m >= 3 ? (m - 2) * 3 : 0) : m;
+    if (n < 3 || n % 3) return TracerLeft(tracer, "not triangles"), skip("not triangles");
+    const int uvr = UvRegister(a);
+    if (uvr < 0) return TracerLeft(tracer, "no texture coordinates"), skip("no texture coordinates");
+    const app::Settings& st = app::Get();
+    const bool efk = efk_ && st.effekseer_effects && efk_->Has(uint8_t(family)) && !ribbon;
+    const size_t base = mp_verts_.size();
+    if (!trail && base + n > modern_particles::kMaxQuadVerts) {
+        TracerLeft(tracer, "the frame's quads full");
+        van_.dropped++, van_.why_dropped = "the frame's quads full";
+        return true;
+    }
+    // the world matrix: the program's c14-c16 (rows on column vectors), else the fixed function World (row vectors)
+    float w[12];
+    if (sh.prog) {
+        for (int r = 0; r < 3; r++)
+            for (int c = 0; c < 4; c++) w[r * 4 + c] = s.vsc[size_t(96 + 14 + r)][size_t(c)];
+    } else {
+        const float* m = s.transforms[kTsWorld].data();
+        for (int r = 0; r < 3; r++)
+            for (int c = 0; c < 4; c++) w[r * 4 + c] = m[c * 4 + r];
+    }
+    // a tracer (tracer_smoke): each of its quads' two farthest corners, its ends, kept for the smoke it leaves along
+    // its path (ModernParticlesApply); the game draws it as ever
+    if (trail) {
+        const uint32_t grp = n % 6 == 0 ? 6u : 3u;
+        for (uint32_t g0 = 0; g0 + grp <= n && tracer_trails_.size() < 2048; g0 += grp) {
+            float pt[6][3];
+            bool ok = true;
+            for (uint32_t j = 0; j < grp && ok; j++) {
+                const uint32_t si = a.strip ? (g0 + j) / 3 + (g0 + j) % 3 : g0 + j;
+                int64_t vi = si;
+                if (a.index_count)
+                    vi = int64_t(a.index16 ? static_cast<const uint16_t*>(a.index_src)[si]
+                                           : static_cast<const uint32_t*>(a.index_src)[si]) + a.base_vertex;
+                float o[3];
+                ok = vi >= 0 && ReadVertexPosition(a, uint32_t(vi), o);
+                for (int r = 0; ok && r < 3; r++)
+                    pt[j][r] = w[r * 4] * o[0] + w[r * 4 + 1] * o[1] + w[r * 4 + 2] * o[2] + w[r * 4 + 3];
+            }
+            if (!ok) break;
+            uint32_t ia = 0, ib = 1;
+            float best = -1;
+            for (uint32_t i = 0; i < grp; i++)
+                for (uint32_t j = i + 1; j < grp; j++) {
+                    float d2 = 0;
+                    for (int r = 0; r < 3; r++) d2 += (pt[i][r] - pt[j][r]) * (pt[i][r] - pt[j][r]);
+                    if (d2 > best) best = d2, ia = i, ib = j;
+                }
+            if (!(best > 0) || !std::isfinite(best)) continue;
+            TracerTrail t{};
+            for (int r = 0; r < 3; r++) t.a[r] = pt[ia][r], t.b[r] = pt[ib][r];
+            tracer_trails_.push_back(t);
+        }
+        return false;
+    }
+    // a rocket's motor flame: the game draws it (and its smoke trail, a ribbon); its hot air bends what is behind
+    // it, once it has left the plane that fired it (on the plane, the shimmer was left in the air behind it), and it
+    // lights its own smoke from inside, orange by the motor and grey further back (a hot source either way: its
+    // shimmer drawn only with heat_distortion)
+    if (rocket) {
+        if (!st.gpu_particles) return false;
+        float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+        for (uint32_t i = 0; i < std::min(n, 24u); i++) {
+            int64_t vi = i;
+            if (a.index_count)
+                vi = int64_t(a.index16 ? static_cast<const uint16_t*>(a.index_src)[i]
+                                       : static_cast<const uint32_t*>(a.index_src)[i]) + a.base_vertex;
+            float o[3];
+            if (vi < 0 || !ReadVertexPosition(a, uint32_t(vi), o)) return false;
+            for (int r = 0; r < 3; r++) {
+                const float x = w[r * 4] * o[0] + w[r * 4 + 1] * o[1] + w[r * 4 + 2] * o[2] + w[r * 4 + 3];
+                lo[r] = std::min(lo[r], x), hi[r] = std::max(hi[r], x);
+            }
+        }
+        float mid[3], extent = 0;
+        for (int r = 0; r < 3; r++) mid[r] = (lo[r] + hi[r]) * 0.5f, extent = std::max(extent, hi[r] - lo[r]);
+        if (!(extent > 0 && extent < 200)) return false;
+        if (mp_heat_.size() < modern_particles::kMaxHeat && !CarrierVelocity(mid)) {
+            modern_particles::Emitter h{};
+            for (int r = 0; r < 3; r++) h.pos[r] = mid[r];
+            h.size = std::clamp(extent * 0.6f, 0.3f, 8.0f);
+            h.family = uint32_t(particles::Family::Fire);
+            h.seed = Rand01(uint32_t(presents_) ^ uint32_t(mp_heat_.size() * 7919u));
+            h.heat = 0.45f;
+            mp_heat_.push_back(h);
+        }
+        return false;
+    }
+    mp_verts_.resize(base + n);
+    modern_particles::QuadVertex* v = mp_verts_.data() + base;
+    const uint32_t tfac = s.rs[kRsTextureFactor];
+    if (tracer) {
+        const auto& t0 = s.tss[0];
+        trd_.cop = t0[kTssColorOp], trd_.ca1 = t0[kTssColorArg1], trd_.ca2 = t0[kTssColorArg2];
+        trd_.aop = t0[kTssAlphaOp], trd_.aa1 = t0[kTssAlphaArg1], trd_.aa2 = t0[kTssAlphaArg2];
+        trd_.tf = tfac, trd_.vprog = sh.prog, trd_.pshader = s.ps != nullptr;
+        for (int r = 0; r < 3; r++) trd_.tex_col[r] = tx->pt_col[r];
+        trd_.tex_alpha = tx->pt_alpha, trd_.tex_cover = tx->pt_cover;
+    }
+    const uint32_t info = uint32_t(family) | (add ? 0x100u : 0u) | (k.src == 1 ? 0x200u : 0u);
+    for (uint32_t i = 0; i < n; i++) {
+        const uint32_t si = a.strip ? i / 3 + i % 3 : i;
+        int64_t vi = si;
+        if (a.index_count)
+            vi = int64_t(a.index16 ? static_cast<const uint16_t*>(a.index_src)[si]
+                                   : static_cast<const uint32_t*>(a.index_src)[si]) + a.base_vertex;
+        float o[3], col[4] = {1, 1, 1, 1};
+        modern_particles::QuadVertex& q = v[i];
+        if (vi < 0 || !ReadVertexPosition(a, uint32_t(vi), o) || !ReadVertex2(a, uvr, uint32_t(vi), q.uv)) {
+            mp_verts_.resize(base);
+            return TracerLeft(tracer, "vertices unreadable"), skip("vertices unreadable");
+        }
+        ReadVertexColour(a, uint32_t(vi), col);
+        for (int r = 0; r < 3; r++) q.pos[r] = w[r * 4] * o[0] + w[r * 4 + 1] * o[1] + w[r * 4 + 2] * o[2] + w[r * 4 + 3];
+        uint32_t packed = 0;
+        for (int c = 0; c < 4; c++) packed |= uint32_t(std::clamp(col[c], 0.0f, 1.0f) * 255.0f + 0.5f) << (8 * c);
+        q.col = packed;
+        q.info = info;
+        q.loc[0] = q.loc[1] = 0;
+        q.pad[0] = q.pad[1] = 0;
+        q.vel[0] = q.vel[1] = q.vel[2] = 0;
+        q.hw = 0;
+    }
+    // a shock ring (firering, shockwave1 and the like): ours in its place, never the game's sprite. Which of ours
+    // from how the game lays its ring: flat (its normal up) on the sea, the sea's ring (a slick, white water, a spray
+    // dome) at its surface; flat elsewhere, the ground's (a ring of dust rolling out); facing the camera, the air's
+    if (shock) {
+        float lo[3] = {3e38f, 3e38f, 3e38f}, hi[3] = {-3e38f, -3e38f, -3e38f};
+        for (uint32_t i = 0; i < n; i++)
+            for (int r = 0; r < 3; r++) lo[r] = std::min(lo[r], v[i].pos[r]), hi[r] = std::max(hi[r], v[i].pos[r]);
+        float mid[3], extent = 0;
+        for (int r = 0; r < 3; r++) mid[r] = (lo[r] + hi[r]) * 0.5f, extent = std::max(extent, hi[r] - lo[r]);
+        const float e1[3] = {v[1].pos[0] - v[0].pos[0], v[1].pos[1] - v[0].pos[1], v[1].pos[2] - v[0].pos[2]};
+        const float e2[3] = {v[2].pos[0] - v[0].pos[0], v[2].pos[1] - v[0].pos[1], v[2].pos[2] - v[0].pos[2]};
+        const float nm[3] = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
+        const float nl = std::sqrt(nm[0] * nm[0] + nm[1] * nm[1] + nm[2] * nm[2]);
+        const bool level = nl > 1e-8f && std::fabs(nm[1]) / nl > 0.85f;
+        if (std::isfinite(extent) && extent > 0 && extent < 400.0f && !CarrierVelocity(mid)) {
+            uint8_t variant = effekseer::Layer::kInAir;
+            float at[3] = {mid[0], mid[1], mid[2]};
+            if (OnSea(mid, 3.0f + extent * 0.25f)) variant = effekseer::Layer::kOnWater, at[1] = 0.3f;
+            else if (level) variant = effekseer::Layer::kOnGround;
+            efk_->Spawn(uint8_t(family), at, std::max(extent * 2.0f, 6.0f), variant);
+        }
+        mp_verts_.resize(base);
+        return true;
+    }
+    // each quad (six indices, else each triangle): its corners' places on it from their texture coordinates, its size
+    const uint32_t group = n % 6 == 0 ? 6u : 3u;
+    const uint32_t groups = n / group;
+    double all[3] = {};
+    float extent = 0;
+    const bool emits = st.gpu_particles && !efk && !ribbon &&
+                       (family == particles::Family::Fire || family == particles::Family::Explosion ||
+                        family == particles::Family::Spark || family == particles::Family::Water);
+    const float rate = family == particles::Family::Explosion ? 30.0f : family == particles::Family::Fire ? 16.0f
+                     : family == particles::Family::Spark ? 30.0f : 12.0f;
+    // the particles this draw throws off this frame, from its quads picked at random
+    uint32_t seed = uint32_t(presents_ * 2654435761u) ^ uint32_t(base * 40503u);
+    float throw_off = emits ? std::min(rate * mp_dt_ * std::sqrt(float(groups)), 64.0f) : 0.0f;
+    // sparks, dust and small blasts at the open sea's surface are shots into the water: not drawn, spray thrown off
+    // in their place (OnSea once a few units)
+    const bool may_wet = family == particles::Family::Spark || family == particles::Family::Dust ||
+                         family == particles::Family::Explosion;
+    int wet_cell[2] = {0, 0};
+    bool wet_known = false, wet_last = false, all_wet = true, on_carrier = false;
+    uint32_t bad = 0;  // quads left out (corners on one point, or far too large)
+    for (uint32_t g = 0; g < groups; g++) {
+        modern_particles::QuadVertex* q = v + g * group;
+        float c[3] = {}, lo[2] = {3e38f, 3e38f}, hi[2] = {-3e38f, -3e38f};
+        for (uint32_t j = 0; j < group; j++) {
+            for (int r = 0; r < 3; r++) c[r] += q[j].pos[r] / float(group);
+            for (int r = 0; r < 2; r++) lo[r] = std::min(lo[r], q[j].uv[r]), hi[r] = std::max(hi[r], q[j].uv[r]);
+        }
+        float size = 0;
+        for (uint32_t j = 0; j < group; j++) {
+            float d2 = 0;
+            for (int r = 0; r < 3; r++) d2 += (q[j].pos[r] - c[r]) * (q[j].pos[r] - c[r]);
+            size = std::max(size, std::sqrt(d2));
+        }
+        // quads made in the vertex shader (all corners at one point) or something far too large: not ours to draw.
+        // That quad alone is left out (drawn as nothing), the draw's others kept. A newborn puff comes with all its
+        // corners on one point (the game grows it from nothing): dropping the whole draw for it had hidden a rising
+        // smoke column for as long as it was fed, then shown it whole, popping in full grown and out again. A
+        // tracer's likewise (one fired straight at the camera's line can come with its corners on one point, or none)
+        if (!(size > 1e-3f) || !(size < 2000.0f)) {
+            if (tracer) trd_.bad++;
+            bad++;
+            for (uint32_t j = 0; j < group; j++) {
+                q[j].col = 0;
+                q[j].pos[0] = q[j].pos[1] = q[j].pos[2] = 0;
+                q[j].loc[0] = q[j].loc[1] = 0;
+                q[j].size = 1;
+                q[j].hw = 0;
+            }
+            continue;
+        }
+        for (uint32_t j = 0; j < group; j++) {
+            // (a ribbon's segment: no place on a round puff, its texture alone shapes it)
+            for (int r = 0; r < 2; r++) {
+                const float half = (hi[r] - lo[r]) * 0.5f;
+                q[j].loc[r] = !ribbon && half > 1e-6f ? std::clamp((q[j].uv[r] - (lo[r] + half)) / half, -1.0f, 1.0f) : 0.0f;
+            }
+            q[j].size = size;
+            // its noise's seed: smooth in its centre, so its billows drift as it moves rather than jump
+            q[j].pad[0] = c[0] * 0.0071f + c[1] * 0.0113f + c[2] * 0.0089f;
+        }
+        // a tracer: its streak's middle, axis and width, for vsquad to build it facing the camera. The game's is a
+        // flat strip fixed in the world, which seen edge on (from behind a plane flying straight and firing ahead)
+        // was too thin to draw at all. Its corners (each once: a quad's two triangles share two of them) from their
+        // places on it; its length the longer of its two directions
+        if (tracer) trd_.quads++;
+        if (family == particles::Family::Tracer && !ribbon && group == 6) {
+            float corner[4][5];
+            int nc = 0;
+            for (uint32_t j = 0; j < group && nc <= 4; j++) {
+                bool seen = false;
+                for (int k = 0; k < nc; k++) seen = seen || (corner[k][3] == q[j].loc[0] && corner[k][4] == q[j].loc[1]);
+                if (seen) continue;
+                if (nc == 4) { nc = 5; break; }
+                for (int r = 0; r < 3; r++) corner[nc][r] = q[j].pos[r];
+                corner[nc][3] = q[j].loc[0], corner[nc][4] = q[j].loc[1];
+                nc++;
+            }
+            if (nc == 4) {
+                float axis[2][3] = {};
+                for (int k = 0; k < 4; k++)
+                    for (int d = 0; d < 2; d++)
+                        for (int r = 0; r < 3; r++) axis[d][r] += corner[k][r] * corner[k][3 + d] * 0.25f;
+                float len[2] = {};
+                for (int d = 0; d < 2; d++)
+                    len[d] = std::sqrt(axis[d][0] * axis[d][0] + axis[d][1] * axis[d][1] + axis[d][2] * axis[d][2]);
+                const int al = len[0] > len[1] ? 0 : 1;
+                // its width: the strip's, which the game turns to the camera across its line, so a tracer seen end on
+                // (fired straight ahead, seen from behind) comes with none at all: then a thin round's own
+                const float width = std::max({len[1 - al], len[al] * 0.03f, 0.08f});
+                if (len[al] > 1e-4f) {
+                    trd_.rebuilt++;
+                    if (len[1 - al] < 1e-3f) trd_.widthless++;
+                    {
+                        float to[3], d2 = 0, ax = 0, lum = 0;
+                        for (int r = 0; r < 3; r++) to[r] = c[r] - mp_eye_prev_[r], d2 += to[r] * to[r], ax += to[r] * axis[al][r];
+                        for (uint32_t j = 0; j < group; j++) {
+                            const uint32_t cc = q[j].col;
+                            const float m = float(std::max({cc & 255u, (cc >> 8) & 255u, (cc >> 16) & 255u}));
+                            lum += m * float(cc >> 24) / (255.0f * 255.0f * float(group));
+                        }
+                        const bool end_on = d2 > 1e-6f && std::fabs(ax) / (std::sqrt(d2) * len[al]) > 0.9f;
+                        (end_on ? trd_.end_n : trd_.side_n)++;
+                        (end_on ? trd_.end_lum : trd_.side_lum) += lum;
+                        const float dist = std::sqrt(d2);
+                        trd_.span[dist < 50.0f ? 0 : dist < 200.0f ? 1 : dist < 800.0f ? 2 : 3]++;
+                        trd_.half_sum += len[al], trd_.half_max = std::max(trd_.half_max, len[al]);
+                        trd_.width_sum += len[1 - al], trd_.width_min = std::min(trd_.width_min, len[1 - al]);
+                    }
+                    // (measured alone: the game's own quad is drawn, kRebuildTracers)
+                    for (uint32_t j = 0; kRebuildTracers && j < group; j++) {
+                        for (int r = 0; r < 3; r++) q[j].pos[r] = c[r], q[j].vel[r] = axis[al][r];
+                        q[j].hw = width;
+                        q[j].pad[1] = (hi[al] - lo[al]) * 0.5f;  // its texture's half span along it (psquad, end on)
+                        if (al == 0) q[j].info |= 0x400u;
+                    }
+                }
+            }
+        }
+        for (int r = 0; r < 3; r++) all[r] += c[r];
+        extent = std::max(extent, size);
+        // on a flying aircraft (its guns' muzzle flashes): the game's own gunfire, as Crimson Skies moves it, with
+        // nothing thrown off it (below); never taken for a shot into the sea beneath it
+        const float* carrier = CarrierVelocity(c);
+        on_carrier = on_carrier || carrier;
+        // its motion (EffectsMotion): the aircraft's it rides on, else none (the game's smoke hangs where it is made)
+        if (carrier && q[0].hw <= 0)
+            for (uint32_t j = 0; j < group; j++)
+                for (int r = 0; r < 3; r++) q[j].vel[r] = carrier[r];
+        bool wet = false;
+        // (a dust puff from a shot into shallow water rises off the seabed and above the surface: still the sea's)
+        const float above = family == particles::Family::Dust ? 3.0f + size * 1.5f : 3.0f;
+        if (may_wet && !carrier && c[1] < above && c[1] > -40.0f && (family != particles::Family::Explosion || size < 12.0f)) {
+            const int cell[2] = {int(std::floor(c[0] / 3.0f)), int(std::floor(c[2] / 3.0f))};
+            if (!wet_known || cell[0] != wet_cell[0] || cell[1] != wet_cell[1]) {
+                wet_known = true;
+                wet_cell[0] = cell[0], wet_cell[1] = cell[1];
+                wet_last = OnSea(c, above);
+            }
+            wet = wet_last;
+        }
+        all_wet = all_wet && wet;
+        if (wet) {
+            for (uint32_t j = 0; j < group; j++) q[j].col = 0;
+            if (mp_sources_.size() < modern_particles::kMaxEmitters && Rand01(seed++) < 12.0f * mp_dt_) {
+                MpSource src{};
+                src.pos[0] = c[0], src.pos[1] = 0.0f, src.pos[2] = c[2];
+                src.size = std::clamp(size, 0.4f, 6.0f);
+                src.family = uint32_t(particles::Family::Water);
+                src.count = family == particles::Family::Explosion ? 10.0f : 2.0f;
+                mp_sources_.push_back(src);
+            }
+            continue;
+        }
+        if (carrier) continue;
+        if (throw_off > 0 && mp_sources_.size() < modern_particles::kMaxEmitters &&
+            Rand01(seed++) < throw_off / float(groups - g)) {
+            throw_off -= 1;
+            MpSource src{};
+            for (int r = 0; r < 3; r++) src.pos[r] = c[r];
+            // fire and explosion sprites throw off embers alone: the game draws their smoke, and smoke puffs as large
+            // as its sprites piled up into one dark ball
+            const bool hot = family == particles::Family::Fire || family == particles::Family::Explosion;
+            src.size = hot ? std::clamp(size * 0.08f, 0.15f, 1.0f) : std::min(size, 2.0f);
+            src.family = uint32_t(hot ? particles::Family::Ember : family);
+            src.count = 1;
+            src.heat = family == particles::Family::Spark || family == particles::Family::Water ? 0.0f : 1.0f;
+            // moving only as the sprite it came from moves (heat -1, -2 hot: gpu_particles.h Born)
+            if (src.family == uint32_t(particles::Family::Spark) || src.family == uint32_t(particles::Family::Ember))
+                src.heat = src.heat > 0.5f ? -2.0f : -1.0f;
+            mp_sources_.push_back(src);
+        }
+    }
+    if (bad >= groups) {  // (none of its quads ours to draw: skipped, its family logged)
+        mp_verts_.resize(base);
+        van_.dropped++, van_.why_dropped = "quads made in the vertex shader, or too large";
+        van_.family = particles::FamilyName(family);
+        return true;
+    }
+    float mid[3];
+    for (int r = 0; r < 3; r++) mid[r] = float(all[r] / (groups - bad));
+    // a fireball on the open sea: the water hits' splash and spray take its place (no fire stands on water; the
+    // explosion's fireball over the waves had read as a cream white blob in the spray, and lit it from inside as a
+    // hot source)
+    if (family == particles::Family::Explosion && !on_carrier && extent < 60.0f && OnSea(mid, extent + 3.0f)) {
+        mp_verts_.resize(base);
+        return true;
+    }
+    // thick smoke and dust cast a shadow on the world under them (merged with one it overlaps)
+    if ((family == particles::Family::Smoke || family == particles::Family::Dust) && !all_wet && !ribbon && extent > 1.0f) {
+        bool merged = false;
+        for (MpCaster& m : mp_casters_) {
+            float d2 = 0;
+            for (int r = 0; r < 3; r++) d2 += (m.pos[r] - mid[r]) * (m.pos[r] - mid[r]);
+            if (d2 < (m.radius + extent * 0.5f) * (m.radius + extent * 0.5f)) {
+                m.radius = std::max(m.radius, extent * 0.5f);
+                m.density = std::min(m.density + 0.15f, 1.0f);
+                merged = true;
+                break;
+            }
+        }
+        if (!merged && mp_casters_.size() < 64)
+            mp_casters_.push_back({{mid[0], mid[1], mid[2]}, std::clamp(extent * 0.5f, 1.0f, 80.0f),
+                                   family == particles::Family::Dust ? 0.35f : 0.5f});
+    }
+    // the air over fire and explosions shimmers, and they light the smoke near them (not a splash's)
+    if ((family == particles::Family::Fire || family == particles::Family::Explosion) && !all_wet && !ribbon) {
+        bool merged = false;
+        for (modern_particles::Emitter& h : mp_heat_) {
+            float d2 = 0;
+            for (int r = 0; r < 3; r++) d2 += (h.pos[r] - mid[r]) * (h.pos[r] - mid[r]);
+            if (d2 < (h.size + extent) * (h.size + extent)) {
+                h.size = std::max(h.size, extent);
+                merged = true;
+                break;
+            }
+        }
+        if (!merged && mp_heat_.size() < modern_particles::kMaxHeat) {
+            modern_particles::Emitter h{};
+            for (int r = 0; r < 3; r++) h.pos[r] = mid[r];
+            h.size = std::clamp(extent, 0.5f, 60.0f);
+            h.family = uint32_t(family);
+            h.seed = Rand01(seed++);
+            h.heat = family == particles::Family::Explosion ? 1.0f : 0.7f;
+            mp_heat_.push_back(h);
+        }
+    }
+    mp_captured_++;
+    // its Effekseer effect plays where it stands: only for a draw standing still and on no craft in flight (a moving
+    // one, a gun's flame on a plane, a rocket's flame, a fireball flying, stays the game's own sprite, moved by the game)
+    if (efk && !all_wet && !on_carrier) {
+        const bool still = MpStandsStill(uint8_t(family), mid, extent);
+        if (still || InEffekseerSpot(mid, extent)) {
+            // its Effekseer effect plays in its place (throttled to one in a few units and frames); inside one
+            // already playing, the sprite stays hidden whether judged still this frame or not
+            if (still) efk_->Spawn(uint8_t(family), mid, extent * 2);
+            mp_verts_.resize(base);
+            return true;
+        }
+    }
+    // a tracer is light (a burning pellet): added onto the frame after the upscale, sharp at full resolution, whatever
+    // the game's blend. Blended over, it went into the reduced resolution layer that keeps a history over frames,
+    // where a dot a few pixels across flying through it every frame was averaged away to nothing
+    const bool oit = over && !tracer;
+    if (!mp_batches_.empty()) {
+        MpBatch& b = mp_batches_.back();
+        if (b.tex.Get() == stages.res[0] && b.oit == oit && b.first + b.count == base &&
+            b.sv.Format == stages.sv[0].Format && b.sv.Shader4ComponentMapping == stages.sv[0].Shader4ComponentMapping) {
+            b.count += n;
+            return true;
+        }
+    }
+    mp_batches_.push_back({stages.res[0], stages.sv[0], uint32_t(base), n, oit});
+    return true;
+}
+
+// the captured puffs' motion and afterlife: this frame's puff quads (six vertices each) matched against the last
+// frame's by place (the nearest of the same family within most of its size). A matched puff's velocity (smoothed) goes
+// into its vertices for the motion pass: captured with none, every moving puff had been handed to the upscaler and the
+// frame generator as standing still, its history smeared and its in-between frames juddering. A smoke, fire, dust or
+// spray puff of the last frame's with no match is one the game deleted, its last quad kept as a ghost that fades out
+// over about a second, drifting and spreading as it goes. Ghosts are added to this frame's captures (their own
+// batches); dt 0 (paused) holds them
+void D3D12Backend::MpGhosts(float dt, bool reset) {
+    if (reset) mp_ghosts_.clear(), mp_prev_puffs_.clear();
+    auto ghostly = [](uint32_t f) {
+        return f == uint32_t(particles::Family::Smoke) || f == uint32_t(particles::Family::Fire) ||
+               f == uint32_t(particles::Family::Dust) || f == uint32_t(particles::Family::Water);
+    };
+    std::vector<MpPuff> cur;
+    constexpr size_t kMaxPuffs = 8192, kMaxGhosts = 4096;
+    for (const MpBatch& bt : mp_batches_) {
+        if (bt.count % 6) continue;
+        for (uint32_t g = bt.first; g + 6 <= bt.first + bt.count && cur.size() < kMaxPuffs; g += 6) {
+            const modern_particles::QuadVertex* q = mp_verts_.data() + g;
+            const uint32_t f = q[0].info & 0xFFu;
+            if (f == uint32_t(particles::Family::Tracer) || f == uint32_t(particles::Family::Spark) || q[0].hw > 0 ||
+                (q[0].loc[0] == 0 && q[0].loc[1] == 0 && q[1].loc[0] == 0 && q[1].loc[1] == 0))
+                continue;
+            MpPuff pf{bt.tex, bt.sv, bt.oit, uint8_t(f), {}, q[0].size, 0, 0, {}, g, q[0].pad[0], {}};
+            for (int j = 0; j < 6; j++) {
+                pf.v[j] = q[j];
+                for (int r = 0; r < 3; r++) pf.c[r] += q[j].pos[r] / 6.0f;
+            }
+            cur.push_back(std::move(pf));
+        }
+    }
+    // the matching: a grid of this frame's puffs, cells 16 units
+    constexpr float kCell = 16.0f;
+    auto key = [](int x, int y, int z) {
+        return (uint64_t(uint32_t(x) & 0x1FFFFF) << 42) | (uint64_t(uint32_t(y) & 0x1FFFFF) << 21) | uint64_t(uint32_t(z) & 0x1FFFFF);
+    };
+    std::unordered_map<uint64_t, std::vector<uint32_t>> grid;
+    grid.reserve(cur.size());
+    for (uint32_t i = 0; i < cur.size(); i++)
+        grid[key(int(std::floor(cur[i].c[0] / kCell)), int(std::floor(cur[i].c[1] / kCell)), int(std::floor(cur[i].c[2] / kCell)))].push_back(i);
+    // one to one, nearest pairs first: in thick smoke a puff gone had been claimed by a neighbour still there (many
+    // last frame's to one of this), so it never faded, it vanished
+    struct Pair { float d2; uint32_t prev, cur; };
+    std::vector<Pair> pairs;
+    for (uint32_t p = 0; p < mp_prev_puffs_.size(); p++) {
+        const MpPuff& pf = mp_prev_puffs_[p];
+        const float reach = std::min(std::max(pf.size * 0.75f, 3.0f), kCell);
+        const int cx = int(std::floor(pf.c[0] / kCell)), cy = int(std::floor(pf.c[1] / kCell)), cz = int(std::floor(pf.c[2] / kCell));
+        for (int dx = -1; dx <= 1; dx++)
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dz = -1; dz <= 1; dz++) {
+                    auto it = grid.find(key(cx + dx, cy + dy, cz + dz));
+                    if (it == grid.end()) continue;
+                    for (uint32_t i : it->second) {
+                        const MpPuff& o = cur[i];
+                        if (o.family != pf.family) continue;
+                        float d2 = 0;
+                        for (int r = 0; r < 3; r++) d2 += (o.c[r] - pf.c[r]) * (o.c[r] - pf.c[r]);
+                        if (d2 < reach * reach) pairs.push_back({d2, p, i});
+                    }
+                }
+    }
+    std::sort(pairs.begin(), pairs.end(), [](const Pair& a, const Pair& b) { return a.d2 < b.d2; });
+    std::vector<int> match(mp_prev_puffs_.size(), -1);
+    std::vector<uint8_t> taken(cur.size(), 0);
+    for (const Pair& pr : pairs)
+        if (match[pr.prev] < 0 && !taken[pr.cur]) match[pr.prev] = int(pr.cur), taken[pr.cur] = 1;
+    for (uint32_t p = 0; p < mp_prev_puffs_.size(); p++) {
+        MpPuff& pf = mp_prev_puffs_[p];
+        if (const int best = match[p]; best >= 0) {
+            MpPuff& o = cur[size_t(best)];
+            if (dt > 0)
+                for (int r = 0; r < 3; r++) o.vel[r] = 0.5f * (o.c[r] - pf.c[r]) / dt + 0.5f * pf.vel[r];
+            o.seed = pf.seed;  // the same puff: its billows keep their pattern (a seed from its place boiled them as it moved)
+            continue;
+        }
+        if (!ghostly(pf.family) || mp_ghosts_.size() >= kMaxGhosts) continue;
+        pf.age = 0;
+        pf.life = std::clamp(1.5f + pf.size * 0.05f, 1.5f, 4.0f);  // slowly: seconds, the larger the longer
+        mp_ghosts_.push_back(std::move(pf));
+    }
+    // their motion (units a second: vsquad hands it to the motion pass) and lasting seeds into this frame's vertices
+    for (MpPuff& pf : cur)
+        for (uint32_t j = 0; j < 6; j++) {
+            for (int r = 0; r < 3; r++) mp_verts_[pf.first + j].vel[r] = pf.vel[r];
+            mp_verts_[pf.first + j].pad[0] = pf.v[j].pad[0] = pf.seed;
+        }
+    mp_prev_puffs_ = std::move(cur);
+    // the ghosts, aged, faded and spread, into this frame's captures
+    size_t keep = 0;
+    for (size_t i = 0; i < mp_ghosts_.size(); i++) {
+        MpPuff& gh = mp_ghosts_[i];
+        gh.age += dt;
+        if (gh.age >= gh.life) continue;
+        const float damp = std::exp(-1.5f * dt);
+        for (int r = 0; r < 3; r++) {
+            const float d = gh.vel[r] * dt;
+            gh.c[r] += d;
+            for (int j = 0; j < 6; j++) gh.v[j].pos[r] += d;
+            gh.vel[r] *= damp;
+        }
+        if (keep != i) mp_ghosts_[keep] = std::move(gh);
+        keep++;
+    }
+    mp_ghosts_.resize(keep);
+    for (const MpPuff& gh : mp_ghosts_) {
+        if (mp_verts_.size() + 6 > modern_particles::kMaxQuadVerts) break;
+        const float t = gh.age / gh.life, k = 1.0f - t * t * (3.0f - 2.0f * t), grow = 1.0f + 0.25f * t;
+        const uint32_t first = uint32_t(mp_verts_.size());
+        for (int j = 0; j < 6; j++) {
+            modern_particles::QuadVertex q = gh.v[j];
+            for (int r = 0; r < 3; r++) q.pos[r] = gh.c[r] + (q.pos[r] - gh.c[r]) * grow;
+            q.size *= grow;
+            for (int r = 0; r < 3; r++) q.vel[r] = gh.vel[r];
+            // additive: its light; premultiplied over: colour and alpha together; over: its alpha
+            const bool add = (q.info & 0x100u) != 0, premul = (q.info & 0x200u) != 0;
+            uint32_t col = 0;
+            for (int ch = 0; ch < 4; ch++) {
+                float v = float((q.col >> (8 * ch)) & 0xFFu);
+                if (add ? ch < 3 : (premul || ch == 3)) v *= k;
+                col |= uint32_t(std::clamp(v + 0.5f, 0.0f, 255.0f)) << (8 * ch);
+            }
+            q.col = col;
+            mp_verts_.push_back(q);
+        }
+        if (!mp_batches_.empty()) {
+            MpBatch& bt = mp_batches_.back();
+            if (bt.tex.Get() == gh.tex.Get() && bt.oit == gh.oit && bt.first + bt.count == first &&
+                bt.sv.Format == gh.sv.Format && bt.sv.Shader4ComponentMapping == gh.sv.Shader4ComponentMapping) {
+                bt.count += 6;
+                continue;
+            }
+        }
+        mp_batches_.push_back({gh.tex, gh.sv, first, 6, gh.oit});
+    }
+}
+
+// the root signatures (made once), and the particles' ring, lists and passes for capacity (0: the roots alone)
+bool D3D12Backend::ModernInit(uint32_t capacity) {
+    if (mp_failed_) return false;
+    auto fail = [&](const char* why) {
+        LOGW("modern particles: %s: the game draws its own particles", why);
+        mp_failed_ = true;
+        mp_ready_ = false;
+        return false;
+    };
+    auto make_root = [&](const D3D12_ROOT_SIGNATURE_DESC& rsd, ComPtr<ID3D12RootSignature>& out) {
+        ComPtr<ID3DBlob> blob, err;
+        return SUCCEEDED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)) &&
+               SUCCEEDED(dev_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&out)));
+    };
+    D3D12_DESCRIPTOR_RANGE depth{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0};
+    if (!mp_root_) {
+        // the draws: b0, the particles (t1), their lists (t2), the captured vertices (t5), the hot sources (t6), the
+        // depth (t0), the texture and a second (t3, t4); linear clamped (s0) and wrapped (s1) samplers
+        D3D12_DESCRIPTOR_RANGE texs{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 3, 0, 0};
+        D3D12_ROOT_PARAMETER p[7] = {};
+        p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+        const UINT srvs[4] = {1, 2, 5, 6};
+        for (int i = 0; i < 4; i++) {
+            p[1 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+            p[1 + i].Descriptor.ShaderRegister = srvs[i];
+        }
+        p[5].ParameterType = p[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        p[5].DescriptorTable = {1, &depth};
+        p[6].DescriptorTable = {1, &texs};
+        D3D12_STATIC_SAMPLER_DESC smp[2] = {};
+        for (int i = 0; i < 2; i++) {
+            smp[i].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+            smp[i].AddressU = smp[i].AddressV = smp[i].AddressW =
+                i ? D3D12_TEXTURE_ADDRESS_MODE_WRAP : D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+            smp[i].MaxLOD = D3D12_FLOAT32_MAX;
+            smp[i].ShaderRegister = UINT(i);
+            smp[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        }
+        D3D12_ROOT_SIGNATURE_DESC rsd{};
+        rsd.NumParameters = 7;
+        rsd.pParameters = p;
+        rsd.NumStaticSamplers = 2;
+        rsd.pStaticSamplers = smp;
+        if (!make_root(rsd, mp_root_)) return fail("its root signature failed");
+        // the simulation: b0, the particles (u0), the lists (u1), the counts (u2), the emitters (t2), the depth (t0)
+        D3D12_ROOT_PARAMETER c[7] = {};
+        c[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+        for (int i = 0; i < 3; i++) {
+            c[1 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+            c[1 + i].Descriptor.ShaderRegister = UINT(i);
+        }
+        c[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+        c[4].Descriptor.ShaderRegister = 2;
+        c[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        c[5].DescriptorTable = {1, &depth};
+        // the ray traced scene (t3) for world collision (the WORLD simulation; unbound otherwise)
+        c[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+        c[6].Descriptor.ShaderRegister = 3;
+        D3D12_ROOT_SIGNATURE_DESC csd{};
+        csd.NumParameters = 7;
+        csd.pParameters = c;
+        if (!make_root(csd, mp_cs_root_)) return fail("its compute root signature failed");
+        D3D12_INDIRECT_ARGUMENT_DESC arg{};
+        arg.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
+        D3D12_COMMAND_SIGNATURE_DESC sd{};
+        sd.ByteStride = sizeof(D3D12_DRAW_ARGUMENTS);
+        sd.NumArgumentDescs = 1;
+        sd.pArgumentDescs = &arg;
+        if (FAILED(dev_->CreateCommandSignature(&sd, nullptr, IID_PPV_ARGS(&mp_draw_sig_))))
+            return fail("its indirect draw failed");
+        D3D12_HEAP_PROPERTIES rb{D3D12_HEAP_TYPE_READBACK};
+        const D3D12_RESOURCE_DESC rbd = BufferDesc(kFrames * 4);
+        if (FAILED(dev_->CreateCommittedResource(&rb, D3D12_HEAP_FLAG_NONE, &rbd,
+                                                 D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&mp_readback_))))
+            return fail("its count's readback failed");
+    }
+    if (!capacity || capacity == mp_capacity_) return true;
+    if (!mp_emit_cs_ || !mp_sim_cs_) {
+        const std::string src = ModernSource("", modern_particles::kSim);
+        uint64_t h;
+        for (auto [entry, out] : {std::pair{"csemit", mp_emit_cs_.ReleaseAndGetAddressOf()},
+                                   std::pair{"cssim", mp_sim_cs_.ReleaseAndGetAddressOf()}}) {
+            ID3DBlob* cs = Compile(src, entry, "cs_5_0", h);
+            if (!cs) return fail("its simulation's shaders did not compile");
+            D3D12_COMPUTE_PIPELINE_STATE_DESC cd{};
+            cd.pRootSignature = mp_cs_root_.Get();
+            cd.CS = {cs->GetBufferPointer(), cs->GetBufferSize()};
+            if (FAILED(dev_->CreateComputePipelineState(&cd, IID_PPV_ARGS(out)))) return fail("its simulation failed");
+        }
+    }
+    // a new budget: the ring and lists made again (the old kept until the frames using them are done)
+    for (ComPtr<ID3D12Resource>* r : {std::addressof(mp_parts_), std::addressof(mp_lists_), std::addressof(mp_args_)})
+        if (*r) CurrentFrame().garbage.push_back(std::move(*r));
+    D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+    D3D12_RESOURCE_DESC pd = BufferDesc(uint64_t(capacity) * modern_particles::kParticleBytes);
+    D3D12_RESOURCE_DESC ld = BufferDesc(uint64_t(capacity) * 2 * 4);
+    D3D12_RESOURCE_DESC ad = BufferDesc(64);
+    pd.Flags = ld.Flags = ad.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    mp_parts_state_ = mp_lists_state_ = mp_args_state_ = D3D12_RESOURCE_STATE_COMMON;
+    if (FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &pd, mp_parts_state_, nullptr, IID_PPV_ARGS(&mp_parts_))) ||
+        FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &ld, mp_lists_state_, nullptr, IID_PPV_ARGS(&mp_lists_))) ||
+        FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &ad, mp_args_state_, nullptr, IID_PPV_ARGS(&mp_args_))))
+        return fail("its particle buffers could not be made");
+    mp_capacity_ = capacity;
+    mp_head_ = 0;
+    mp_kill_ = true;  // the new ring's contents unknown: everything in it dead
+    LOGR("modern particles: GPU particles ready, a budget of %u (%.1f MB)", capacity,
+         double(capacity) * (modern_particles::kParticleBytes + 8) / 1048576.0);
+    return true;
+}
+
+// kind: 0 captured quads into the order independent targets, 1 GPU particles into them, 2 their composite over the
+// frame, 3 captured quads added onto the frame, 4 GPU particles added onto it, 5 the heat distortion
+// smoke's shadow on the world: each pixel's surface looks toward the sun through the frame's thickest smoke (the
+// eight nearest the camera of mp_casters_), darkened by the smoke it meets (particle_shadows: how much). Drawn from a
+// copy of the frame over it, before the particles
+void D3D12Backend::ModernSmokeShadows(Target& rt, Target& ds, const float inv[16], const float eye[3]) {
+    static const char* const kSmokeShadowHlsl = R"(
+cbuffer C : register(b1) { float4 inv[4]; float4 sun; float4 info; float4 cs[8]; float4 dn[2]; };
+// sun: toward it, w strength; info: 1/width, 1/height, depth texels a pixel (x, y); cs: centre, radius; dn: density.
+// 64 floats, all PassN uploads (an eye vector here had pushed dn[1] past them: casters five to eight read garbage
+// densities and cast pure black ellipses)
+Texture2D<float4> scene : register(t0);
+Texture2D<float> depth : register(t1);
+float4 vs(uint id : SV_VertexID) : SV_Position {
+    float2 t = float2((id << 1) & 2, id & 2);
+    return float4(t * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+float4 psmain(float4 p : SV_Position) : SV_Target {
+    float4 c = scene.Load(int3(p.xy, 0));
+    float d = depth.Load(int3(p.xy * info.zw, 0));
+    if (d <= 0) return c;
+    float2 ndc = float2(p.x * info.x * 2 - 1, 1 - p.y * info.y * 2);
+    float4 h = float4(ndc, 1 - d, 1);
+    float4 w = float4(dot(inv[0], h), dot(inv[1], h), dot(inv[2], h), dot(inv[3], h));
+    float3 wp = w.xyz / w.w;
+    float tr = 1;
+    [unroll] for (uint i = 0; i < 8; ++i) {
+        float r = cs[i].w;
+        if (r <= 0) continue;
+        float3 o = cs[i].xyz - wp;
+        float t = dot(o, sun.xyz);
+        if (t <= 0) continue;  // the smoke is not between it and the sun
+        float m2 = dot(o, o) - t * t;
+        if (m2 >= r * r) continue;
+        float chord = sqrt(r * r - m2) / r;  // 1 through the middle, 0 at the edge
+        tr *= 1 - saturate(dn[i >> 2][i & 3u]) * chord * chord;
+    }
+    return float4(c.rgb * lerp(1, saturate(tr), saturate(sun.w)), c.a);
+}
+)";
+    const D3D12_RESOURCE_DESC od = rt.res->GetDesc();
+    if (od.MipLevels != 1 || od.DepthOrArraySize != 1) return;
+    if (!mp_shadow_copy_ || mp_shadow_w_ != rt.w || mp_shadow_h_ != rt.h || mp_shadow_fmt_ != od.Format) {
+        if (mp_shadow_copy_) CurrentFrame().garbage.push_back(std::move(mp_shadow_copy_));
+        D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+        D3D12_RESOURCE_DESC cd = Texture2DDesc(od.Format, od.Width, od.Height);
+        mp_shadow_copy_state_ = D3D12_RESOURCE_STATE_COPY_DEST;
+        if (FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &cd, mp_shadow_copy_state_, nullptr,
+                                                 IID_PPV_ARGS(&mp_shadow_copy_)))) {
+            mp_shadow_copy_.Reset();
+            return;
+        }
+        mp_shadow_w_ = rt.w, mp_shadow_h_ = rt.h, mp_shadow_fmt_ = od.Format;
+    }
+    // the eight nearest the camera (a far plume's shadow is not seen)
+    std::sort(mp_casters_.begin(), mp_casters_.end(), [&](const MpCaster& a, const MpCaster& b) {
+        float da = 0, db = 0;
+        for (int c = 0; c < 3; c++)
+            da += (a.pos[c] - eye[c]) * (a.pos[c] - eye[c]), db += (b.pos[c] - eye[c]) * (b.pos[c] - eye[c]);
+        return da < db;
+    });
+    float p[64] = {};
+    std::memcpy(p, inv, 16 * sizeof(float));
+    const float* sd = spray_frame_.sun;
+    const float len = std::sqrt(sd[0] * sd[0] + sd[1] * sd[1] + sd[2] * sd[2]);
+    if (len < 1e-6f || sd[1] / len < 0.02f) return;  // the sun down: no shadow to cast
+    for (int c = 0; c < 3; c++) p[16 + c] = sd[c] / len;
+    p[19] = std::min(float(app::Get().particle_shadows), 4.0f) * 0.2f;  // up to 80% of the light taken
+    p[20] = 1.0f / float(rt.w), p[21] = 1.0f / float(rt.h);
+    p[22] = float(ds.w) / float(rt.w), p[23] = float(ds.h) / float(rt.h);
+    for (size_t i = 0; i < std::min<size_t>(mp_casters_.size(), 8); i++) {
+        const MpCaster& m = mp_casters_[i];
+        p[24 + i * 4] = m.pos[0], p[25 + i * 4] = m.pos[1], p[26 + i * 4] = m.pos[2], p[27 + i * 4] = m.radius;
+        p[56 + i] = std::clamp(m.density, 0.0f, 1.0f);  // dn[0], dn[1]
+    }
+    Transition(rt.res.Get(), rt.state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    Transition(mp_shadow_copy_.Get(), mp_shadow_copy_state_, D3D12_RESOURCE_STATE_COPY_DEST);
+    cl_->CopyResource(mp_shadow_copy_.Get(), rt.res.Get());
+    Transition(mp_shadow_copy_.Get(), mp_shadow_copy_state_, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    Transition(rt.res.Get(), rt.state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    const D3D12_RESOURCE_STATES read = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    Transition(ds.res.Get(), ds.state, read);
+    ID3D12Resource* const srcs[3] = {mp_shadow_copy_.Get(), ds.res.Get(), nullptr};
+    const DXGI_FORMAT fmts[3] = {rt.fmt, kDepthRead, kBgra};
+    PassN(kSmokeShadowHlsl, "psmain", rt.fmt, View(rt), rt.w, rt.h, srcs, fmts, p, 64, -1);
+}
+
+// the fluid simulation's root signatures and pipelines (once; failed: no fluid simulation this run)
+bool D3D12Backend::FluidInit() {
+    if (fluid_advect_) return true;
+    if (fluid_failed_) return false;
+    fluid_failed_ = true;
+    D3D12_STATIC_SAMPLER_DESC smp{};
+    smp.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    smp.AddressU = smp.AddressV = smp.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    smp.MaxLOD = D3D12_FLOAT32_MAX;
+    smp.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    D3D12_DESCRIPTOR_RANGE srvs{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 0, 0, 0};
+    D3D12_DESCRIPTOR_RANGE uavs{D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 2, 0, 0, 0};
+    auto make_root = [&](bool compute, ComPtr<ID3D12RootSignature>& out) {
+        D3D12_ROOT_PARAMETER p[3] = {};
+        p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+        p[1].ParameterType = p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        p[1].DescriptorTable = {1, &srvs};
+        p[2].DescriptorTable = {1, &uavs};
+        D3D12_ROOT_SIGNATURE_DESC rsd{};
+        rsd.NumParameters = compute ? 3 : 2;
+        rsd.pParameters = p;
+        rsd.NumStaticSamplers = 1;
+        rsd.pStaticSamplers = &smp;
+        rsd.Flags = compute ? D3D12_ROOT_SIGNATURE_FLAG_NONE : D3D12_ROOT_SIGNATURE_FLAG_NONE;
+        ComPtr<ID3DBlob> blob, err;
+        return SUCCEEDED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)) &&
+               SUCCEEDED(dev_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&out)));
+    };
+    if (!make_root(true, fluid_cs_root_) || !make_root(false, fluid_root_)) {
+        LOGW("fluid simulation: its root signatures failed: off");
+        return false;
+    }
+    const std::string src = fluid::kSimHlsl;
+    using Pso = ComPtr<ID3D12PipelineState>;
+    const std::pair<const char*, Pso*> kernels[] = {
+        {"csclear", std::addressof(fluid_clear_)}, {"csadvect", std::addressof(fluid_advect_)},
+        {"csdiv", std::addressof(fluid_div_)},     {"cspressure", std::addressof(fluid_pres_)},
+        {"csproject", std::addressof(fluid_proj_)}};
+    for (auto [entry, out] : kernels) {
+        uint64_t h;
+        ID3DBlob* cs = Compile(src, entry, "cs_5_0", h);
+        if (!cs) {
+            LOGW("fluid simulation: its %s did not compile: off", entry);
+            fluid_advect_.Reset();
+            return false;
+        }
+        D3D12_COMPUTE_PIPELINE_STATE_DESC cd{};
+        cd.pRootSignature = fluid_cs_root_.Get();
+        cd.CS = {cs->GetBufferPointer(), cs->GetBufferSize()};
+        if (FAILED(dev_->CreateComputePipelineState(&cd, IID_PPV_ARGS(out->ReleaseAndGetAddressOf())))) {
+            LOGW("fluid simulation: its %s failed: off", entry);
+            fluid_advect_.Reset();
+            return false;
+        }
+    }
+    fluid_failed_ = false;
+    LOGR("fluid simulation: ready (local smoke and fire grids, Red Skies' own solver)");
+    return true;
+}
+
+// an instance's grids at n cells a side (made again when n changes)
+bool D3D12Backend::FluidResources(FluidInst& f, uint32_t n) {
+    if (f.n == n && f.div) return true;
+    auto drop = [&](ComPtr<ID3D12Resource>& r) {
+        if (r) CurrentFrame().garbage.push_back(std::move(r));
+    };
+    for (int i = 0; i < 2; i++) drop(f.vel[i]), drop(f.den[i]), drop(f.pres[i]);
+    drop(f.div);
+    f.n = 0;
+    auto make = [&](DXGI_FORMAT fmt, ComPtr<ID3D12Resource>& out, D3D12_RESOURCE_STATES& state) {
+        D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+        D3D12_RESOURCE_DESC d{};
+        d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+        d.Width = d.Height = n;
+        d.DepthOrArraySize = UINT16(n);
+        d.MipLevels = 1;
+        d.Format = fmt;
+        d.SampleDesc.Count = 1;
+        d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        state = D3D12_RESOURCE_STATE_COMMON;
+        return SUCCEEDED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, state, nullptr, IID_PPV_ARGS(&out)));
+    };
+    for (int i = 0; i < 2; i++)
+        if (!make(DXGI_FORMAT_R16G16B16A16_FLOAT, f.vel[i], f.vel_s[i]) || !make(DXGI_FORMAT_R16_FLOAT, f.den[i], f.den_s[i]) ||
+            !make(DXGI_FORMAT_R16_FLOAT, f.pres[i], f.pres_s[i]))
+            return false;
+    if (!make(DXGI_FORMAT_R16_FLOAT, f.div, f.div_s)) return false;
+    f.n = n;
+    f.cleared = false;
+    return true;
+}
+
+// the fluid simulation a frame: instances started on the nearest big explosions and burning wrecks, fed while their
+// source lasts, stepped, and drawn over the frame
+void D3D12Backend::FluidApply(Target& rt, Target& ds, const float vp[16], const float inv[16], const float eye[3]) {
+    const app::Settings& st = app::Get();
+    fluid_live_ = 0;
+    if (st.fluid_simulation == "off" || mp_dt_ <= 0 || !FluidInit()) {
+        for (FluidInst& f : fluid_) f.live = false;
+        return;
+    }
+    const bool full = st.fluid_simulation == "full";
+    // over the GPU budget at its last step: one instance only
+    const uint32_t most = full && mp_degrade_ < modern_particles::kDegradeFluid ? 2u : 1u;
+    const uint32_t n = full ? fluid::kFullCells : fluid::kSelectiveCells;
+    const double now = anim_seconds_;
+    auto dist2 = [&](const float p[3]) {
+        float d2 = 0;
+        for (int c = 0; c < 3; c++) d2 += (p[c] - eye[c]) * (p[c] - eye[c]);
+        return d2;
+    };
+    // the candidates: explosions begun this frame (big ones), fires burning (big hot sources)
+    struct Cand {
+        float pos[3], size;
+        bool explosion;
+    };
+    std::vector<Cand> cands;
+    for (const MpBurst& b : mp_recent_bursts_)
+        if (b.at == now && b.size >= 14.0f && dist2(b.pos) < fluid::kReach * fluid::kReach)
+            cands.push_back({{b.pos[0], b.pos[1], b.pos[2]}, b.size, true});
+    for (const modern_particles::Emitter& h : mp_heat_)
+        if (h.heat >= 0.6f && h.family == uint32_t(particles::Family::Fire) && h.size >= 3.0f &&
+            dist2(h.pos) < fluid::kReach * fluid::kReach)
+            cands.push_back({{h.pos[0], h.pos[1], h.pos[2]}, h.size, false});
+    std::sort(cands.begin(), cands.end(), [&](const Cand& a, const Cand& b) { return dist2(a.pos) < dist2(b.pos); });
+    for (uint32_t i = most; i < fluid::kMaxInstances; i++) fluid_[i].live = false;
+    for (const Cand& c : cands) {
+        bool fed = false;
+        for (uint32_t i = 0; i < most; i++) {
+            FluidInst& f = fluid_[i];
+            if (!f.live) continue;
+            float d2 = 0;
+            for (int k = 0; k < 3; k++) d2 += (c.pos[k] - f.centre[k]) * (c.pos[k] - f.centre[k]);
+            if (d2 < f.box * f.box * 0.12f) {
+                if (!f.explosion) f.fed = now;  // a fire burning on
+                fed = true;
+                break;
+            }
+        }
+        if (fed) continue;
+        // a free instance, else the farthest one no longer fed, if this is nearer
+        FluidInst* pick = nullptr;
+        for (uint32_t i = 0; i < most && !pick; i++)
+            if (!fluid_[i].live) pick = &fluid_[i];
+        if (!pick)
+            for (uint32_t i = 0; i < most; i++) {
+                FluidInst& f = fluid_[i];
+                if (now - f.fed > 1.0 && dist2(f.centre) > dist2(c.pos) && (!pick || dist2(f.centre) > dist2(pick->centre)))
+                    pick = &f;
+            }
+        if (!pick || !FluidResources(*pick, n)) continue;
+        FluidInst& f = *pick;
+        f.live = true, f.explosion = c.explosion, f.cleared = false;
+        f.size = c.size;
+        f.box = c.explosion ? std::clamp(c.size * 5.0f, 20.0f, 140.0f) : std::clamp(c.size * 8.0f, 16.0f, 100.0f);
+        for (int k = 0; k < 3; k++) f.centre[k] = c.pos[k], f.lo[k] = c.pos[k] - f.box * 0.5f;
+        f.lo[1] = c.pos[1] - f.box * (c.explosion ? 0.4f : 0.15f);  // room above for what rises
+        f.born = f.fed = now;
+    }
+    const float* sd = spray_frame_.sun;
+    const float sl = std::sqrt(sd[0] * sd[0] + sd[1] * sd[1] + sd[2] * sd[2]);
+    WindTick();
+    const float gusty = wind_.Speed() * (1.0f + wind_.GustNow(std::fmod(anim_seconds_, 6283.185307179586))) * 1.5f;
+    const float wind[3] = {wind_.Dir()[0] * gusty, 0.0f, wind_.Dir()[1] * gusty};
+    const float dt = std::min(mp_dt_, 1.0f / 30.0f);
+    const D3D12_RESOURCE_STATES read = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    // a pass's views: three textures read (null where not), two written
+    auto bind = [&](FluidInst& f, ID3D12Resource* t0, ID3D12Resource* t1, ID3D12Resource* t2, ID3D12Resource* u0,
+                    ID3D12Resource* u1) {
+        const uint32_t slot = AllocSrvSlots(5);
+        ID3D12Resource* srv[3] = {t0, t1, t2};
+        for (int i = 0; i < 3; i++) {
+            D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
+            sv.Format = i == 0 ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R16_FLOAT;
+            sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
+            sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            sv.Texture3D.MipLevels = 1;
+            dev_->CreateShaderResourceView(srv[i], &sv, Cpu(srv_heap_.Get(), slot + i, srv_inc_));
+        }
+        ID3D12Resource* uav[2] = {u0, u1};
+        for (int i = 0; i < 2; i++) {
+            D3D12_UNORDERED_ACCESS_VIEW_DESC uv{};
+            uv.Format = i == 0 ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R16_FLOAT;
+            uv.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE3D;
+            uv.Texture3D.WSize = f.n;
+            dev_->CreateUnorderedAccessView(uav[i], nullptr, &uv, Cpu(srv_heap_.Get(), slot + 3 + i, srv_inc_));
+        }
+        cl_->SetComputeRootDescriptorTable(1, Gpu(srv_heap_.Get(), slot, srv_inc_));
+        cl_->SetComputeRootDescriptorTable(2, Gpu(srv_heap_.Get(), slot + 3, srv_inc_));
+    };
+    for (FluidInst& f : fluid_) {
+        if (!f.live) continue;
+        if (now - f.fed > fluid::kLinger) {
+            f.live = false;
+            continue;
+        }
+        fluid_live_++;
+        fluid::Constants k{};
+        const float cell = f.box / float(f.n);
+        k.grid[0] = float(f.n), k.grid[1] = 1.0f / float(f.n), k.grid[2] = dt, k.grid[3] = cell;
+        for (int c = 0; c < 3; c++) k.origin[c] = f.lo[c], k.src[c] = (f.centre[c] - f.lo[c]) / cell;
+        // an explosion feeds for its first half second, a fire while it burns
+        k.origin[3] = f.explosion ? (now - f.born < 0.5 ? 1.0f : 0.0f) : (now - f.fed < 0.3 ? 1.0f : 0.0f);
+        k.src[3] = std::max(2.0f, f.size * 0.5f / cell);
+        k.srcv[0] = (f.explosion ? 16.0f : 5.0f) / cell, k.srcv[1] = f.explosion ? 1.0f : 0.85f;
+        k.srcv[2] = f.explosion ? 10.0f : 3.0f, k.srcv[3] = f.explosion ? 1.0f : 0.0f;
+        for (int c = 0; c < 3; c++) k.wind[c] = (st.particle_environment ? wind[c] * 0.6f : 0.0f) / cell;
+        k.wind[3] = 7.0f / cell;
+        k.misc[0] = f.explosion ? 0.22f : 0.35f, k.misc[1] = 0.35f, k.misc[2] = f.explosion ? 0.9f : 0.7f, k.misc[3] = 2.5f;
+        std::memcpy(k.vp, vp, sizeof(k.vp));
+        std::memcpy(k.inv, inv, sizeof(k.inv));
+        for (int c = 0; c < 3; c++) {
+            k.eye[c] = eye[c];
+            k.sun[c] = sl > 1e-6f ? sd[c] / sl : (c == 1 ? 1.0f : 0.0f);
+            k.suncol[c] = std::pow(std::clamp(spray_frame_.sun_col[c], 0.0f, 1.0f), 2.2f);
+            k.amb[c] = std::pow(std::clamp(spray_frame_.ambient[c], 0.0f, 1.0f), 2.2f);
+            k.box[c] = f.lo[c];
+        }
+        k.box[3] = f.box;
+        k.scr[0] = float(ds.w) / float(rt.w), k.scr[1] = float(ds.h) / float(rt.h);
+        k.scr[2] = 1.0f / float(rt.w), k.scr[3] = 1.0f / float(rt.h);
+        k.rp[0] = full ? 64.0f : 48.0f, k.rp[1] = 1.2f, k.rp[2] = 3.0f;
+        Alloc cb = Upload(sizeof(k), 256);
+        std::memcpy(cb.cpu, &k, sizeof(k));
+        const UINT groups = (f.n + 3) / 4;
+        cl_->SetComputeRootSignature(fluid_cs_root_.Get());
+        cl_->SetComputeRootConstantBufferView(0, cb.gpu);
+        auto uav = [&](ID3D12Resource* r, D3D12_RESOURCE_STATES& s) {
+            if (s == D3D12_RESOURCE_STATE_UNORDERED_ACCESS) {
+                D3D12_RESOURCE_BARRIER b{};
+                b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                b.UAV.pResource = r;
+                cl_->ResourceBarrier(1, &b);
+            }
+            Transition(r, s, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        };
+        if (!f.cleared) {
+            cl_->SetPipelineState(fluid_clear_.Get());
+            const std::pair<int, int> pairs[4] = {{0, 0}, {1, 1}, {1, 10}, {1, 11}};
+            for (auto [v, s] : pairs) {
+                ID3D12Resource* second = s < 10 ? f.den[s].Get() : f.pres[s - 10].Get();
+                D3D12_RESOURCE_STATES& ss = s < 10 ? f.den_s[s] : f.pres_s[s - 10];
+                uav(f.vel[v].Get(), f.vel_s[v]);
+                uav(second, ss);
+                bind(f, nullptr, nullptr, nullptr, f.vel[v].Get(), second);
+                cl_->Dispatch(groups, groups, groups);
+            }
+            f.cleared = true;
+            f.dcur = f.pcur = 0;
+        }
+        // carried along: velocity 0 to 1, density dcur to its other
+        const uint32_t dn = 1 - f.dcur;
+        Transition(f.vel[0].Get(), f.vel_s[0], read);
+        Transition(f.den[f.dcur].Get(), f.den_s[f.dcur], read);
+        uav(f.vel[1].Get(), f.vel_s[1]);
+        uav(f.den[dn].Get(), f.den_s[dn]);
+        cl_->SetPipelineState(fluid_advect_.Get());
+        bind(f, f.vel[0].Get(), f.den[f.dcur].Get(), nullptr, f.vel[1].Get(), f.den[dn].Get());
+        cl_->Dispatch(groups, groups, groups);
+        // the divergence of velocity 1
+        Transition(f.vel[1].Get(), f.vel_s[1], read);
+        uav(f.div.Get(), f.div_s);
+        cl_->SetPipelineState(fluid_div_.Get());
+        bind(f, f.vel[1].Get(), nullptr, nullptr, nullptr, f.div.Get());
+        cl_->Dispatch(groups, groups, groups);
+        // the pressure, from last frame's
+        Transition(f.div.Get(), f.div_s, read);
+        cl_->SetPipelineState(fluid_pres_.Get());
+        for (uint32_t j = 0; j < fluid::kJacobi; j++) {
+            const uint32_t pn = 1 - f.pcur;
+            Transition(f.pres[f.pcur].Get(), f.pres_s[f.pcur], read);
+            uav(f.pres[pn].Get(), f.pres_s[pn]);
+            bind(f, nullptr, f.pres[f.pcur].Get(), f.div.Get(), nullptr, f.pres[pn].Get());
+            cl_->Dispatch(groups, groups, groups);
+            f.pcur = pn;
+        }
+        // velocity 1 less the pressure's gradient, back into velocity 0
+        Transition(f.pres[f.pcur].Get(), f.pres_s[f.pcur], read);
+        uav(f.vel[0].Get(), f.vel_s[0]);
+        cl_->SetPipelineState(fluid_proj_.Get());
+        bind(f, f.vel[1].Get(), f.pres[f.pcur].Get(), nullptr, f.vel[0].Get(), nullptr);
+        cl_->Dispatch(groups, groups, groups);
+        f.dcur = dn;
+        // drawn: the box's faces, each pixel marching through it to the scene
+        Transition(f.vel[0].Get(), f.vel_s[0], read);
+        Transition(f.den[f.dcur].Get(), f.den_s[f.dcur], read);
+        Transition(ds.res.Get(), ds.state, read);
+        auto& pso = fluid_draw_[uint32_t(rt.fmt)];
+        if (!pso) {
+            uint64_t h;
+            ID3DBlob* vs = Compile(fluid::kDrawHlsl, "vs", "vs_5_0", h);
+            ID3DBlob* ps = Compile(fluid::kDrawHlsl, "ps", "ps_5_0", h);
+            if (!vs || !ps) {
+                fluid_failed_ = true;
+                fluid_advect_.Reset();
+                LOGW("fluid simulation: its drawing did not compile: off");
+                return;
+            }
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
+            d.pRootSignature = fluid_root_.Get();
+            d.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
+            d.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
+            auto& b = d.BlendState.RenderTarget[0];
+            b.BlendEnable = TRUE;
+            b.SrcBlend = b.SrcBlendAlpha = D3D12_BLEND_ONE;
+            b.DestBlend = b.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+            b.BlendOp = b.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+            b.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE;
+            d.SampleMask = UINT_MAX;
+            d.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+            d.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+            d.RasterizerState.DepthClipEnable = FALSE;
+            d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+            d.NumRenderTargets = 1;
+            d.RTVFormats[0] = rt.fmt;
+            d.SampleDesc.Count = 1;
+            if (FAILED(CreatePipelineCached(dev_.Get(), d, &pso))) return;
+        }
+        const uint32_t slot = AllocSrvSlots(3);
+        ID3D12Resource* srv[3] = {f.vel[0].Get(), f.den[f.dcur].Get(), ds.res.Get()};
+        for (int i = 0; i < 3; i++) {
+            D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
+            sv.Format = i == 0 ? DXGI_FORMAT_R16G16B16A16_FLOAT : i == 1 ? DXGI_FORMAT_R16_FLOAT : kDepthRead;
+            sv.ViewDimension = i == 2 ? D3D12_SRV_DIMENSION_TEXTURE2D : D3D12_SRV_DIMENSION_TEXTURE3D;
+            sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            if (i == 2) sv.Texture2D.MipLevels = 1;
+            else sv.Texture3D.MipLevels = 1;
+            dev_->CreateShaderResourceView(srv[i], &sv, Cpu(srv_heap_.Get(), slot + i, srv_inc_));
+        }
+        Transition(rt.res.Get(), rt.state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        D3D12_CPU_DESCRIPTOR_HANDLE rh = View(rt);
+        cl_->OMSetRenderTargets(1, &rh, FALSE, nullptr);
+        SetFullViewport(rt.w, rt.h);
+        cl_->SetGraphicsRootSignature(fluid_root_.Get());
+        cl_->SetGraphicsRootConstantBufferView(0, cb.gpu);
+        cl_->SetGraphicsRootDescriptorTable(1, Gpu(srv_heap_.Get(), slot, srv_inc_));
+        cl_->SetPipelineState(pso.Get());
+        cl_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        cl_->DrawInstanced(36, 1, 0, 0);
+    }
+    binds_ = {};
+    bound_rt_ = bound_ds_ = nullptr;
+}
+
+ID3D12PipelineState* D3D12Backend::ModernWorldSim() {
+    if (mp_sim_world_cs_) return mp_sim_world_cs_.Get();
+    if (mp_world_failed_ || !dxc_ || !mp_cs_root_) return nullptr;
+    mp_world_failed_ = true;
+    uint64_t h;
+    ID3DBlob* cs = Compile(ModernSource("#define WORLD 1\n", modern_particles::kSim), "cssim", "cs_6_5", h);
+    if (!cs) {
+        LOGW("modern particles: world collision's simulation did not compile: depth collision stands in");
+        return nullptr;
+    }
+    D3D12_COMPUTE_PIPELINE_STATE_DESC cd{};
+    cd.pRootSignature = mp_cs_root_.Get();
+    cd.CS = {cs->GetBufferPointer(), cs->GetBufferSize()};
+    if (FAILED(dev_->CreateComputePipelineState(&cd, IID_PPV_ARGS(&mp_sim_world_cs_)))) {
+        LOGW("modern particles: world collision's simulation failed: depth collision stands in");
+        return nullptr;
+    }
+    mp_world_failed_ = false;
+    LOGR("modern particles: world collision ready (the ray traced scene)");
+    return mp_sim_world_cs_.Get();
+}
+
+ID3D12PipelineState* D3D12Backend::ModernPipeline(uint32_t kind, DXGI_FORMAT fmt) {
+    auto& slot = mp_psos_[kind | uint32_t(fmt) << 8];
+    if (slot) return slot.Get();
+    if (mp_failed_) return nullptr;
+    // 6, 7: the blended layer's temporal accumulation (psoitresolve, psoittemporal), into RGBA16F targets unblended
+    // 8, 9, 10: the effects' motion (EffectsMotion: psquadmv, psgpumv, psspotmv) into the upscaler's, depth tested
+    static const char* const kVs[11] = {"vsquad", "vsgpu", "vsfull", "vsquad", "vsgpu", "vsheat", "vsfull", "vsfull",
+                                        "vsquad", "vsgpu", "vsspot"};
+    static const char* const kPs[11] = {"psquad", "psgpu", "pscomposite", "psquad", "psgpu", "psheat", "psoitresolve",
+                                        "psoittemporal", "psquadmv", "psgpumv", "psspotmv"};
+    if (kind >= 11) return nullptr;
+    const bool motion = kind >= 8;
+    if (motion && mp_motion_failed_) return nullptr;
+    const bool oit = kind < 2;
+    const std::string src = ModernSource(oit ? "#define OIT 1\n" : "", modern_particles::kDraw);
+    uint64_t hv, hp;
+    ID3DBlob* vs = Compile(src, kVs[kind], "vs_5_0", hv);
+    ID3DBlob* ps = vs ? Compile(src, kPs[kind], "ps_5_0", hp) : nullptr;
+    if ((!vs || !ps) && motion) {
+        LOGW("modern particles: %s did not compile: the effects keep the scene's motion", kPs[kind]);
+        mp_motion_failed_ = true;
+        return nullptr;
+    }
+    if (!vs || !ps) {
+        LOGW("modern particles: %s did not compile: the game draws its own particles", kPs[kind]);
+        mp_failed_ = true;
+        mp_ready_ = false;
+        return nullptr;
+    }
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC d = FullScreenPipelineDesc(vs, ps, fmt);
+    d.pRootSignature = mp_root_.Get();
+    D3D12_RENDER_TARGET_BLEND_DESC& b = d.BlendState.RenderTarget[0];
+    b.BlendEnable = TRUE;
+    b.BlendOp = b.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+    if (oit) {
+        // the colour weighted by its opacity and nearness summed, and the product of what shows through
+        d.NumRenderTargets = 2;
+        d.RTVFormats[0] = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        d.RTVFormats[1] = DXGI_FORMAT_R16_FLOAT;
+        d.BlendState.IndependentBlendEnable = TRUE;
+        b.SrcBlend = b.DestBlend = b.SrcBlendAlpha = b.DestBlendAlpha = D3D12_BLEND_ONE;
+        D3D12_RENDER_TARGET_BLEND_DESC& r = d.BlendState.RenderTarget[1];
+        r = b;
+        r.SrcBlend = r.SrcBlendAlpha = D3D12_BLEND_ZERO;
+        r.DestBlend = D3D12_BLEND_INV_SRC_COLOR;
+        r.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+        r.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    } else if (motion) {
+        // over the scene's motion by the effect's weight (the shader's alpha), where the effect is in front
+        b.SrcBlend = D3D12_BLEND_SRC_ALPHA, b.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+        b.SrcBlendAlpha = D3D12_BLEND_ZERO, b.DestBlendAlpha = D3D12_BLEND_ONE;
+        d.RTVFormats[0] = DXGI_FORMAT_R16G16_FLOAT;
+        d.DepthStencilState.DepthEnable = TRUE;
+        d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+        d.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;  // reversed
+        d.DSVFormat = kDepthFormat;
+    } else if (kind >= 6) {
+        b.BlendEnable = FALSE;
+        d.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    } else if (kind == 3 || kind == 4) {
+        // light added; the target keeps its alpha
+        b.SrcBlend = b.DestBlend = D3D12_BLEND_ONE;
+        b.SrcBlendAlpha = D3D12_BLEND_ZERO, b.DestBlendAlpha = D3D12_BLEND_ONE;
+    } else {
+        b.SrcBlend = D3D12_BLEND_SRC_ALPHA, b.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+        b.SrcBlendAlpha = D3D12_BLEND_ZERO, b.DestBlendAlpha = D3D12_BLEND_ONE;
+    }
+    if (FAILED(CreatePipelineCached(dev_.Get(), d, &slot)) && motion) {
+        LOGW("modern particles: the motion pipeline %u failed: the effects keep the scene's motion", kind);
+        mp_motion_failed_ = true;
+        return nullptr;
+    }
+    if (!slot) {
+        LOGW("modern particles: pipeline %u failed: the game draws its own particles", kind);
+        mp_failed_ = true;
+        mp_ready_ = false;
+        return nullptr;
+    }
+    return slot.Get();
+}
+
+// the GPU particles emitted and moved, then the captured game particles and the GPU ones drawn (blended ones through
+// the order independent targets, light added), then the heat distortion and the fluid grids. stage 0: all of it
+// after the upscale, beside the debris; stage 1: before the upscale, at the render size and jittered with the world
+// (the simulation, the blended volumes, the haze, the fluid: the upscaler accumulates them, ReactiveBegin marks them);
+// stage 2: after it, the light alone (sparks, tracers, flashes: sharp, at the output's size)
+void D3D12Backend::ModernParticlesApply(int stage) {
+    SpanScope span_{this, stage == 1 ? "modern particles (before the upscale)" : "modern particles"};
+    const bool pre = stage != 2, post = stage != 1;
+    // the frame's captures and sources: kept for stage 2 after stage 1, cleared once the frame's last stage has run
+    struct Done {
+        D3D12Backend* b;
+        bool last;
+        ~Done() {
+            if (!last) return;
+            b->mp_verts_.clear(), b->mp_batches_.clear(), b->mp_sources_.clear(), b->mp_heat_.clear();
+            b->mp_found_bursts_.clear(), b->mp_casters_.clear(), b->tracer_trails_.clear();
+        }
+    } done_{this, post};
+    const app::Settings& st = app::Get();
+    float vp[16], inv[16], eye[3];
+    Target* rt = nullptr;
+    Target* ds = nullptr;
+    // its targets, camera and first pipelines: stage 1 takes nothing of the frame unless it can draw (stage 0 then
+    // does it all after the upscale)
+    auto viable = [&]() {
+        if (!app::ParticlesModern() || mp_failed_ || !WorldCamera(vp, inv, eye)) return false;
+        const bool after_post = stage != 1 && post_frame_.have;
+        rt = FindTarget(after_post ? post_frame_.rt : spray_frame_.rt, false);
+        ds = FindTarget(after_post ? post_frame_.zs : spray_frame_.zs, true);
+        if (!rt || !ds || !rt->res || !ds->res) return false;
+        if (stage == 1 && (rt == up_swapped_ || up_frame_.applied)) return false;
+        if (rt != up_swapped_ && (rt->w != ds->w || rt->h != ds->h)) return false;
+        if (!ModernInit(0)) return false;
+        // the passes every frame needs; captured draws are skipped only once these are made
+        return ModernPipeline(0, DXGI_FORMAT_UNKNOWN) && ModernPipeline(2, rt->fmt) && ModernPipeline(3, rt->fmt);
+    };
+    std::vector<particles::Spawn> spawns;
+    float dt = mp_dt_;
+    auto take = [&]() {
+        spawns = particles::TakeSpawns();
+        rendered_.modern_replaced = mp_captured_;
+        mp_captured_ = 0;
+        SimTick();
+        dt = 0;
+        if (sim_reset_) {
+            mp_kill_ = true;  // a new level: its clock began again
+            if (efk_) efk_->Clear();
+        } else if (mp_clock_ >= 0) {
+            dt = sim_dt_;
+        }
+        mp_clock_ = 0;
+        mp_dt_ = dt;
+        MpGhosts(dt, sim_reset_);
+    };
+    if (stage == 1) {
+        if (!viable()) return;
+        take();
+        mp_pre_frame_ = presents_;
+    } else if (stage == 0) {
+        take();
+        if (!app::ParticlesModern() || mp_failed_) {
+            mp_ready_ = false;
+            return;
+        }
+        if (!viable()) return;
+    } else if (!viable()) {
+        return;
+    }
+    mp_ready_ = true;
+    // before the upscale: drawn with the world's jitter, as the world was (else each puff shifted against the scene
+    // by the jitter every frame, and the upscaler, finding nothing settle, smeared and shimmered them)
+    if (stage == 1 && up_ratio_ > 0 && !up_frame_.applied) {
+        float jvp[16], jinv[16];
+        depth_precision::JitterProjection(vp, jitter_clip_[0], jitter_clip_[1], jvp);
+        if (Invert4(jvp, jinv)) {
+            std::memcpy(vp, jvp, sizeof(jvp));
+            std::memcpy(inv, jinv, sizeof(jinv));
+        }
+    }
+    const uint32_t qi = ParticleQuality();
+    GpuTimer& timer = stage == 2 ? mp_post_timer_ : mp_timer_;
+    timer.Begin(cl_.Get(), uint32_t(frame_));
+    (stage == 2 ? mp_post_timed_ : mp_timed_) = true;
+    if (stage == 0) mp_post_timed_ = false;
+    TimerEnd time_particles{timer, cl_.Get()};
+    // the GPU budget: over it, a step down (twice a second at most); well under it, a step back up
+    if (pre) {
+        const float budget = modern_particles::kGpuBudgetMs[qi];
+        const float ms = (mp_timer_.Measured() ? mp_timer_.Ms() : 0.0f) + (efk_timer_.Measured() ? efk_timer_.Ms() : 0.0f) +
+                         (mp_post_timed_ && mp_post_timer_.Measured() ? mp_post_timer_.Ms() : 0.0f);
+        const uint32_t was = mp_degrade_;
+        if (st.particle_budget != "adaptive") {
+            mp_degrade_ = 0;
+        } else if (anim_seconds_ - mp_degrade_at_ > 0.5) {
+            mp_degrade_at_ = anim_seconds_;
+            if (ms > budget && mp_degrade_ < modern_particles::kDegradeMax) mp_degrade_++;
+            else if (ms < budget * 0.6f && mp_degrade_ > 0) mp_degrade_--;
+        }
+        if (mp_degrade_ != was && st.particle_diagnostics)
+            LOGR("modern particles: %.2f ms of GPU time against a %.2f ms budget: step %u of %u", double(ms),
+                 double(budget), mp_degrade_, modern_particles::kDegradeMax);
+    }
+    const bool gpu = st.gpu_particles && ModernInit(modern_particles::kCapacity[qi]) && ModernPipeline(1, DXGI_FORMAT_UNKNOWN) &&
+                     ModernPipeline(4, rt->fmt);
+    // the GPU particles alive (read back from kFrames ago) and the adaptive budget
+    if (gpu && mp_readback_ && pre) {
+        uint32_t* counts = nullptr;
+        const uint32_t at = uint32_t(frame_ % kFrames);
+        D3D12_RANGE r{at * 4, at * 4 + 4};
+        if (SUCCEEDED(mp_readback_->Map(0, &r, reinterpret_cast<void**>(&counts)))) {
+            mp_alive_ = std::min(counts[at], mp_capacity_);
+            D3D12_RANGE none{0, 0};
+            mp_readback_->Unmap(0, &none);
+        }
+        const float fill = float(mp_alive_) / float(std::max(mp_capacity_, 1u));
+        if (st.particle_budget == "adaptive") {
+            if (fill > 0.85f) mp_adapt_ = std::max(mp_adapt_ * 0.9f, 0.1f);
+            else if (fill < 0.6f) mp_adapt_ = std::min(mp_adapt_ * 1.05f, 1.0f);
+        } else {
+            mp_adapt_ = 1;
+        }
+    }
+    if (!gpu) mp_alive_ = 0;
+    rendered_.modern_particles = mp_alive_;
+    // the emitters: the game's particles born (the hooks), the explosions and fires, the captured fire and sparks
+    const bool efk = efk_ && st.effekseer_effects;
+    std::vector<modern_particles::Emitter> em;
+    uint32_t total = 0;
+    const float mult = modern_particles::kEmission[qi] * mp_adapt_ * float(std::min(st.debris_amount, 200u)) / 100.0f;
+    const float far2 = float(st.particle_draw_distance) * float(st.particle_draw_distance) * 1.44f;
+    uint32_t seed = uint32_t(presents_ * 2654435761u);
+    auto emit = [&](const float pos[3], const float* vel, float size, particles::Family fam, float count, float heat) {
+        if (!gpu || !pre || mp_kill_ || em.size() >= modern_particles::kMaxEmitters) return;
+        float d2 = 0;
+        for (int c = 0; c < 3; c++) d2 += (pos[c] - eye[c]) * (pos[c] - eye[c]);
+        if (d2 > far2) return;
+        // over the GPU budget: fewer far away, then fewer embers, debris and thrown sparks (never the game's own: a
+        // spark or ember moving as the game's particle, heat below -0.5)
+        if (mp_degrade_ >= modern_particles::kDegradeDistant && d2 > far2 * 0.16f) count *= 0.5f;
+        // the weather (particle_environment): rain lays the dust and puts out embers, and thickens mist and spray
+        if (st.particle_environment && rain_amount_ > 0.01f) {
+            const float r = std::clamp(rain_amount_, 0.0f, 1.0f);
+            if (fam == particles::Family::Dust) count *= 1.0f - 0.7f * r;
+            else if (fam == particles::Family::Ember && heat > -0.5f) count *= 1.0f - 0.5f * r;
+            else if (fam == particles::Family::Mist || fam == particles::Family::Water) count *= 1.0f + 0.5f * r;
+        }
+        if (mp_degrade_ >= modern_particles::kDegradeSecondary && heat > -0.5f &&
+            (fam == particles::Family::Ember || fam == particles::Family::Debris || fam == particles::Family::Spark))
+            count *= 0.5f;
+        uint32_t c = uint32_t(count * mult + Rand01(seed++));
+        c = std::min(c, mp_capacity_ / 2 - std::min(total, mp_capacity_ / 2));
+        if (!c) return;
+        modern_particles::Emitter e{};
+        for (int k = 0; k < 3; k++) e.pos[k] = pos[k], e.vel[k] = vel ? vel[k] : 0.0f;
+        e.size = size;
+        e.family = uint32_t(fam);
+        e.first = total;
+        e.count = c;
+        e.seed = Rand01(seed++) * 4096.0f;
+        e.heat = heat;
+        total += c;
+        em.push_back(e);
+    };
+    // the tracers' smoke (tracer_smoke): small puffs left along each tracer's streak this frame, by its length (a
+    // trail as long as it flies), none close to the camera (where the guns are: the trail starts a way out). The
+    // wind carries them and its curl bends the line, as a burning tracer's smoke wavers behind it. Every tracer the
+    // game draws, whoever fires it (the player, wingmen, enemies, boats' and the ground's guns): their emitters held
+    // to a share of the frame's (a big dogfight's guns never take the explosions' and fires'), thinned evenly over
+    // all of them (not the first drawn taking it all), and a far one's line kept about a pixel wide
+    if (st.tracer_smoke && pre && !tracer_trails_.empty()) {
+        const float amt = float(std::min(st.tracer_smoke_amount, 300u)) / 100.0f;
+        const float width = float(std::clamp(st.tracer_smoke_width, 25u, 300u)) / 100.0f;
+        auto want_of = [&](const TracerTrail& t, float dv[3], float& dist) {
+            float m[3], len2 = 0, e2 = 0;
+            for (int r = 0; r < 3; r++) {
+                dv[r] = t.b[r] - t.a[r], m[r] = (t.a[r] + t.b[r]) * 0.5f;
+                len2 += dv[r] * dv[r], e2 += (m[r] - eye[r]) * (m[r] - eye[r]);
+            }
+            const float len = std::sqrt(len2);
+            dist = std::sqrt(e2);
+            if (!(len > 0.05f && len < 400.0f) || e2 < 25.0f * 25.0f) return 0.0f;
+            return std::clamp(len / 3.0f, 0.5f, 5.0f) * amt;
+        };
+        float total_want = 0;
+        for (const TracerTrail& t : tracer_trails_) {
+            float dv[3], dist;
+            total_want += want_of(t, dv, dist);
+        }
+        const float share = float(modern_particles::kMaxEmitters) * 0.3f;
+        const float thin = total_want > share ? share / total_want : 1.0f;
+        for (const TracerTrail& t : tracer_trails_) {
+            float dv[3], dist;
+            const float want = want_of(t, dv, dist) * thin;
+            if (!(want > 0)) continue;
+            const uint32_t k = uint32_t(want) + (Rand01(seed++) < want - std::floor(want) ? 1u : 0u);
+            const float size = 0.45f * width * std::clamp(std::sqrt(dist / 150.0f), 1.0f, 3.0f);
+            for (uint32_t i = 0; i < k; i++) {
+                const float f = Rand01(seed++);
+                const float at[3] = {t.a[0] + dv[0] * f, t.a[1] + dv[1] * f, t.a[2] + dv[2] * f};
+                emit(at, nullptr, size, particles::Family::Smoke, 1.0f, 2.0f);
+            }
+        }
+    }
+    // the cloud wisps' rate (cloud_wisps): wisps each of the game's cloud puffs throws off. The setting's multiplier
+    // and, dynamic, the plane's speed (the camera's, which follows it) and boost, and the air it flies in: few when
+    // slow in clear air, many when fast or boosting, most inside a cloud, terrain mist or smoke. Eased, so they thicken
+    // as it enters and thin out after it leaves
+    float wisp_rate = 0;
+    if (st.cloud_wisps && pre) {
+        auto smooth = [](float a, float b, float x) {
+            const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f);
+            return t * t * (3 - 2 * t);
+        };
+        float speed_f = 1, env_f = 1;
+        if (st.cloud_wisp_dynamic) {
+            const float sp = std::sqrt(mp_camv_[0] * mp_camv_[0] + mp_camv_[1] * mp_camv_[1] + mp_camv_[2] * mp_camv_[2]);
+            const float boost = boost_blur_frame_ != ~0ull && boost_blur_frame_ + 2 >= frame_ ? boost_env_ : 0.0f;
+            const float dt = std::clamp(mp_dt_, 0.0f, 0.1f);
+            wisp_speed_ += (smooth(20.0f, 110.0f, sp) + 0.8f * boost - wisp_speed_) * (1 - std::exp(-dt / 0.6f));
+            float in = 0;
+            if (sky_on_ && sky_ && sky_->Ready()) {
+                const CloudConstants cc = SkyClouds();
+                in = std::max(in, smooth(0.08f, 0.40f, sky_->DensityAt(eye, cc)));
+                in = std::max(in, smooth(0.15f, 0.65f, MistAt(eye, cc)));
+            }
+            for (size_t k = 0; k + 3 < vapour_smoke_pts_.size(); k += 4) {
+                const float* s = vapour_smoke_pts_.data() + k;
+                const float o[3] = {s[0] - eye[0], s[1] - eye[1], s[2] - eye[2]};
+                const float r = s[3];
+                const float d2 = o[0] * o[0] + o[1] * o[1] + o[2] * o[2];
+                if (r > 0 && d2 < r * r) in = std::max(in, 0.8f * (1 - smooth(0.25f, 0.9f, std::sqrt(d2) / r)));
+            }
+            wisp_env_ += (in - wisp_env_) * (1 - std::exp(-dt / (in > wisp_env_ ? 0.3f : 1.2f)));
+            speed_f = 0.15f + 1.1f * wisp_speed_;  // slow: a few; full speed: as the game strews them; boosting: more
+            env_f = 0.5f + 3.0f * wisp_env_;       // clear air: half; deep in a cloud, mist or smoke: three and a half
+        }
+        wisp_rate = std::min(float(std::min(st.cloud_wisp_amount, 400u)) / 100.0f * speed_f * env_f, 8.0f);
+    }
+    for (const particles::Spawn& sp : spawns) {  // (none in stage 2: taken by stage 1)
+        using particles::Family;
+        Family f = sp.family;
+        // a trail ribbon's (a rocket's smoke and flame): the game's own trail, nothing thrown off it
+        if (_strnicmp(sp.texture, "extrusion", 9) == 0) continue;
+        // born on a flying aircraft (its guns firing): the game's own gunfire, nothing added (no effect left standing
+        // where the plane was)
+        if (CarrierVelocity(sp.pos)) continue;
+        // at the open sea's surface sparks, dust and blasts are spray, before any effect file: the explosion's (a
+        // fireball, its flash and burning fragments) had played on the water, a cream white blob in the spray
+        if ((f == Family::Spark || f == Family::Electric || f == Family::Ember || f == Family::Glow || f == Family::Dust ||
+             f == Family::Debris || f == Family::Explosion || f == Family::Tracer) && OnSea(sp.pos)) {
+            const float at[3] = {sp.pos[0], 0.0f, sp.pos[2]};
+            emit(at, nullptr, f == Family::Explosion ? 2.5f : 0.8f, Family::Water, f == Family::Explosion ? 14.0f : 2.0f, 0.0f);
+            continue;
+        }
+        // an effect file plays where it is spawned: for a particle born nearly still alone (a gun's flame, a rocket's,
+        // flying off fast stays the game's own particle)
+        const float speed2 = sp.vel[0] * sp.vel[0] + sp.vel[1] * sp.vel[1] + sp.vel[2] * sp.vel[2];
+        if (efk && efk_->Has(uint8_t(f)) && speed2 < 8.0f * 8.0f) {
+            // (a shock ring born on the open sea: the sea's, at its surface)
+            if (f == Family::Shockwave && OnSea(sp.pos)) {
+                const float at[3] = {sp.pos[0], 0.3f, sp.pos[2]};
+                efk_->Spawn(uint8_t(f), at, 2.0f, effekseer::Layer::kOnWater);
+            } else {
+                efk_->Spawn(uint8_t(f), sp.pos, 2.0f);
+            }
+            continue;
+        }
+        // what each game particle born throws off
+        float count = 1, size = 1, heat = 0;
+        switch (f) {
+            case Family::Explosion: count = 3, size = 2, heat = 1; break;
+            case Family::Fire: count = 1, size = 1.5f, heat = 1; break;
+            case Family::Spark: case Family::Electric: f = Family::Spark, count = 2, size = 0.5f; break;
+            case Family::Ember: case Family::Glow: f = Family::Ember, count = 1, size = 0.5f, heat = 1; break;
+            case Family::Water: count = 2; break;
+            case Family::Debris: f = Family::Dust; break;
+            case Family::Smoke: case Family::Dust: break;
+            // the game's cloud puffs strewn round the plane (cloudpuff*.tga): a cloud wisp each (cloud_wisps), marked
+            // (heat 1, which mist takes for nothing else) for vsgpu and psgpu to draw as a streak
+            case Family::Mist: {
+                // as many as the rate says (a fraction: now and then), the extras strewn round the game's puff
+                const float want = wisp_rate;
+                const uint32_t nw = uint32_t(want) + (Rand01(seed++) < want - std::floor(want) ? 1u : 0u);
+                for (uint32_t k = 0; k < nw; k++) {
+                    float at[3];
+                    for (int r = 0; r < 3; r++) at[r] = sp.pos[r] + (k ? (Rand01(seed++) * 2 - 1) * 14.0f : 0.0f);
+                    emit(at, sp.vel, size, Family::Mist, 1.0f, 1.0f);
+                }
+                continue;
+            }
+            // a tracer is the shot itself: no sparks thrown off it
+            case Family::Tracer: continue;
+            default: continue;
+        }
+        // a spark or ember of the game's own particle moves only as that particle does (heat -1, -2 hot: Born)
+        if (f == Family::Spark || f == Family::Ember) heat = heat > 0.5f ? -2.0f : -1.0f;
+        emit(sp.pos, sp.vel, size, f, count, heat);
+    }
+    // (once a frame: before the upscale when in two stages)
+    if (pre)
+    // the explosions: those the game told of this frame (each explosion emitter's first births, their spread its size),
+    // then those found from the effect lights; one burst each, sparks and embers flying out (the told one's smoke is
+    // the game's own particles'; a found one's is added)
+    {
+        using particles::Family;
+        struct Told {
+            float lo[3], hi[3];
+        };
+        std::unordered_map<uint32_t, Told> told;
+        for (const particles::Spawn& sp : spawns) {
+            // (on a craft in flight: its guns' flashes, not a burst left in the air behind it)
+            if (sp.family != Family::Explosion || CarrierVelocity(sp.pos)) continue;
+            auto seen = mp_seen_emitters_.find(sp.generation);
+            if (seen != mp_seen_emitters_.end() && seen->second != presents_) continue;
+            mp_seen_emitters_[sp.generation] = presents_;
+            auto [it, fresh] = told.try_emplace(sp.generation);
+            for (int c = 0; c < 3; c++) {
+                it->second.lo[c] = fresh ? sp.pos[c] : std::min(it->second.lo[c], sp.pos[c]);
+                it->second.hi[c] = fresh ? sp.pos[c] : std::max(it->second.hi[c], sp.pos[c]);
+            }
+        }
+        if (mp_seen_emitters_.size() > 4096) mp_seen_emitters_.clear();
+        std::erase_if(mp_recent_bursts_, [&](const MpBurst& b) { return anim_seconds_ - b.at > 1.0; });
+        auto burst = [&](const float pos[3], float size, bool smoke) {
+            for (const MpBurst& r : mp_recent_bursts_) {
+                float d2 = 0;
+                for (int c = 0; c < 3; c++) d2 += (pos[c] - r.pos[c]) * (pos[c] - r.pos[c]);
+                const float reach = std::max({size, r.size, 12.0f}) * 1.5f;
+                if (d2 < reach * reach) return;
+            }
+            mp_recent_bursts_.push_back({{pos[0], pos[1], pos[2]}, size, anim_seconds_});
+            if (OnSea(pos)) return;  // into the sea: its splash is the water hits'
+            if (smoke) {
+                if (efk && efk_->Has(uint8_t(Family::Explosion))) efk_->Spawn(uint8_t(Family::Explosion), pos, size * 2);
+                else emit(pos, nullptr, size, Family::Explosion, std::clamp(size * 1.2f, 18.0f, 60.0f), 1.0f);
+            }
+            emit(pos, nullptr, 0.6f, Family::Spark, std::clamp(size * 1.5f, 12.0f, 80.0f), 1.0f);
+            emit(pos, nullptr, 0.5f, Family::Ember, std::clamp(size, 8.0f, 40.0f), 1.0f);
+        };
+        for (const auto& [generation, t] : told) {
+            float mid[3], extent = 0;
+            for (int c = 0; c < 3; c++) {
+                mid[c] = (t.lo[c] + t.hi[c]) * 0.5f;
+                extent = std::max(extent, t.hi[c] - t.lo[c]);
+            }
+            burst(mid, std::clamp(extent * 2.0f, 6.0f, 60.0f), false);
+        }
+        for (const MpBurst& b : mp_found_bursts_) burst(b.pos, b.size, true);
+    }
+    for (const MpSource& src : mp_sources_) {
+        if (!pre) break;  // emitted by stage 1
+        const particles::Family f = particles::Family(src.family);
+        // (an effect file plays where it is spawned: never for a source on a craft in flight, a burning plane, nor an
+        // explosion on the open sea, whose splash is the water hits')
+        if (f == particles::Family::Explosion && OnSea(src.pos)) continue;
+        if (efk && efk_->Has(uint8_t(f)) && !CarrierVelocity(src.pos)) {
+            efk_->Spawn(uint8_t(f), src.pos, src.size * 2);
+            continue;
+        }
+        emit(src.pos, src.vel, src.size, f, src.count, src.heat);
+    }
+    // rain (particle_environment): drops falling round the camera while the level rains, drifting with the wind and
+    // ending where they land (particle_collision; the sea takes them)
+    if (st.particle_environment && rain_amount_ > 0.02f && !mp_kill_) {
+        WindTick();
+        const float gusty = wind_.Speed() * (1.0f + wind_.GustNow(std::fmod(anim_seconds_, 6283.185307179586))) * 1.5f;
+        const float fall[3] = {wind_.Dir()[0] * gusty * 0.6f, -9.5f, wind_.Dir()[1] * gusty * 0.6f};
+        const float at[3] = {eye[0] - fall[0] * 1.5f, eye[1], eye[2] - fall[2] * 1.5f};  // upwind: they drift over
+        emit(at, fall, 40.0f, particles::Family::Rain, std::clamp(rain_amount_, 0.0f, 1.0f) * 1800.0f * mp_dt_, 0.0f);
+    }
+    // the engines' exhaust: the air just behind each nearby aircraft in flight shimmers (heat_distortion)
+    if (st.heat_distortion && pre) {
+        TrackCrafts();
+        for (size_t i = 0; i < craft_snapshot_count_ && i < craft_snapshot_.size(); i++) {
+            const Craft& cr = craft_snapshot_[i];
+            if (!cr.axes_ok || cr.size < 2 || cr.size > 60 || mp_heat_.size() >= modern_particles::kMaxHeat) continue;
+            auto it = mp_crafts_.find(cr.id);
+            if (it == mp_crafts_.end() || !it->second.moving) continue;
+            const float* v = it->second.vel;
+            if (v[0] * v[0] + v[1] * v[1] + v[2] * v[2] < 20.0f * 20.0f) continue;  // flying, not a ship or a hulk
+            modern_particles::Emitter h{};
+            float d2 = 0;
+            for (int c = 0; c < 3; c++) {
+                h.pos[c] = cr.pos[c] - cr.axes[0][c] * cr.size * 0.3f;
+                d2 += (h.pos[c] - eye[c]) * (h.pos[c] - eye[c]);
+            }
+            if (d2 > 150.0f * 150.0f) continue;  // too far for a shimmer this faint to be seen
+            h.size = std::clamp(cr.size * 0.18f, 0.4f, 4.0f);
+            h.family = uint32_t(particles::Family::Fire);
+            h.seed = Rand01(cr.id * 2654435761u);
+            h.heat = 0.18f;
+            mp_heat_.push_back(h);
+        }
+    }
+    total = std::min(total, mp_capacity_);
+    // the constants: at the output's size for the additive pass, the composite and the heat; at the order independent
+    // targets' for the blended pass
+    WindTick();
+    const uint32_t rows = modern_particles::kHeadRows + kWakeRows;
+    const uint32_t stride = (rows * 16 + 255) & ~255u;  // the second copy 256 byte aligned
+    Alloc cb = Upload(stride * 2, 256);
+    float* p = reinterpret_cast<float*>(cb.cpu);
+    std::memset(p, 0, rows * 16);
+    std::memcpy(p, vp, sizeof(vp));
+    std::memcpy(p + 16, inv, sizeof(inv));
+    p[32] = eye[0], p[33] = eye[1], p[34] = eye[2], p[35] = float(std::fmod(anim_seconds_, 1000.0));
+    p[36] = float(rt->w), p[37] = float(rt->h), p[38] = 1.0f / float(rt->w), p[39] = 1.0f / float(rt->h);
+    p[40] = float(ds->w) / float(rt->w), p[41] = float(ds->h) / float(rt->h), p[42] = float(ds->w), p[43] = float(ds->h);
+    const float* sd = spray_frame_.sun;
+    const float len = std::sqrt(sd[0] * sd[0] + sd[1] * sd[1] + sd[2] * sd[2]);
+    for (int c = 0; c < 3; c++) {
+        p[44 + c] = len > 1e-6f ? sd[c] / len : (c == 1 ? 1.0f : 0.0f);
+        p[48 + c] = std::pow(std::clamp(spray_frame_.sun_col[c], 0.0f, 1.0f), 2.2f);
+        p[52 + c] = std::pow(std::clamp(spray_frame_.ambient[c], 0.0f, 1.0f), 2.2f);
+    }
+    p[47] = st.particle_lighting ? 1.0f : 0.0f;
+    p[51] = float(std::min(st.particle_shadows, 4u));
+    p[55] = fog_end_ > 0 ? fog_end_ * float(st.draw_distance) / 100.0f : 0.0f;
+    const float gusty = wind_.Speed() * (1.0f + wind_.GustNow(std::fmod(anim_seconds_, 6283.185307179586))) * 1.5f;
+    p[56] = wind_.Dir()[0] * gusty, p[57] = 0, p[58] = wind_.Dir()[1] * gusty;
+    const bool wakes = st.particle_turbulence && st.effect_wake && wake_frame_ == presents_ + 1 && wake_camera_ok_;
+    p[59] = wakes ? 1.0f : 0.0f;
+    // a level's first frame or a new budget: everything in the ring aged out, nothing new
+    p[60] = mp_kill_ ? 1e6f : dt, p[61] = float(mp_capacity_), p[62] = float(mp_head_), p[63] = float(mp_kill_ ? 0 : total);
+    // collision: 0 off, 1 depth, 2 world, 3 hybrid; world and hybrid need the ray traced scene this frame and the
+    // simulation that reads it, depth stands in without them
+    RtShadows::Scene mp_scene{};
+    const bool want_world = st.particle_collision == "world" || st.particle_collision == "hybrid";
+    const bool world = want_world && dxc_ && rts_ && RtScene() && rts_frame_.applied && rts_->Built(mp_scene) &&
+                       mp_scene.tlas && ModernWorldSim();
+    p[64] = st.particle_collision == "off" ? 0.0f
+            : world                       ? (st.particle_collision == "world" ? 2.0f : 3.0f)
+                                          : 1.0f;
+    // over the GPU budget: half the volume steps (at least one where there were any)
+    const uint32_t step_div = mp_degrade_ >= modern_particles::kDegradeSteps ? 2u : 1u;
+    const uint32_t smoke_steps = modern_particles::kSteps[std::min(st.volumetric_smoke, 4u)];
+    const uint32_t fire_steps = modern_particles::kSteps[std::min(st.volumetric_explosions, 4u)];
+    p[65] = float(smoke_steps ? std::max(smoke_steps / step_div, 1u) : 0u);
+    p[66] = float(fire_steps ? std::max(fire_steps / step_div, 1u) : 0u);
+    p[67] = st.particle_environment ? 1.0f : 0.0f;
+    float right[3], up[3], fwd[3];
+    CameraBasis(inv, eye, right, up, fwd);
+    for (int c = 0; c < 3; c++) p[68 + c] = right[c], p[72 + c] = up[c];
+    p[71] = st.soft_particles ? std::clamp(float(st.soft_particle_depth) / 100.0f, 0.25f, 4.0f) : 1e-3f;
+    // half a pixel's angle: one pixel up from the screen's middle (2/h in clip space), halved
+    {
+        auto at = [&](float y, float out[3]) {
+            float h[4] = {0, y, 0.5f, 1}, q[4];
+            for (int r = 0; r < 4; r++) q[r] = inv[r * 4] * h[0] + inv[r * 4 + 1] * h[1] + inv[r * 4 + 2] * h[2] + inv[r * 4 + 3];
+            for (int r = 0; r < 3; r++) out[r] = q[r] / q[3];
+        };
+        float a0[3], a1[3], span = 0, depth = 0;
+        at(0, a0), at(2.0f / float(rt->h), a1);
+        for (int c = 0; c < 3; c++) span += (a1[c] - a0[c]) * (a1[c] - a0[c]), depth += (a0[c] - eye[c]) * (a0[c] - eye[c]);
+        p[75] = depth > 1e-8f ? std::sqrt(span / depth) * 0.5f : 0.0f;
+    }
+    p[76] = float(em.size()), p[77] = st.heat_distortion ? 1.0f : 0.0f, p[78] = float(std::min<size_t>(grass_blasts_.size(), 8));
+    p[80] = float(st.particle_draw_distance);
+    p[81] = water_drawn_ || kernel::g_level_sea.load() ? 1.0f : 0.0f;  // lim.y: the open sea at height 0
+    // lim.z: past it smoke and fire are drawn flat, not marched (over the GPU budget: past 35% of the draw distance)
+    p[82] = mp_degrade_ >= modern_particles::kDegradeFlat ? float(st.particle_draw_distance) * 0.35f : 1e9f;
+    // lim.w: the volumes' march offset turns with the frame (particle_temporal: the noise is accumulated over frames,
+    // by the upscaler before it, by the blended layer's own history after it); 0 the fixed offset
+    p[83] = st.particle_temporal ? float(presents_ % 64u + 1u) : 0.0f;
+    // the lights: the hot sources glowing on the smoke near them, the 8 that light the most of it as seen (by their
+    // heat and reach over their distance: a rocket's motor by the camera before a far fire), not the frame's first 8
+    uint32_t lit[8];
+    size_t nlit = 0;
+    {
+        float score[8];
+        for (uint32_t i = 0; i < uint32_t(mp_heat_.size()); i++) {
+            const modern_particles::Emitter& h = mp_heat_[i];
+            float d2 = 0;
+            for (int r = 0; r < 3; r++) d2 += (h.pos[r] - eye[r]) * (h.pos[r] - eye[r]);
+            const float sc = h.heat * h.size * h.size / std::max(d2, 1.0f);
+            size_t at = nlit;
+            while (at > 0 && score[at - 1] < sc) at--;
+            if (at >= 8) continue;
+            for (size_t j = std::min<size_t>(nlit, 7); j > at; j--) score[j] = score[j - 1], lit[j] = lit[j - 1];
+            score[at] = sc, lit[at] = i;
+            nlit = std::min<size_t>(nlit + 1, 8);
+        }
+    }
+    for (size_t i = 0; i < nlit; i++) {
+        const modern_particles::Emitter& h = mp_heat_[lit[i]];
+        float* l = p + 84 + i * 8;
+        // a fire's glow on the smoke round it, warm and within a few of its sizes (out to 6 sizes at twice the light,
+        // it had lit an explosion's whole cloud a flat bright white while its sprites lasted)
+        l[0] = h.pos[0], l[1] = h.pos[1], l[2] = h.pos[2], l[3] = h.size * 3;
+        l[4] = 1.1f * h.heat, l[5] = 0.5f * h.heat, l[6] = 0.14f * h.heat;
+    }
+    const double now = anim_seconds_;
+    for (size_t i = 0; i < std::min<size_t>(grass_blasts_.size(), 8); i++) {
+        const GrassBlast& gb = grass_blasts_[i];
+        float* q = p + 148 + i * 8;
+        q[0] = gb.pos[0], q[1] = gb.pos[1], q[2] = gb.pos[2], q[3] = gb.size;
+        q[4] = float(now - gb.birth);
+    }
+    // camv: the camera's velocity, from its moves over the shown frames' time (none across a cut); once a frame
+    bool cam_cut = false;
+    if (!pre) {
+        for (int c = 0; c < 3; c++) p[212 + c] = mp_camv_[c];
+    } else {
+        float v[3] = {};
+        if (mp_eye_have_ && anim_dt_ > 1e-4)
+            for (int c = 0; c < 3; c++) v[c] = float((eye[c] - mp_eye_prev_[c]) / anim_dt_);
+        const bool cut = !mp_eye_have_ || v[0] * v[0] + v[1] * v[1] + v[2] * v[2] > 1500.0f * 1500.0f;
+        cam_cut = cut;
+        for (int c = 0; c < 3; c++) {
+            mp_camv_[c] = cut ? 0.0f : mp_camv_[c] + (v[c] - mp_camv_[c]) * 0.5f;
+            mp_eye_prev_[c] = eye[c];
+            p[212 + c] = mp_camv_[c];
+        }
+        mp_eye_have_ = true;
+    }
+    // pvp: last frame's camera, for the blended layer's history (temporal, stage 0)
+    std::memcpy(p + 216, mp_prev_vp_, sizeof(mp_prev_vp_));
+    // wisp: the cloud wisps' streak length and width (0 length: round puffs)
+    p[232] = float(std::min(st.cloud_wisp_streaks, 300u)) / 100.0f;
+    p[233] = float(std::clamp(st.cloud_wisp_width, 25u, 200u)) / 100.0f;
+    if (wakes) std::memcpy(p + modern_particles::kHeadRows * 4, wake_c_, sizeof(wake_c_));
+    // the blended pass' copy: its target's size, the pass
+    // the blended particles' resolution (over the GPU budget: 3/4 of it)
+    const float oit_scale = modern_particles::kOitScale[qi] * (mp_degrade_ >= modern_particles::kDegradeRes ? 0.75f : 1.0f);
+    const uint32_t ow = std::max(1u, uint32_t(float(rt->w) * oit_scale));
+    const uint32_t oh = std::max(1u, uint32_t(float(rt->h) * oit_scale));
+    float* p2 = p + stride / 4;
+    std::memcpy(p2, p, rows * 16);
+    p2[36] = float(ow), p2[37] = float(oh), p2[38] = 1.0f / float(ow), p2[39] = 1.0f / float(oh);
+    p2[40] = float(ds->w) / float(ow), p2[41] = float(ds->h) / float(oh);
+    p2[79] = 1;
+    const D3D12_GPU_VIRTUAL_ADDRESS cb_out = cb.gpu, cb_oit = cb.gpu + stride;
+    // the views (each written once, before any draw reads it): the depth, two a captured batch, two null ones for the
+    // GPU particles' passes, the order independent targets, the heat's copy and a null one
+    const uint32_t nb = uint32_t(mp_batches_.size());
+    // (and four for the blended layer's history: this frame resolved with the last, the history with this frame)
+    const uint32_t slot = AllocSrvSlots(1 + 2 * nb + 10);
+    const uint32_t s_null = 1 + 2 * nb, s_oit = s_null + 2, s_heat = s_oit + 2, s_hist = s_heat + 2, s_comp = s_hist + 2;
+    auto srv = [&](uint32_t at, ID3D12Resource* r, DXGI_FORMAT fmt) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
+        sv.Format = fmt;
+        sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        sv.Texture2D.MipLevels = 1;
+        dev_->CreateShaderResourceView(r, &sv, Cpu(srv_heap_.Get(), slot + at, srv_inc_));
+    };
+    srv(0, ds->res.Get(), DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS);
+    for (uint32_t i = 0; i < nb; i++) {
+        dev_->CreateShaderResourceView(mp_batches_[i].tex.Get(), &mp_batches_[i].sv, Cpu(srv_heap_.Get(), slot + 1 + 2 * i, srv_inc_));
+        srv(2 + 2 * i, nullptr, DXGI_FORMAT_R8G8B8A8_UNORM);
+    }
+    srv(s_null, nullptr, DXGI_FORMAT_R8G8B8A8_UNORM);
+    srv(s_null + 1, nullptr, DXGI_FORMAT_R8G8B8A8_UNORM);
+    const D3D12_RESOURCE_STATES read = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    Transition(ds->res.Get(), ds->state, read);
+    // the simulation: the counts reset, the new particles written over the ring's oldest, all moved and listed
+    if (gpu && pre) {
+        Alloc reset = Upload(64, 256);
+        uint32_t* a = reinterpret_cast<uint32_t*>(reset.cpu);
+        std::memset(a, 0, 64);
+        a[0] = a[4] = 6;  // two draws of six vertices an instance (the instances counted)
+        Transition(mp_args_.Get(), mp_args_state_, D3D12_RESOURCE_STATE_COPY_DEST);
+        cl_->CopyBufferRegion(mp_args_.Get(), 0, reset.res, reset.off, 64);
+        Transition(mp_args_.Get(), mp_args_state_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        Transition(mp_parts_.Get(), mp_parts_state_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        Transition(mp_lists_.Get(), mp_lists_state_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        Alloc emitters = Upload(std::max<size_t>(em.size(), 1) * sizeof(modern_particles::Emitter), 256);
+        if (!em.empty()) std::memcpy(emitters.cpu, em.data(), em.size() * sizeof(modern_particles::Emitter));
+        cl_->SetComputeRootSignature(mp_cs_root_.Get());
+        cl_->SetComputeRootConstantBufferView(0, cb_out);
+        cl_->SetComputeRootUnorderedAccessView(1, mp_parts_->GetGPUVirtualAddress());
+        cl_->SetComputeRootUnorderedAccessView(2, mp_lists_->GetGPUVirtualAddress());
+        cl_->SetComputeRootUnorderedAccessView(3, mp_args_->GetGPUVirtualAddress());
+        cl_->SetComputeRootShaderResourceView(4, emitters.gpu);
+        cl_->SetComputeRootDescriptorTable(5, Gpu(srv_heap_.Get(), slot, srv_inc_));
+        if (total && !mp_kill_) {
+            cl_->SetPipelineState(mp_emit_cs_.Get());
+            cl_->Dispatch((total + 63) / 64, 1, 1);
+            D3D12_RESOURCE_BARRIER b{};
+            b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+            b.UAV.pResource = mp_parts_.Get();
+            cl_->ResourceBarrier(1, &b);
+            mp_head_ = (mp_head_ + total) % mp_capacity_;
+        }
+        if (world) cl_->SetComputeRootShaderResourceView(6, mp_scene.tlas);
+        cl_->SetPipelineState(world ? mp_sim_world_cs_.Get() : mp_sim_cs_.Get());
+        cl_->Dispatch((mp_capacity_ + 63) / 64, 1, 1);
+        Transition(mp_args_.Get(), mp_args_state_, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT | D3D12_RESOURCE_STATE_COPY_SOURCE);
+        cl_->CopyBufferRegion(mp_readback_.Get(), uint32_t(frame_ % kFrames) * 4, mp_args_.Get(), 32, 4);
+        Transition(mp_parts_.Get(), mp_parts_state_, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        Transition(mp_lists_.Get(), mp_lists_state_, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        mp_kill_ = false;
+    }
+    // smoke's shadow on the world: the smoke over each fire and explosion too, then the pass
+    for (const modern_particles::Emitter& h : mp_heat_) {
+        if (!pre) break;
+        if (h.heat < 0.6f || mp_casters_.size() >= 64) continue;  // not a rocket's or an engine's
+        mp_casters_.push_back({{h.pos[0], h.pos[1] + h.size * 2.5f, h.pos[2]}, std::clamp(h.size * 2.0f, 2.0f, 80.0f), 0.6f});
+    }
+    // (smoke casts no shadow on the world: ModernSmokeShadows is not run. Its round shadows read as dark blots on the
+    // sea and ground under every explosion's smoke and spray)
+    // before the upscale: the frame as it was before the effects drawn ahead of it, for the reactive mask
+    if (stage == 1) ReactiveBegin(*rt);
+    // the draws' common bindings: the buffers each pass may read (an unused one bound to something valid)
+    Alloc quads = Upload(std::max<size_t>(mp_verts_.size(), 1) * sizeof(modern_particles::QuadVertex), 256);
+    if (!mp_verts_.empty()) std::memcpy(quads.cpu, mp_verts_.data(), mp_verts_.size() * sizeof(modern_particles::QuadVertex));
+    Alloc heats = Upload(std::max<size_t>(mp_heat_.size(), 1) * sizeof(modern_particles::Emitter), 256);
+    if (!mp_heat_.empty()) std::memcpy(heats.cpu, mp_heat_.data(), mp_heat_.size() * sizeof(modern_particles::Emitter));
+    const D3D12_GPU_VIRTUAL_ADDRESS parts = gpu ? mp_parts_->GetGPUVirtualAddress() : quads.gpu;
+    const D3D12_GPU_VIRTUAL_ADDRESS lists = gpu ? mp_lists_->GetGPUVirtualAddress() : quads.gpu;
+    cl_->SetGraphicsRootSignature(mp_root_.Get());
+    cl_->SetGraphicsRootShaderResourceView(1, parts);
+    cl_->SetGraphicsRootShaderResourceView(2, lists);
+    cl_->SetGraphicsRootShaderResourceView(3, quads.gpu);
+    cl_->SetGraphicsRootShaderResourceView(4, heats.gpu);
+    cl_->SetGraphicsRootDescriptorTable(5, Gpu(srv_heap_.Get(), slot, srv_inc_));
+    cl_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    // before the upscale: what the effects' motion pass draws again (EffectsMotion, in Upscale)
+    if (stage == 1) {
+        mp_motion_.frame = presents_;
+        mp_motion_.cb.assign(p, p + rows * 4);
+        mp_motion_.quads = quads.gpu, mp_motion_.parts = parts, mp_motion_.lists = lists;
+        mp_motion_.gpu = gpu;
+        mp_motion_.w = rt->w, mp_motion_.h = rt->h;
+    }
+    bool blended = gpu && pre;
+    for (const MpBatch& b : mp_batches_) blended = blended || (pre && b.oit);
+    // 1 the blended ones into the order independent targets, then over the frame
+    if (blended) {
+        if (!mp_acc_ || mp_oit_w_ != ow || mp_oit_h_ != oh) {
+            for (ComPtr<ID3D12Resource>* r : {std::addressof(mp_acc_), std::addressof(mp_rev_)})
+                if (*r) CurrentFrame().garbage.push_back(std::move(*r));
+            D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+            // the sums in 32 bit floats: half floats overflowed under close thick smoke and lost thin smoke's colour,
+            // either turning the smoke black
+            D3D12_RESOURCE_DESC ad = Texture2DDesc(DXGI_FORMAT_R32G32B32A32_FLOAT, ow, oh);
+            D3D12_RESOURCE_DESC rd = Texture2DDesc(DXGI_FORMAT_R16_FLOAT, ow, oh);
+            ad.Flags = rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+            D3D12_CLEAR_VALUE ca{DXGI_FORMAT_R32G32B32A32_FLOAT, {0, 0, 0, 0}};
+            D3D12_CLEAR_VALUE cr{DXGI_FORMAT_R16_FLOAT, {1, 1, 1, 1}};
+            mp_acc_state_ = mp_rev_state_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            if (FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &ad, mp_acc_state_, &ca, IID_PPV_ARGS(&mp_acc_))) ||
+                FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, mp_rev_state_, &cr, IID_PPV_ARGS(&mp_rev_)))) {
+                mp_acc_.Reset(), mp_rev_.Reset();
+                mp_oit_w_ = mp_oit_h_ = 0;
+            } else {
+                mp_oit_w_ = ow, mp_oit_h_ = oh;
+                dev_->CreateRenderTargetView(mp_acc_.Get(), nullptr, Cpu(rtv_heap_.Get(), kMpAccRtv, rtv_inc_));
+                dev_->CreateRenderTargetView(mp_rev_.Get(), nullptr, Cpu(rtv_heap_.Get(), kMpRevRtv, rtv_inc_));
+            }
+        }
+        if (mp_acc_) {
+            Transition(mp_acc_.Get(), mp_acc_state_, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            Transition(mp_rev_.Get(), mp_rev_state_, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            D3D12_CPU_DESCRIPTOR_HANDLE rh[2] = {Cpu(rtv_heap_.Get(), kMpAccRtv, rtv_inc_), Cpu(rtv_heap_.Get(), kMpRevRtv, rtv_inc_)};
+            const float zero[4] = {0, 0, 0, 0}, one[4] = {1, 1, 1, 1};
+            cl_->ClearRenderTargetView(rh[0], zero, 0, nullptr);
+            cl_->ClearRenderTargetView(rh[1], one, 0, nullptr);
+            cl_->OMSetRenderTargets(2, rh, FALSE, nullptr);
+            SetFullViewport(ow, oh);
+            cl_->SetGraphicsRootConstantBufferView(0, cb_oit);
+            cl_->SetPipelineState(ModernPipeline(0, DXGI_FORMAT_UNKNOWN));
+            for (uint32_t i = 0; i < nb; i++) {
+                if (!mp_batches_[i].oit) continue;
+                cl_->SetGraphicsRootDescriptorTable(6, Gpu(srv_heap_.Get(), slot + 1 + 2 * i, srv_inc_));
+                cl_->DrawInstanced(mp_batches_[i].count, 1, mp_batches_[i].first, 0);
+            }
+            if (gpu) {
+                cl_->SetGraphicsRootDescriptorTable(6, Gpu(srv_heap_.Get(), slot + s_null, srv_inc_));
+                cl_->SetPipelineState(ModernPipeline(1, DXGI_FORMAT_UNKNOWN));
+                cl_->ExecuteIndirect(mp_draw_sig_.Get(), 1, mp_args_.Get(), 16, nullptr, 0);
+            }
+            Transition(mp_acc_.Get(), mp_acc_state_, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            Transition(mp_rev_.Get(), mp_rev_state_, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            srv(s_oit, mp_acc_.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT);
+            srv(s_oit + 1, mp_rev_.Get(), DXGI_FORMAT_R16_FLOAT);
+            // after the upscale (stage 0, particle_temporal): the layer's noise accumulated here, as the upscaler does
+            // before it. This frame resolved (premultiplied), then blended with the history where this pixel's scene
+            // was last frame, clamped to this frame's neighbours (no trails), then composited from the history
+            constexpr DXGI_FORMAT kHistFmt = DXGI_FORMAT_R16G16B16A16_FLOAT;
+            bool temporal = stage == 0 && st.particle_temporal && ModernPipeline(6, kHistFmt) && ModernPipeline(7, kHistFmt);
+            if (temporal && (!mp_cur_ || mp_hist_w_ != ow || mp_hist_h_ != oh)) {
+                for (ComPtr<ID3D12Resource>* r : {std::addressof(mp_cur_), std::addressof(mp_hist_[0]), std::addressof(mp_hist_[1])})
+                    if (*r) CurrentFrame().garbage.push_back(std::move(*r));
+                D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+                D3D12_RESOURCE_DESC hd = Texture2DDesc(kHistFmt, ow, oh);
+                hd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+                D3D12_CLEAR_VALUE cv{kHistFmt, {0, 0, 0, 0}};
+                mp_cur_state_ = mp_hist_state_[0] = mp_hist_state_[1] = D3D12_RESOURCE_STATE_RENDER_TARGET;
+                bool made = true;
+                ComPtr<ID3D12Resource>* made_list[3] = {std::addressof(mp_cur_), std::addressof(mp_hist_[0]), std::addressof(mp_hist_[1])};
+                for (int i = 0; i < 3 && made; i++)
+                    made = SUCCEEDED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &hd, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                                                   &cv, IID_PPV_ARGS(made_list[i]->ReleaseAndGetAddressOf())));
+                if (!made) {
+                    mp_cur_.Reset(), mp_hist_[0].Reset(), mp_hist_[1].Reset();
+                    mp_hist_w_ = mp_hist_h_ = 0;
+                    temporal = false;
+                } else {
+                    mp_hist_w_ = ow, mp_hist_h_ = oh;
+                    dev_->CreateRenderTargetView(mp_cur_.Get(), nullptr, Cpu(rtv_heap_.Get(), kMpCurRtv, rtv_inc_));
+                    for (uint32_t i = 0; i < 2; i++)
+                        dev_->CreateRenderTargetView(mp_hist_[i].Get(), nullptr, Cpu(rtv_heap_.Get(), kMpHistRtv + i, rtv_inc_));
+                }
+                mp_hist_frame_ = UINT64_MAX;  // nothing to blend with yet
+            }
+            if (temporal) {
+                const uint32_t last = mp_hist_i_ & 1u, next = last ^ 1u;
+                const bool have = mp_hist_frame_ != UINT64_MAX && mp_hist_frame_ + 1 == presents_ && !cam_cut && !sim_reset_;
+                cl_->SetGraphicsRootConstantBufferView(0, cb_oit);
+                SetFullViewport(ow, oh);
+                Transition(mp_cur_.Get(), mp_cur_state_, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                D3D12_CPU_DESCRIPTOR_HANDLE cur_rtv = Cpu(rtv_heap_.Get(), kMpCurRtv, rtv_inc_);
+                cl_->OMSetRenderTargets(1, &cur_rtv, FALSE, nullptr);
+                cl_->SetGraphicsRootDescriptorTable(6, Gpu(srv_heap_.Get(), slot + s_oit, srv_inc_));
+                cl_->SetPipelineState(ModernPipeline(6, kHistFmt));
+                cl_->DrawInstanced(3, 1, 0, 0);
+                Transition(mp_cur_.Get(), mp_cur_state_, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                Transition(mp_hist_[last].Get(), mp_hist_state_[last], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                Transition(mp_hist_[next].Get(), mp_hist_state_[next], D3D12_RESOURCE_STATE_RENDER_TARGET);
+                srv(s_hist, mp_cur_.Get(), kHistFmt);
+                srv(s_hist + 1, mp_hist_[last].Get(), kHistFmt);
+                p2[215] = have ? 1.0f : 0.0f;  // camv.w: the history is this view's (the constants are read when it runs)
+                D3D12_CPU_DESCRIPTOR_HANDLE hist_rtv = Cpu(rtv_heap_.Get(), kMpHistRtv + next, rtv_inc_);
+                cl_->OMSetRenderTargets(1, &hist_rtv, FALSE, nullptr);
+                cl_->SetGraphicsRootDescriptorTable(6, Gpu(srv_heap_.Get(), slot + s_hist, srv_inc_));
+                cl_->SetPipelineState(ModernPipeline(7, kHistFmt));
+                cl_->DrawInstanced(3, 1, 0, 0);
+                Transition(mp_hist_[next].Get(), mp_hist_state_[next], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                srv(s_comp, mp_hist_[next].Get(), kHistFmt);
+                srv(s_comp + 1, mp_cur_.Get(), kHistFmt);
+                p[215] = 1.0f;  // camv.w: the composite reads the premultiplied history
+                mp_hist_i_ = next;
+                mp_hist_frame_ = presents_;
+            }
+            Transition(rt->res.Get(), rt->state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            D3D12_CPU_DESCRIPTOR_HANDLE oh_rtv = View(*rt);
+            cl_->OMSetRenderTargets(1, &oh_rtv, FALSE, nullptr);
+            SetFullViewport(rt->w, rt->h);
+            cl_->SetGraphicsRootConstantBufferView(0, cb_out);
+            cl_->SetGraphicsRootDescriptorTable(6, Gpu(srv_heap_.Get(), slot + (temporal ? s_comp : s_oit), srv_inc_));
+            cl_->SetPipelineState(ModernPipeline(2, rt->fmt));
+            cl_->DrawInstanced(3, 1, 0, 0);
+        }
+    }
+    if (stage == 0) std::memcpy(mp_prev_vp_, vp, sizeof(mp_prev_vp_));  // the history's camera next frame
+    // 2 light added onto the frame: the additive captured draws, the sparks and embers (after the upscale: sharp)
+    Transition(rt->res.Get(), rt->state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    D3D12_CPU_DESCRIPTOR_HANDLE rh = View(*rt);
+    cl_->OMSetRenderTargets(1, &rh, FALSE, nullptr);
+    SetFullViewport(rt->w, rt->h);
+    cl_->SetGraphicsRootConstantBufferView(0, cb_out);
+    if (post) {
+        cl_->SetPipelineState(ModernPipeline(3, rt->fmt));
+        for (uint32_t i = 0; i < nb; i++) {
+            if (mp_batches_[i].oit) continue;
+            cl_->SetGraphicsRootDescriptorTable(6, Gpu(srv_heap_.Get(), slot + 1 + 2 * i, srv_inc_));
+            cl_->DrawInstanced(mp_batches_[i].count, 1, mp_batches_[i].first, 0);
+        }
+        if (gpu && ModernPipeline(4, rt->fmt)) {
+            cl_->SetGraphicsRootDescriptorTable(6, Gpu(srv_heap_.Get(), slot + s_null, srv_inc_));
+            cl_->SetPipelineState(ModernPipeline(4, rt->fmt));
+            cl_->ExecuteIndirect(mp_draw_sig_.Get(), 1, mp_args_.Get(), 0, nullptr, 0);
+        }
+    }
+    // 3 the heat distortion: the frame copied, the air over the hot sources bent through it
+    if (pre && st.heat_distortion && !mp_heat_.empty() && ModernPipeline(5, rt->fmt)) {
+        const D3D12_RESOURCE_DESC od = rt->res->GetDesc();
+        if (!mp_copy_ || mp_copy_w_ != rt->w || mp_copy_h_ != rt->h || mp_copy_fmt_ != od.Format) {
+            if (mp_copy_) CurrentFrame().garbage.push_back(std::move(mp_copy_));
+            D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+            D3D12_RESOURCE_DESC cd = Texture2DDesc(od.Format, od.Width, od.Height);
+            mp_copy_state_ = D3D12_RESOURCE_STATE_COPY_DEST;
+            if (FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &cd, mp_copy_state_, nullptr, IID_PPV_ARGS(&mp_copy_))))
+                mp_copy_.Reset();
+            mp_copy_w_ = rt->w, mp_copy_h_ = rt->h, mp_copy_fmt_ = od.Format;
+        }
+        if (mp_copy_ && od.MipLevels == 1 && od.DepthOrArraySize == 1) {
+            Transition(rt->res.Get(), rt->state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            Transition(mp_copy_.Get(), mp_copy_state_, D3D12_RESOURCE_STATE_COPY_DEST);
+            cl_->CopyResource(mp_copy_.Get(), rt->res.Get());
+            Transition(mp_copy_.Get(), mp_copy_state_, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            Transition(rt->res.Get(), rt->state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            srv(s_heat, mp_copy_.Get(), rt->fmt);
+            srv(s_heat + 1, nullptr, DXGI_FORMAT_R8G8B8A8_UNORM);
+            cl_->OMSetRenderTargets(1, &rh, FALSE, nullptr);
+            cl_->SetGraphicsRootDescriptorTable(6, Gpu(srv_heap_.Get(), slot + s_heat, srv_inc_));
+            cl_->SetPipelineState(ModernPipeline(5, rt->fmt));
+            cl_->DrawInstanced(6, uint32_t(mp_heat_.size()), 0, 0);
+        }
+    }
+    if (pre) FluidApply(*rt, *ds, vp, inv, eye);
+    if (post && st.particle_diagnostics && now - mp_told_ > 5.0) {
+        mp_told_ = now;
+        LOGR("modern particles: %u game particle draws drawn in their place, %u batches, %zu vertices; %u GPU particles "
+             "alive of %u (%u new from %zu emitters, emission %.0f%%), %zu hot sources%s; GPU %.2f ms (Effekseer %.2f) "
+             "of %.2f, step %u of %u; collision %s",
+             rendered_.modern_replaced, nb, mp_verts_.size(), mp_alive_, mp_capacity_, total, em.size(),
+             double(mp_adapt_) * 100.0, mp_heat_.size(), efk_ ? ", Effekseer on" : "",
+             (mp_timed_ && mp_timer_.Measured() ? double(mp_timer_.Ms()) : 0.0) +
+                 (mp_post_timed_ && mp_post_timer_.Measured() ? double(mp_post_timer_.Ms()) : 0.0),
+             efk_timed_ && efk_timer_.Measured() ? double(efk_timer_.Ms()) : 0.0,
+             double(modern_particles::kGpuBudgetMs[qi]), mp_degrade_, modern_particles::kDegradeMax,
+             p[64] > 2.5f ? "hybrid" : p[64] > 1.5f ? "world" : p[64] > 0.5f ? "depth" : "off");
+    }
+    // the console path binds everything again
+    cl_->SetGraphicsRootSignature(root_.Get());
+    binds_ = {};
+    bound_rt_ = bound_ds_ = nullptr;
+}
+
+// the reactive mask's first half: the frame before the effects drawn ahead of the upscale (the modern particles'
+// volumes, the heat haze, the fluid grids, Effekseer), copied once a present at the first of them
+void D3D12Backend::ReactiveBegin(Target& rt) {
+    if (react_frame_ == presents_ || !UpscaleOn() || up_frame_.applied || !rt.res) return;
+    const D3D12_RESOURCE_DESC od = rt.res->GetDesc();
+    if (od.MipLevels != 1 || od.DepthOrArraySize != 1 || od.SampleDesc.Count != 1) return;
+    if (!react_before_ || react_before_w_ != rt.w || react_before_h_ != rt.h || react_before_fmt_ != od.Format) {
+        if (react_before_) CurrentFrame().garbage.push_back(std::move(react_before_));
+        D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+        D3D12_RESOURCE_DESC cd = Texture2DDesc(od.Format, od.Width, od.Height);
+        react_before_state_ = D3D12_RESOURCE_STATE_COPY_DEST;
+        if (FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &cd, react_before_state_, nullptr,
+                                                 IID_PPV_ARGS(&react_before_)))) {
+            react_before_.Reset();
+            return;
+        }
+        react_before_w_ = rt.w, react_before_h_ = rt.h, react_before_fmt_ = od.Format;
+    }
+    Transition(rt.res.Get(), rt.state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    Transition(react_before_.Get(), react_before_state_, D3D12_RESOURCE_STATE_COPY_DEST);
+    cl_->CopyResource(react_before_.Get(), rt.res.Get());
+    Transition(react_before_.Get(), react_before_state_, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    Transition(rt.res.Get(), rt.state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    react_src_ = rt.res.Get();
+    react_frame_ = presents_;
+}
+
+// the reactive mask's second half, just before the upscale: how much each pixel changed since ReactiveBegin (the
+// effects there, which leave no depth and no motion), up to 0.85 so the upscaler still accumulates their noise a
+// little; cleared when nothing was drawn ahead of it this present. Left in the upscaler's read state
+void D3D12Backend::ReactiveEnd(Target& rt, uint32_t w, uint32_t h) {
+    static const char* const kReactiveHlsl = R"(
+Texture2D<float4> before : register(t0);
+Texture2D<float4> now : register(t1);
+float4 vs(uint id : SV_VertexID) : SV_Position {
+    float2 t = float2((id << 1) & 2, id & 2);
+    return float4(t * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+float psmain(float4 p : SV_Position) : SV_Target {
+    int3 t = int3(p.xy, 0);
+    float3 d = abs(now.Load(t).rgb - before.Load(t).rgb);
+    float m = max(d.r, max(d.g, d.b));
+    return smoothstep(.004, .1, m) * .85;
+}
+)";
+    const D3D12_CPU_DESCRIPTOR_HANDLE rh = Cpu(rtv_heap_.Get(), kReactiveRtv, rtv_inc_);
+    dev_->CreateRenderTargetView(up_reactive_.res.Get(), nullptr, rh);
+    Transition(up_reactive_.res.Get(), up_reactive_.state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    bool drawn = false;
+    if (react_frame_ == presents_ && react_src_ == rt.res.Get() && react_before_ && react_before_w_ == w &&
+        react_before_h_ == h) {
+        Transition(rt.res.Get(), rt.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        ID3D12Resource* src[3] = {react_before_.Get(), rt.res.Get(), nullptr};
+        const DXGI_FORMAT fmt[3] = {rt.fmt, rt.fmt, kBgra};
+        const float none[4] = {};
+        drawn = PassN(kReactiveHlsl, "psmain", DXGI_FORMAT_R8_UNORM, rh, w, h, src, fmt, none, 4, -1);
+    }
+    if (!drawn) {
+        const float zero[4] = {};
+        cl_->ClearRenderTargetView(rh, zero, 0, nullptr);
+    }
+    Transition(up_reactive_.res.Get(), up_reactive_.state,
+               D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+}
+
+// the scene behind Effekseer's effects (Layer::SetScene): the frame copied, for its distortion (heat haze, shock rings),
+// and the depth as R32_FLOAT, for its soft particles. Once a present: both are simultaneous access textures handed
+// over in COMMON, as they are again only when this command list has run. False when they could not be made
+bool D3D12Backend::EffekseerScene(Target& rt, Target& ds) {
+    static const char* const kEfkDepthHlsl = R"(
+Texture2D<float> depth : register(t0);
+float4 vs(uint id : SV_VertexID) : SV_Position {
+    float2 t = float2((id << 1) & 2, id & 2);
+    return float4(t * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+float psmain(float4 p : SV_Position) : SV_Target { return depth.Load(int3(p.xy, 0)); }
+)";
+    static const char* const kEfkCopyHlsl = R"(
+Texture2D<float4> scene : register(t0);
+float4 vs(uint id : SV_VertexID) : SV_Position {
+    float2 t = float2((id << 1) & 2, id & 2);
+    return float4(t * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+float4 psmain(float4 p : SV_Position) : SV_Target { return scene.Load(int3(p.xy, 0)); }
+)";
+    // read already this present (a second draw of the effects): the copy made then, rather than none (a shock ring's
+    // refraction with no scene behind it had drawn a black disc)
+    if (efk_scene_frame_ == presents_) {
+        if (!efk_bg_) return false;
+        efk_->SetScene(efk_bg_.Get(), efk_depth_.Get());
+        return true;
+    }
+    const D3D12_RESOURCE_DESC od = rt.res->GetDesc();
+    if (od.MipLevels != 1 || od.DepthOrArraySize != 1 || od.SampleDesc.Count != 1) return false;
+    // what Effekseer's DX12 textures can be (LLGI): another (an HDR frame's) drawn into a half float copy
+    bool direct = false;
+    switch (rt.fmt) {
+    case DXGI_FORMAT_B8G8R8A8_UNORM: case DXGI_FORMAT_R8G8B8A8_UNORM: case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+    case DXGI_FORMAT_R11G11B10_FLOAT: case DXGI_FORMAT_R16G16B16A16_FLOAT: case DXGI_FORMAT_R32G32B32A32_FLOAT:
+        direct = true;
+        break;
+    default:
+        break;
+    }
+    const DXGI_FORMAT bg_fmt = direct ? rt.fmt : DXGI_FORMAT_R16G16B16A16_FLOAT;
+    if (!efk_bg_ || !efk_depth_ || efk_scene_w_ != rt.w || efk_scene_h_ != rt.h || efk_bg_fmt_ != rt.fmt) {
+        if (efk_bg_) CurrentFrame().garbage.push_back(std::move(efk_bg_));
+        if (efk_depth_) CurrentFrame().garbage.push_back(std::move(efk_depth_));
+        efk_scene_w_ = rt.w, efk_scene_h_ = rt.h, efk_bg_fmt_ = rt.fmt;
+        D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+        D3D12_RESOURCE_DESC cd = Texture2DDesc(bg_fmt, od.Width, od.Height);
+        cd.Flags = D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS | (direct ? D3D12_RESOURCE_FLAG_NONE : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+        D3D12_RESOURCE_DESC dd = Texture2DDesc(DXGI_FORMAT_R32_FLOAT, od.Width, od.Height);
+        dd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
+        if (FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &cd, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                 IID_PPV_ARGS(&efk_bg_))) ||
+            FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &dd, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                 IID_PPV_ARGS(&efk_depth_)))) {
+            efk_bg_.Reset(), efk_depth_.Reset();
+            return false;
+        }
+        dev_->CreateRenderTargetView(efk_depth_.Get(), nullptr, Cpu(rtv_heap_.Get(), kEfkDepthRtv, rtv_inc_));
+        if (!direct) dev_->CreateRenderTargetView(efk_bg_.Get(), nullptr, Cpu(rtv_heap_.Get(), kEfkBgRtv, rtv_inc_));
+    }
+    efk_scene_frame_ = presents_;
+    D3D12_RESOURCE_STATES bg_state = D3D12_RESOURCE_STATE_COMMON, depth_state = D3D12_RESOURCE_STATE_COMMON;
+    bool bg_ok = true;
+    if (direct) {
+        Transition(rt.res.Get(), rt.state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        Transition(efk_bg_.Get(), bg_state, D3D12_RESOURCE_STATE_COPY_DEST);
+        cl_->CopyResource(efk_bg_.Get(), rt.res.Get());
+    } else {
+        Transition(rt.res.Get(), rt.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        Transition(efk_bg_.Get(), bg_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        ID3D12Resource* const bsrc[3] = {rt.res.Get(), nullptr, nullptr};
+        const DXGI_FORMAT bfmt[3] = {rt.fmt, kBgra, kBgra};
+        const float bp[4] = {};
+        bg_ok = PassN(kEfkCopyHlsl, "psmain", bg_fmt, Cpu(rtv_heap_.Get(), kEfkBgRtv, rtv_inc_), rt.w, rt.h, bsrc, bfmt, bp, 4, -1);
+    }
+    Transition(efk_bg_.Get(), bg_state, D3D12_RESOURCE_STATE_COMMON);
+    Transition(ds.res.Get(), ds.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    Transition(efk_depth_.Get(), depth_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    ID3D12Resource* const srcs[3] = {ds.res.Get(), nullptr, nullptr};
+    const DXGI_FORMAT fmts[3] = {kDepthRead, kBgra, kBgra};
+    const float p[4] = {};
+    const bool drawn = PassN(kEfkDepthHlsl, "psmain", DXGI_FORMAT_R32_FLOAT, Cpu(rtv_heap_.Get(), kEfkDepthRtv, rtv_inc_),
+                             rt.w, rt.h, srcs, fmts, p, 4, -1);
+    Transition(efk_depth_.Get(), depth_state, D3D12_RESOURCE_STATE_COMMON);
+    efk_->SetScene(bg_ok ? efk_bg_.Get() : nullptr, drawn ? efk_depth_.Get() : nullptr);
+    return bg_ok;
+}
+
+// Effekseer's renderer for targets of fmt, its effect files loaded (their textures and buffers made): made again when
+// the world's target is another format
+bool D3D12Backend::EffekseerMake(DXGI_FORMAT fmt) {
+    if (efk_) LOGR("effekseer: the world's target is format %d, not %d: made again", int(fmt), int(efk_fmt_));
+    efk_.reset();
+    const std::u8string dir = (app::ExeDir() / "effects").u8string();
+    const PerfClock::time_point start = PerfClock::now();
+    // its frames' slots (descriptors, vertices, constants), each reused only once the GPU is done with it: ours in
+    // flight and two more, for the frame generator's present running behind
+    efk_ = effekseer::Layer::Create(dev_.Get(), queue_.Get(), fmt, kDepthFormat, kFrames + 2,
+                                    std::string(dir.begin(), dir.end()));
+    efk_fmt_ = fmt;
+    if (!efk_) {
+        efk_failed_ = true;
+        return false;
+    }
+    LOGR("effekseer: effects loaded in %.1f ms%s", PerfMs(start), world_draws_ ? "" : " (during loading)");
+    return true;
+}
+
+// Effekseer preloaded while the title shows its loading screens and menus (no world drawn): its renderer made and
+// its effect files read and uploaded then, not in the first frame of the level. For the front's format, the one the
+// world draws into; EffekseerApply makes it again if the world's target turns out another
+void D3D12Backend::EffekseerPreload(const Target& front) {
+    if (efk_ || efk_failed_ || world_draws_ || up_frame_.have || !front.res) return;
+    const app::Settings& st = app::Get();
+    if (!app::ParticlesModern() || !st.effekseer_effects || !effekseer::Available()) return;
+    if (front.gw != guest_w_ || front.gh != guest_h_) return;
+    EffekseerMake(front.fmt);
+}
+
+// Effekseer's effects (effekseer_layer.h): before the upscale, at the render size, depth tested against the world
+void D3D12Backend::EffekseerApply() {
+    const app::Settings& st = app::Get();
+    if (!app::ParticlesModern() || !st.effekseer_effects || efk_failed_ || !effekseer::Available() || !spray_frame_.have)
+        return;
+    Target* rt = FindTarget(spray_frame_.rt, false);
+    Target* ds = FindTarget(spray_frame_.zs, true);
+    if (!rt || !ds || !rt->res || !ds->res || rt->w != ds->w || rt->h != ds->h || rt == up_swapped_) return;
+    if ((!efk_ || efk_fmt_ != rt->fmt) && !EffekseerMake(rt->fmt)) return;
+    // once a present: each draw takes Effekseer's next frame slot, and a second world in the same present (the game
+    // draws one now and then) took a slot the GPU was still reading. Its descriptors and vertices written over in use
+    // drew its sprites with the wrong textures (the scene's: white squares over explosions) or as stray triangles,
+    // and could hang the GPU
+    if (efk_drawn_frame_ == presents_) return;
+    float vp[16], inv[16], eye[3];
+    if (!WorldCamera(vp, inv, eye)) return;
+    efk_drawn_frame_ = presents_;
+    SimTick();
+    const float dt = efk_clock_ >= 0 && !sim_reset_ ? sim_dt_ : 0.0f;
+    efk_clock_ = 0;
+    SpanScope span_{this, "effekseer"};
+    efk_timer_.Begin(cl_.Get(), uint32_t(frame_));
+    efk_timed_ = true;
+    TimerEnd time_effekseer{efk_timer_, cl_.Get()};
+    // its camera: a view from the camera's basis, the projection what is left of ours, its depth reversed
+    float right[3], up[3], fwd[3];
+    CameraBasis(inv, eye, right, up, fwd);
+    float view[16] = {}, view_inv[16], proj[16];
+    for (int c = 0; c < 3; c++) view[c] = right[c], view[4 + c] = up[c], view[8 + c] = fwd[c];
+    for (int r = 0; r < 3; r++) view[r * 4 + 3] = -(view[r * 4] * eye[0] + view[r * 4 + 1] * eye[1] + view[r * 4 + 2] * eye[2]);
+    view[15] = 1;
+    if (!Invert4(view, view_inv)) return;
+    MatMul(vp, view_inv, proj);
+    for (int c = 0; c < 4; c++) proj[8 + c] = proj[12 + c] - proj[8 + c];
+    ReactiveBegin(*rt);  // its effects marked for the upscaler (unless the particles before it began the mask)
+    if (!EffekseerScene(*rt, *ds)) efk_->SetScene(nullptr, nullptr);
+    Transition(rt->res.Get(), rt->state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    Transition(ds->res.Get(), ds->state, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    D3D12_CPU_DESCRIPTOR_HANDLE rh = View(*rt);
+    D3D12_CPU_DESCRIPTOR_HANDLE dh = Cpu(dsv_heap_.Get(), ds->view, dsv_inc_);
+    cl_->OMSetRenderTargets(1, &rh, FALSE, &dh);
+    SetFullViewport(rt->w, rt->h);
+    efk_->Draw(cl_.Get(), view, proj, dt);
+    rendered_.effekseer = efk_->Live();
+    // its own heaps and state: ours again
+    ID3D12DescriptorHeap* heaps[] = {srv_heap_.Get(), smp_heap_.Get()};
+    cl_->SetDescriptorHeaps(2, heaps);
+    cl_->SetGraphicsRootSignature(root_.Get());
+    binds_ = {};
+    bound_rt_ = bound_ds_ = nullptr;
+    if (efk_->Live()) EffekseerSanitize(*rt);
+}
+
+bool D3D12Backend::FixCopy(Target& rt) {
+    const D3D12_RESOURCE_DESC od = rt.res->GetDesc();
+    if (od.MipLevels != 1 || od.DepthOrArraySize != 1 || od.SampleDesc.Count != 1) return false;
+    if (!efk_fix_ || efk_fix_w_ != rt.w || efk_fix_h_ != rt.h || efk_fix_fmt_ != rt.fmt) {
+        if (efk_fix_) CurrentFrame().garbage.push_back(std::move(efk_fix_));
+        D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+        D3D12_RESOURCE_DESC cd = Texture2DDesc(rt.fmt, od.Width, od.Height);
+        cd.Flags = D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
+        if (FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &cd, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                 IID_PPV_ARGS(&efk_fix_)))) {
+            efk_fix_.Reset();
+            return false;
+        }
+        efk_fix_w_ = rt.w, efk_fix_h_ = rt.h, efk_fix_fmt_ = rt.fmt;
+    }
+    D3D12_RESOURCE_STATES fix_state = D3D12_RESOURCE_STATE_COMMON;
+    Transition(rt.res.Get(), rt.state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    Transition(efk_fix_.Get(), fix_state, D3D12_RESOURCE_STATE_COPY_DEST);
+    cl_->CopyResource(efk_fix_.Get(), rt.res.Get());
+    Transition(efk_fix_.Get(), fix_state, D3D12_RESOURCE_STATE_COMMON);
+    Transition(rt.res.Get(), rt.state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    return true;
+}
+
+// the frame as the upscaler takes it: each pixel held to 0 to 1, a not a number (NaN) or infinite one the mean of its
+// finite neighbours. The upscaler is told its input is that range (colorBuffersHDR off) and writes 8 bits, so nothing
+// above white survives it anyway; but fed the effects' added light many times past white, it rang round each over
+// bright place (the white balls ringed in spikes on explosions), and it spread a NaN into a pure black blob
+void D3D12Backend::UpscaleSanitize(Target& rt) {
+    static const char* const kUpFixHlsl = R"(
+Texture2D<float4> drawn : register(t0);
+float4 vs(uint id : SV_VertexID) : SV_Position {
+    float2 t = float2((id << 1) & 2, id & 2);
+    return float4(t * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+float4 psmain(float4 p : SV_Position) : SV_Target {
+    int2 at = int2(p.xy);
+    float4 c = drawn.Load(int3(at, 0));
+    if (any(!isfinite(c))) {
+        uint w, h;
+        drawn.GetDimensions(w, h);
+        float4 sum = 0;
+        float n = 0;
+        [unroll] for (int y = -2; y <= 2; ++y)
+            [unroll] for (int x = -2; x <= 2; ++x) {
+                float4 s = drawn.Load(int3(clamp(at + int2(x, y), int2(0, 0), int2(w, h) - 1), 0));
+                if (all(isfinite(s))) sum += saturate(s), n += 1;
+            }
+        c = n > 0 ? sum / n : float4(0, 0, 0, 1);
+    }
+    return saturate(c);
+}
+)";
+    const bool fl = rt.fmt == DXGI_FORMAT_R16G16B16A16_FLOAT || rt.fmt == DXGI_FORMAT_R32G32B32A32_FLOAT ||
+                    rt.fmt == DXGI_FORMAT_R11G11B10_FLOAT;
+    if (!up_fmt_logged_) {
+        up_fmt_logged_ = true;
+        LOGR("upscaler: the world's frame is format %d (%s): %s", int(rt.fmt), fl ? "float" : "not float",
+             fl ? "held to 0 to 1 and made finite before the upscaler" : "taken as it is");
+    }
+    if (!fl || !FixCopy(rt)) return;
+    ID3D12Resource* const srcs[3] = {efk_fix_.Get(), nullptr, nullptr};
+    const DXGI_FORMAT fmts[3] = {rt.fmt, kBgra, kBgra};
+    const float p[4] = {};
+    PassN(kUpFixHlsl, "psmain", rt.fmt, View(rt), rt.w, rt.h, srcs, fmts, p, 4, -1);
+}
+
+// what Effekseer drew, made safe before the upscaler reads it: a pixel it left not a number (NaN) or infinite is the
+// scene before it (its background copy), and its light is held to a sane brightness. A NaN (its smoke's soft edge
+// where a puff dips under the water) had come out of the upscaler as a pure black blob on the sea, and a run away
+// brightness as a white ball ringed in spikes. Float frames only: an 8 bit one keeps neither
+void D3D12Backend::EffekseerSanitize(Target& rt) {
+    static const char* const kEfkFixHlsl = R"(
+Texture2D<float4> drawn : register(t0);
+Texture2D<float4> before : register(t1);
+float4 vs(uint id : SV_VertexID) : SV_Position {
+    float2 t = float2((id << 1) & 2, id & 2);
+    return float4(t * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+float4 psmain(float4 p : SV_Position) : SV_Target {
+    float4 c = drawn.Load(int3(p.xy, 0));
+    if (any(!isfinite(c))) {
+        c = before.Load(int3(p.xy, 0));
+        if (any(!isfinite(c))) c = float4(0, 0, 0, 1);
+    }
+    return float4(clamp(c.rgb, 0, 32), c.a);
+}
+)";
+    switch (rt.fmt) {
+    case DXGI_FORMAT_R16G16B16A16_FLOAT: case DXGI_FORMAT_R32G32B32A32_FLOAT: case DXGI_FORMAT_R11G11B10_FLOAT: break;
+    default: return;
+    }
+    if (efk_scene_frame_ != presents_ || !efk_bg_ || efk_bg_fmt_ != rt.fmt || efk_scene_w_ != rt.w || efk_scene_h_ != rt.h)
+        return;
+    if (!FixCopy(rt)) return;
+    ID3D12Resource* const srcs[3] = {efk_fix_.Get(), efk_bg_.Get(), nullptr};
+    const DXGI_FORMAT fmts[3] = {rt.fmt, rt.fmt, kBgra};
+    const float p[4] = {};
+    PassN(kEfkFixHlsl, "psmain", rt.fmt, View(rt), rt.w, rt.h, srcs, fmts, p, 4, -1);
+}
+
+namespace {
+// the grass' HLSL, with defines before it: AS_STAGE or MS_STAGE for the mesh stages, MOTION for the motion pass
+std::string GrassSource(const char* defines = "") {
+    char head[48];
+    std::snprintf(head, sizeof head, "#define WAKE_ROWS %u\n", kWakeRows);
+    return std::string(head) + defines + grass::kHead + airflow::kKernelHlsl + grass::kBody + grass::kField +
+           grass::kDraw;
+}
+// a stage of the mesh pipelines, compiled by DXC alone (Shader Model 6.5): one failing turns the grass off, not the
+// renderer's DXC
+// On a worker (GrassBlobsReady), kept on disk like the renderer's other shaders: a level (a process of its own) loads
+// them rather than compiling them again
+ComPtr<ID3DBlob> GrassDxc(const char* defines, const char* entry, const char* profile) {
+    const std::string src = GrassSource(defines);
+    const uint64_t hash = shader_cache::CompileHash(src, entry, profile);
+    ComPtr<ID3DBlob> blob;
+    if (ID3DBlob* cached = shader_cache::Load(hash, true)) {
+        blob.Attach(cached);
+        return blob;
+    }
+    std::string err;
+    blob.Attach(dxc::Compile(src, entry, profile, err, true));
+    if (blob) shader_cache::Save(hash, true, blob.Get());
+    else LOGW("grass: %s (%s) did not compile: %s", entry, profile, err.c_str());
+    return blob;
+}
+// a pipeline state stream's subobject, aligned as D3D12 reads them
+template <D3D12_PIPELINE_STATE_SUBOBJECT_TYPE T, class V>
+struct alignas(void*) MeshSub {
+    D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type = T;
+    V value{};
+};
+struct MeshStream {
+    MeshSub<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE, ID3D12RootSignature*> root;
+    MeshSub<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_AS, D3D12_SHADER_BYTECODE> as;
+    MeshSub<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS, D3D12_SHADER_BYTECODE> ms;
+    MeshSub<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, D3D12_SHADER_BYTECODE> ps;
+    MeshSub<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, D3D12_BLEND_DESC> blend;
+    MeshSub<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, UINT> sample_mask;
+    MeshSub<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, D3D12_RASTERIZER_DESC> raster;
+    MeshSub<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL, D3D12_DEPTH_STENCIL_DESC> depth;
+    MeshSub<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS, D3D12_RT_FORMAT_ARRAY> rtvs;
+    MeshSub<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, DXGI_FORMAT> dsv;
+    MeshSub<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC, DXGI_SAMPLE_DESC> sample;
+};
+}  // namespace
+
+ComPtr<ID3D12PipelineState> D3D12Backend::MeshPipeline(const D3D12_GRAPHICS_PIPELINE_STATE_DESC& d, ID3DBlob* as,
+                                                       ID3DBlob* ms) {
+    ComPtr<ID3D12Device2> dev2;
+    ComPtr<ID3D12PipelineState> pso;
+    if (!as || !ms || FAILED(dev_.As(&dev2))) return pso;
+    MeshStream s;
+    s.root.value = d.pRootSignature;
+    s.as.value = {as->GetBufferPointer(), as->GetBufferSize()};
+    s.ms.value = {ms->GetBufferPointer(), ms->GetBufferSize()};
+    s.ps.value = d.PS;
+    s.blend.value = d.BlendState;
+    s.sample_mask.value = d.SampleMask;
+    s.raster.value = d.RasterizerState;
+    s.depth.value = d.DepthStencilState;
+    s.rtvs.value.NumRenderTargets = d.NumRenderTargets;
+    for (int i = 0; i < 8; i++) s.rtvs.value.RTFormats[i] = d.RTVFormats[i];
+    s.dsv.value = d.DSVFormat;
+    s.sample.value = d.SampleDesc;
+    D3D12_PIPELINE_STATE_STREAM_DESC sd{sizeof(s), &s};
+    if (FAILED(dev2->CreatePipelineState(&sd, IID_PPV_ARGS(&pso)))) pso.Reset();
+    return pso;
+}
+
+// the grass' root signatures, the field's passes and its buffers, made once. Mesh shaders (tier 1) and DXC are needed
 bool D3D12Backend::GrassInit() {
-    if (grass_cs_ && grass_sig_ && grass_roots_ && grass_args_ && grass_root_) return true;
+    if (grass_clear_cs_ && grass_field_cs_ && grass_valid_cs_ && grass_sclear_cs_ && grass_surf_cs_ && grass_surfw_cs_ &&
+        grass_svalid_cs_ && grass_field_ && grass_best_ && grass_surf_ && grass_surf_tag_ && grass_surf_best_ && grass_root_)
+        return true;
     if (grass_failed_) return false;
     auto fail = [&](const char* why) {
         LOGW("grass: %s: tall grass off", why);
         grass_failed_ = true;
         return false;
     };
+    if (!dxc_ || caps_.mesh_shaders < D3D12_MESH_SHADER_TIER_1)
+        return fail("it needs mesh shaders (Shader Model 6.5, with DXC), which this GPU, driver or setup lacks");
+    GrassBlobsReady();  // the blades' worker started while the field is made here
     auto make_root = [&](const D3D12_ROOT_PARAMETER* p, UINT n, ComPtr<ID3D12RootSignature>& out) {
         D3D12_ROOT_SIGNATURE_DESC rsd{};
         rsd.NumParameters = n;
@@ -9200,83 +12162,189 @@ bool D3D12Backend::GrassInit() {
         return SUCCEEDED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)) &&
                SUCCEEDED(dev_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&out)));
     };
-    // the clumps' pass: b0, the mask at t0, the clumps (u0) and the draw's arguments (u1)
+    // the field's passes: b0, the mask at t0 and the frame's depth at t3, the field (u0), the nearest pixels' keys
+    // (u1), the pass at b1; the surfaces' slots (u2), tags (u3) and keys (u4)
     D3D12_DESCRIPTOR_RANGE mask{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0};
-    D3D12_ROOT_PARAMETER cp[4] = {};
+    D3D12_DESCRIPTOR_RANGE mask_depth[2] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 3, 0, 1}};
+    D3D12_ROOT_PARAMETER cp[8] = {};
     cp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     cp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    cp[1].DescriptorTable.NumDescriptorRanges = 1;
-    cp[1].DescriptorTable.pDescriptorRanges = &mask;
+    cp[1].DescriptorTable.NumDescriptorRanges = 2;
+    cp[1].DescriptorTable.pDescriptorRanges = mask_depth;
     cp[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
     cp[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
     cp[3].Descriptor.ShaderRegister = 1;
-    if (!make_root(cp, 4, grass_cs_root_)) return fail("its compute root signature failed");
-    // the blades: b0, the clumps at t1 and the kind (0 grass, 1 moss) at b1
-    D3D12_ROOT_PARAMETER gp[3] = {};
+    cp[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    cp[4].Constants.ShaderRegister = 1;
+    cp[4].Constants.Num32BitValues = 1;
+    for (UINT u = 2; u <= 4; u++) {
+        cp[3 + u].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+        cp[3 + u].Descriptor.ShaderRegister = u;
+    }
+    if (!make_root(cp, 8, grass_cs_root_)) return fail("its compute root signature failed");
+    // the blades: b0, the field at t1, the kind (0 grass, 1 moss) at b1, the mask at t0 (grass_debug), the surfaces
+    // at t2
+    D3D12_ROOT_PARAMETER gp[5] = {};
     gp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     gp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
     gp[1].Descriptor.ShaderRegister = 1;
-    gp[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
     gp[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     gp[2].Constants.ShaderRegister = 1;
     gp[2].Constants.Num32BitValues = 1;
-    gp[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
-    if (!make_root(gp, 3, grass_root_)) return fail("its root signature failed");
+    gp[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    gp[3].DescriptorTable.NumDescriptorRanges = 1;
+    gp[3].DescriptorTable.pDescriptorRanges = &mask;
+    gp[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    gp[4].Descriptor.ShaderRegister = 2;
+    if (!make_root(gp, 5, grass_root_)) return fail("its root signature failed");
+    const std::string src = GrassSource();
     uint64_t h;
-    ID3DBlob* cs = Compile(GrassSource(), "csmain", "cs_5_0", h);
-    if (!cs) return fail("its clumps' shader did not compile");
-    D3D12_COMPUTE_PIPELINE_STATE_DESC cd{};
-    cd.pRootSignature = grass_cs_root_.Get();
-    cd.CS = {cs->GetBufferPointer(), cs->GetBufferSize()};
-    if (FAILED(dev_->CreateComputePipelineState(&cd, IID_PPV_ARGS(&grass_cs_)))) return fail("its clumps' pipeline failed");
-    D3D12_INDIRECT_ARGUMENT_DESC arg{};
-    arg.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
-    D3D12_COMMAND_SIGNATURE_DESC sd{};
-    sd.ByteStride = sizeof(D3D12_DRAW_ARGUMENTS);
-    sd.NumArgumentDescs = 1;
-    sd.pArgumentDescs = &arg;
-    if (FAILED(dev_->CreateCommandSignature(&sd, nullptr, IID_PPV_ARGS(&grass_sig_)))) return fail("its draw signature failed");
+    for (auto [entry, out] : {std::pair{"csclear", grass_clear_cs_.ReleaseAndGetAddressOf()},
+                               std::pair{"csfield", grass_field_cs_.ReleaseAndGetAddressOf()},
+                               std::pair{"csvalid", grass_valid_cs_.ReleaseAndGetAddressOf()},
+                               std::pair{"cssclear", grass_sclear_cs_.ReleaseAndGetAddressOf()},
+                               std::pair{"cssurf", grass_surf_cs_.ReleaseAndGetAddressOf()},
+                               std::pair{"cssurfw", grass_surfw_cs_.ReleaseAndGetAddressOf()},
+                               std::pair{"cssvalid", grass_svalid_cs_.ReleaseAndGetAddressOf()}}) {
+        ID3DBlob* cs = Compile(src, entry, "cs_5_0", h);
+        if (!cs) return fail("its field's shaders did not compile");
+        D3D12_COMPUTE_PIPELINE_STATE_DESC cd{};
+        cd.pRootSignature = grass_cs_root_.Get();
+        cd.CS = {cs->GetBufferPointer(), cs->GetBufferSize()};
+        if (FAILED(dev_->CreateComputePipelineState(&cd, IID_PPV_ARGS(out))))
+            return fail("its field's pipelines failed");
+    }
+    const uint64_t texels = uint64_t(grass::kFieldN) * grass::kFieldN * grass::kFieldLevels;
     D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
-    D3D12_RESOURCE_DESC rd = BufferDesc(2ull * grass::kCapacity * grass::kRootBytes);  // grass, then moss
-    rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-    D3D12_RESOURCE_DESC ad = BufferDesc(2 * sizeof(D3D12_DRAW_ARGUMENTS));
-    ad.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-    grass_roots_state_ = grass_args_state_ = D3D12_RESOURCE_STATE_COMMON;
-    if (FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, grass_roots_state_, nullptr,
-                                             IID_PPV_ARGS(&grass_roots_))) ||
-        FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &ad, grass_args_state_, nullptr,
-                                             IID_PPV_ARGS(&grass_args_))))
-        return fail("its buffers could not be made");
-    LOGR("grass: tall grass and moss ready (%u clumps of each a frame at most)", grass::kCapacity);
+    D3D12_RESOURCE_DESC fd = BufferDesc(texels * grass::kFieldBytes);
+    fd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    D3D12_RESOURCE_DESC bd = BufferDesc(texels * 4);
+    bd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    grass_field_state_ = grass_best_state_ = D3D12_RESOURCE_STATE_COMMON;
+    D3D12_RESOURCE_DESC sd = BufferDesc(uint64_t(grass::kSurfSlots) * grass::kSurfBytes);
+    sd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    D3D12_RESOURCE_DESC td = BufferDesc(uint64_t(grass::kSurfSlots) * 4);
+    td.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    grass_surf_state_ = grass_surf_tag_state_ = grass_surf_best_state_ = D3D12_RESOURCE_STATE_COMMON;
+    if (FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &fd, grass_field_state_, nullptr,
+                                             IID_PPV_ARGS(&grass_field_))) ||
+        FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, grass_best_state_, nullptr,
+                                             IID_PPV_ARGS(&grass_best_))) ||
+        FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &sd, grass_surf_state_, nullptr,
+                                             IID_PPV_ARGS(&grass_surf_))) ||
+        FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, grass_surf_tag_state_, nullptr,
+                                             IID_PPV_ARGS(&grass_surf_tag_))) ||
+        FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, grass_surf_best_state_, nullptr,
+                                             IID_PPV_ARGS(&grass_surf_best_))))
+        return fail("its field could not be made");
+    grass_field_reset_ = true;
+    LOGR("grass: mesh shader grass and moss ready (a field of the ground of %u levels of %ux%u, %.0f MB; %u surface "
+         "cells for walls, cliffs and overhangs, %.0f MB)",
+         grass::kFieldLevels, grass::kFieldN, grass::kFieldN, double(texels * (grass::kFieldBytes + 4)) / 1048576.0,
+         grass::kSurfSlots, double(uint64_t(grass::kSurfSlots) * (grass::kSurfBytes + 8)) / 1048576.0);
     return true;
 }
 
-ID3D12PipelineState* D3D12Backend::GrassPipeline(DXGI_FORMAT fmt) {
-    auto& slot = grass_psos_[uint32_t(fmt)];
-    if (slot) return slot.Get();
-    ID3DBlob *vs, *ps;
-    const std::string src = GrassSource();
-    CompileVsPs(src.c_str(), "psmain", vs, ps);
-    if (!vs || !ps) {
-        LOGW("grass: the blades' shaders did not compile: tall grass off");
-        grass_failed_ = true;
-        return nullptr;
+// the blades in two passes: their solid part (psmain: covered at least half) opaque, depth written; then their soft
+// edges and faint tips (psedge) blended over it, depth tested and not written
+// the blades' stages (a few hundred ms of DXC the first time) on a worker, started with the grass: until they are in,
+// no blades rather than a frame held up
+bool D3D12Backend::GrassBlobsReady() {
+    if (grass_blobs_ready_) return !grass_failed_;
+    if (!grass_job_.valid()) {
+        grass_job_ = std::async(std::launch::async, [] {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            auto t0 = std::chrono::steady_clock::now();
+            std::array<ComPtr<ID3DBlob>, kGrassBlobs> b;
+            b[0] = GrassDxc("#define AS_STAGE 1\n", "asmain", "as_6_5");
+            b[1] = GrassDxc("#define MS_STAGE 1\n", "msmain", "ms_6_5");
+            b[2] = GrassDxc("", "psmain", "ps_6_5");
+            b[3] = GrassDxc("", "psedge", "ps_6_5");
+            b[4] = GrassDxc("#define MS_STAGE 1\n#define MOTION 1\n", "msmain", "ms_6_5");
+            b[5] = GrassDxc("#define MOTION 1\n", "psmotion", "ps_6_5");
+            b[6] = GrassDxc("#define AS_STAGE 1\n#define SURF 1\n", "asmain", "as_6_5");
+            b[7] = GrassDxc("#define MS_STAGE 1\n#define SURF 1\n", "msmain", "ms_6_5");
+            b[8] = GrassDxc("#define MS_STAGE 1\n#define SURF 1\n#define MOTION 1\n", "msmain", "ms_6_5");
+            LOGR("grass: the blades' shaders ready in %.0f ms (on a worker)",
+                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            return b;
+        });
     }
-    D3D12_GRAPHICS_PIPELINE_STATE_DESC d = FullScreenPipelineDesc(vs, ps, fmt);
+    if (grass_job_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
+    grass_blobs_ = grass_job_.get();
+    grass_blobs_ready_ = true;
+    if (!grass_blobs_[0] || !grass_blobs_[1] || !grass_blobs_[2] || !grass_blobs_[3] || !grass_blobs_[6] ||
+        !grass_blobs_[7]) {
+        LOGW("grass: the blades' mesh shaders did not compile: tall grass off");
+        grass_failed_ = true;
+    }
+    return !grass_failed_;
+}
+
+ID3D12PipelineState* D3D12Backend::GrassPipeline(DXGI_FORMAT fmt, bool edges, bool surfaces) {
+    auto& slot = grass_psos_[uint32_t(fmt) | (edges ? 0x10000u : 0u) | (surfaces ? 0x20000u : 0u)];
+    if (slot) return slot.Get();
+    if (!GrassBlobsReady()) return nullptr;
+    ID3DBlob* as = grass_blobs_[surfaces ? 6 : 0].Get();
+    ID3DBlob* ms = grass_blobs_[surfaces ? 7 : 1].Get();
+    ID3DBlob* ps = grass_blobs_[edges ? 3 : 2].Get();
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC d = FullScreenPipelineDesc(ps, ps, fmt);
     d.pRootSignature = grass_root_.Get();
     // the colour alone: the target's alpha stays the ground's
     d.BlendState.RenderTarget[0].RenderTargetWriteMask =
         D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE;
+    // the second target: the blades' flag (GrassFlagView), blended like the colour at the edges
+    d.NumRenderTargets = 2;
+    d.RTVFormats[1] = kGrassFlagFormat;
+    d.BlendState.IndependentBlendEnable = TRUE;
+    d.BlendState.RenderTarget[1].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    if (edges) {
+        for (int k = 0; k < 2; k++) {
+            D3D12_RENDER_TARGET_BLEND_DESC& bl = d.BlendState.RenderTarget[k];
+            bl.BlendEnable = TRUE;
+            bl.LogicOpEnable = FALSE;
+            bl.SrcBlend = D3D12_BLEND_SRC_ALPHA, bl.DestBlend = D3D12_BLEND_INV_SRC_ALPHA, bl.BlendOp = D3D12_BLEND_OP_ADD;
+            bl.SrcBlendAlpha = D3D12_BLEND_ZERO, bl.DestBlendAlpha = D3D12_BLEND_ONE, bl.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+        }
+        // the flag's coverage: the union of the edges over it
+        d.BlendState.RenderTarget[1].SrcBlendAlpha = D3D12_BLEND_ONE;
+        d.BlendState.RenderTarget[1].DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+    }
     d.DepthStencilState.DepthEnable = TRUE;
-    d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+    d.DepthStencilState.DepthWriteMask = edges ? D3D12_DEPTH_WRITE_MASK_ZERO : D3D12_DEPTH_WRITE_MASK_ALL;
     d.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER;  // the frame's depth is reversed
     d.DSVFormat = kDepthFormat;
-    if (FAILED(dev_->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&slot)))) {
-        LOGW("grass: the blades' pipeline failed: tall grass off");
+    slot = MeshPipeline(d, as, ms);
+    if (!slot) {
+        LOGW("grass: the blades' mesh pipeline failed: tall grass off");
         grass_failed_ = true;
         return nullptr;
     }
     return slot.Get();
+}
+
+void D3D12Backend::GrassDispatch(D3D12_GPU_VIRTUAL_ADDRESS cb, bool grass, bool moss, uint32_t grass_top,
+                                 uint32_t moss_top, ID3D12PipelineState* rings, ID3D12PipelineState* surfs) {
+    ComPtr<ID3D12GraphicsCommandList6> cl6;
+    if (FAILED(cl_.As(&cl6))) return;
+    cl_->SetGraphicsRootConstantBufferView(0, cb);
+    cl_->SetGraphicsRootShaderResourceView(1, grass_field_->GetGPUVirtualAddress());
+    cl_->SetGraphicsRootShaderResourceView(4, grass_surf_->GetGPUVirtualAddress());
+    // each ring's square of patches, a thread each (the ring's level the group's y); the surfaces' slots, a thread
+    // each
+    const uint32_t side = 2 * grass::kRing;
+    const uint32_t groups = (side * side + grass::kPatchGroup - 1) / grass::kPatchGroup;
+    const uint32_t surf_groups = grass::kSurfSlots / grass::kPatchGroup;
+    for (uint32_t kind : {1u, 0u}) {
+        if (!(kind ? moss : grass)) continue;
+        cl_->SetGraphicsRoot32BitConstant(2, kind, 0);
+        cl_->SetPipelineState(rings);
+        cl6->DispatchMesh(groups, (kind ? moss_top : grass_top) + 1, 1);
+        if (surfs) {
+            cl_->SetPipelineState(surfs);
+            cl6->DispatchMesh(surf_groups, 1, 1);
+        }
+    }
 }
 
 // the wind, stepped once a frame (gpu/wind.h): the level's Weather entity (read again every second), the sea's wind,
@@ -9302,7 +12370,18 @@ void D3D12Backend::WindTick() {
         if (first || ++wind_seed_frames_ > 120) wind_seed_ = seed;
     }
     const float sky = weather_init_ ? weather_.wind : float(app::Get().water_wind);
-    wind_.Update(std::fmod(anim_seconds_, 6283.185307179586), level_wind_, sky, wind_seed_);
+    const app::Settings& ws = app::Get();
+    wind_.Update(std::fmod(anim_seconds_, 6283.185307179586), level_wind_, sky, wind_seed_, float(ws.wind_strength) * 0.01f,
+                 float(ws.wind_variation) * 0.01f, float(ws.wind_gusts) * 0.01f);
+    // the wind's direction on screen (the trees sway along it), from the last camera known
+    {
+        float cvp[16], cinv[16], ceye[3], right[3], up[3], fwd[3];
+        if (WorldCamera(cvp, cinv, ceye)) {
+            CameraBasis(cinv, ceye, right, up, fwd);
+            wind_screen_[0] = wind_.Dir()[0] * right[0] + wind_.Dir()[1] * right[2];
+            wind_screen_[1] = wind_.Dir()[0] * up[0] + wind_.Dir()[1] * up[2];
+        }
+    }
     const double now = anim_seconds_;
     // the explosions: each shock (0.7 s) kept as a blast for 4 s, by its birth on the animation clock
     for (const Shock& sk : shocks_) {
@@ -9334,20 +12413,24 @@ void D3D12Backend::WindTick() {
     }
 }
 
-// after the world, before the ray traced shadows and the upscale: the clumps from the mask, then their blades
+// after the world, before the ray traced shadows and the upscale: the mask into the world field, then the blades from
+// the field by mesh shaders (grass_blades.h)
 void D3D12Backend::GrassApply() {
     SpanScope span_{this, "grass"};
     grass_frame_.applied = true;
     const app::Settings& st = app::Get();
-    if (!st.ground_cover || !(st.grass_blades || st.moss_blades) || !grass_tex_ || grass_failed_) return;
+    if (!st.ground_cover || !(st.grass_blades || st.moss_blades) || !grass_tex_ || !grass_flag_ || grass_failed_) return;
     Target* rt = FindTarget(grass_frame_.rt, false);
     Target* ds = FindTarget(grass_frame_.zs, true);
     if (!rt || !ds || !rt->res || !ds->res || rt->w != grass_w_ || rt->h != grass_h_ || ds->w != rt->w || ds->h != rt->h)
         return;
     float vp[16], inv[16], eye[3];
     if (!WorldCamera(vp, inv, eye) || !GrassInit()) return;
-    ID3D12PipelineState* pso = GrassPipeline(rt->fmt);
-    if (!pso) return;
+    ID3D12PipelineState* pso = GrassPipeline(rt->fmt, false);
+    ID3D12PipelineState* pso_edges = pso ? GrassPipeline(rt->fmt, true) : nullptr;
+    ID3D12PipelineState* spso = pso_edges ? GrassPipeline(rt->fmt, false, true) : nullptr;
+    ID3D12PipelineState* spso_edges = spso ? GrassPipeline(rt->fmt, true, true) : nullptr;
+    if (!pso || !pso_edges || !spso || !spso_edges) return;
     // a pixel's angle: one pixel up from the screen's middle
     auto unproject = [&](float x, float y, float out[3]) {
         float hv[4] = {x, y, 0.5f, 1};
@@ -9361,17 +12444,59 @@ void D3D12Backend::GrassApply() {
     float span = 0, depth = 0;
     for (int c = 0; c < 3; c++) span += (cy[c] - c0[c]) * (cy[c] - c0[c]), depth += (c0[c] - eye[c]) * (c0[c] - eye[c]);
     if (!(depth > 1e-8f) || !(span > 0)) return;
+    grass_timer_.Begin(cl_.Get(), uint32_t(frame_));
+    grass_timed_ = true;
+    TimerEnd time_grass{grass_timer_, cl_.Get()};
     const float pixel = std::sqrt(span / depth);
-    // a block a thread: 6 pixels at 1080, fewer threads at a lower render size
-    const uint32_t S = std::max(5u, (rt->h * 6 + 540) / 1080);  // 6 at 1080: the finer grids reach further
-    const uint32_t gw = (rt->w + S - 1) / S, gh = (rt->h + S - 1) / S;
-    // a kind is off when its clumps are 0 (kindc .w): the clumps' pass skips it
-    // density: blades (leaves) a clump up to 200%, past it the clumps closer together (the cell shrinks as the root)
+    // the load guard: the latest measured grass time (a few frames old). Long for a while: a step down (fewer blades,
+    // nearer); very long once (a frame near the driver's timeout): straight to the least; short enough that the step
+    // above would still fit for 5 s: a step back up
+    static constexpr float kGrassLoads[] = {1.0f, 0.7f, 0.5f, 0.35f, 0.25f, 0.18f, 0.12f};
+    static constexpr uint32_t kGrassSteps = uint32_t(std::size(kGrassLoads));
+    static constexpr float kGrassBudget = 8.0f, kGrassPanic = 40.0f;
+    if (grass_timer_.Count() != grass_seen_) {
+        grass_seen_ = grass_timer_.Count();
+        const float ms = grass_timer_.LastMs();
+        grass_worst_ms_ = std::max(grass_worst_ms_, ms);
+        const uint32_t was = grass_step_;
+        if (ms > kGrassPanic) grass_step_ = kGrassSteps - 1;
+        else if (ms > kGrassBudget) {
+            grass_under_ = 0;
+            if (++grass_over_ >= 8 && grass_step_ + 1 < kGrassSteps) grass_step_++, grass_over_ = 0;
+        } else {
+            grass_over_ = 0;
+            const bool fits = grass_step_ > 0 &&
+                              ms * kGrassLoads[grass_step_ - 1] / kGrassLoads[grass_step_] < kGrassBudget * 0.7f;
+            if (fits && ++grass_under_ >= 300) grass_step_--, grass_under_ = 0;
+            else if (!fits) grass_under_ = 0;
+        }
+        if (grass_step_ > was) {
+            grass_cuts_++;
+            if (grass_load_log_ + 600 < presents_ || grass_step_ == kGrassSteps - 1) {
+                grass_load_log_ = presents_;
+                LOGW("grass: %.1f ms of GPU time (worst %.1f): blades cut to %.0f%% of the settings' to keep the GPU "
+                     "from hanging (%u cuts so far)", ms, grass_worst_ms_, kGrassLoads[grass_step_] * 100.0f,
+                     grass_cuts_);
+            }
+        }
+    }
+    const float load = kGrassLoads[grass_step_];
+    // the base cells (24 blades a cell's area, grass_blades.h BladeAt), finer with the density: grass about 60 blades
+    // a square unit at 100%, moss about 600 leaves
     const uint32_t gd = std::clamp(st.grass_density, 25u, 800u), md = std::clamp(st.moss_density, 25u, 800u);
-    const uint32_t blades = st.grass_blades ? std::clamp((12u * std::min(gd, 200u) + 50) / 100, 3u, 24u) : 0u;
-    const uint32_t leaves = st.moss_blades ? std::clamp((20u * std::min(md, 200u) + 50) / 100, 4u, 40u) : 0u;
-    const float grass_cell = 0.32f / std::sqrt(std::max(1.0f, float(gd) / 200.0f));
-    const float moss_cell = 0.12f / std::sqrt(std::max(1.0f, float(md) / 200.0f));
+    const float grass_cell = 0.63f / std::sqrt(std::max(float(gd) * load, 25.0f) / 100.0f);
+    const float moss_cell = 0.2f / std::sqrt(std::max(float(md) * load, 25.0f) / 100.0f);
+    const float reach = std::sqrt(load);
+    const float grass_far = std::max(float(std::clamp(st.grass_distance, 40u, 10000u)) * reach, 40.0f);
+    const float moss_far = std::max(float(std::clamp(st.moss_distance, 10u, 10000u)) * reach, 10.0f);
+    // the rings each kind needs: the top one's square reaches past the farthest blade
+    auto top_ring = [](float cell, float range) {
+        uint32_t L = 0;
+        while (L + 1 < grass::kMaxRings && float(grass::kRing) * cell * std::exp2(float(L)) < range * 1.05f) L++;
+        return L;
+    };
+    const uint32_t grass_top = top_ring(grass_cell, grass_far), moss_top = top_ring(moss_cell, moss_far);
+    const bool grass_on = st.grass_blades, moss_on = st.moss_blades;
     const float sway = float(st.foliage_sway) * 0.01f;
     WindTick();
     const double t = std::fmod(anim_seconds_, 6283.185307179586);
@@ -9384,19 +12509,22 @@ void D3D12Backend::GrassApply() {
     std::memcpy(p + 16, inv, sizeof(inv));
     p[32] = eye[0], p[33] = eye[1], p[34] = eye[2], p[35] = float(t);
     p[36] = float(rt->w), p[37] = float(rt->h), p[38] = 1.0f / float(rt->w), p[39] = 1.0f / float(rt->h);
-    p[40] = float(S), p[41] = float(gw), p[42] = float(gh), p[43] = float(grass::kCapacity);
-    // kindc: the nearest clumps' cell (metres), the height scale, the farthest clump, blades (leaves) a clump
+    p[40] = grass::kFieldTexel, p[41] = float(grass::kFieldN), p[42] = float(grass::kFieldLevels);
+    p[43] = float(std::clamp(st.grass_coverage, 50u, 300u)) * 0.01f;
+    // kindc: the base cell, the height scale, the farthest blade, on
     p[44] = grass_cell, p[45] = float(std::clamp(st.grass_height, 25u, 1500u)) * 0.01f;
-    p[46] = float(std::clamp(st.grass_distance, 40u, 1000u)), p[47] = float(blades);
+    p[46] = grass_far, p[47] = grass_on ? 1.0f : 0.0f;
     p[48] = moss_cell, p[49] = float(std::clamp(st.moss_height, 25u, 1500u)) * 0.01f;
-    p[50] = float(std::clamp(st.moss_distance, 10u, 500u)), p[51] = float(leaves);
+    p[50] = moss_far, p[51] = moss_on ? 1.0f : 0.0f;
     // windc, wind2: the direction, the speed, the sway; the gusts' fronts' speed, a pixel's angle, the blasts
     p[52] = wind_.Dir()[0], p[53] = wind_.Dir()[1], p[54] = wind_.Speed(), p[55] = sway;
-    p[56] = std::max(4.0f, wind_.Speed() * 1.6f), p[57] = pixel, p[58] = float(grass_blasts_.size());
+    p[56] = std::max(4.0f, wind_.Speed() * 1.6f), p[57] = pixel, p[58] = float(grass_blasts_.size()), p[59] = wind_.Variation();
     if (up_ratio_ > 0 && !up_frame_.applied) p[60] = jitter_clip_[0], p[61] = jitter_clip_[1];
+    // jit.zw: the blades' and the leaves' thickness
+    p[62] = float(std::clamp(st.grass_width, 25u, 1000u)) * 0.01f, p[63] = float(std::clamp(st.moss_width, 25u, 1000u)) * 0.01f;
     for (int i = 0; i < WindModel::kGusts; i++) {
         const WindModel::Gust& g = wind_.Gusts()[i];
-        p[64 + i * 4] = g.start, p[65 + i * 4] = g.duration, p[66 + i * 4] = g.power;
+        p[64 + i * 4] = g.start, p[65 + i * 4] = g.duration, p[66 + i * 4] = g.power, p[67 + i * 4] = g.angle;
     }
     for (size_t i = 0; i < grass_blasts_.size(); i++) {
         const GrassBlast& gb = grass_blasts_[i];
@@ -9409,92 +12537,188 @@ void D3D12Backend::GrassApply() {
     std::memcpy(p + 140, prev_ok ? grass_prev_vp_ : vp, sizeof(vp));
     for (int c = 0; c < 3; c++) p[156 + c] = prev_ok ? grass_prev_eye_[c] : eye[c];
     p[159] = prev_ok ? float(now - grass_prev_time_) : 0.0f;
+    // rings: a ring's half side, the kinds' top rings, the thinning's start in base cells
+    p[160] = float(grass::kRing), p[161] = float(grass_top), p[162] = float(moss_top), p[163] = float(grass::kKeep);
+    // fadec: under an upscaler a fading blade dithers (its edge pass is not drawn), the frame for the dither
+    p[164] = up_ratio_ > 0 && !up_frame_.applied ? 1.0f : 0.0f, p[165] = float(presents_ % 64);
+    // surfc: the frame (24 bits, the surfaces' ages), 1 when they are emptied (with the field)
+    p[168] = float(presents_ & 0xFFFFFFu), p[169] = grass_field_reset_ ? 1.0f : 0.0f;
     std::memcpy(grass_prev_vp_, vp, sizeof(vp));
     std::memcpy(grass_prev_eye_, eye, sizeof(eye));
     grass_prev_time_ = now;
     grass_prev_present_ = presents_;
     if (st.effect_wake && wake_frame_ == presents_ + 1 && wake_camera_ok_)
         std::memcpy(p + grass::kHeadRows * 4, wake_c_, sizeof(wake_c_));
-    // the mask for the clumps' pass
-    uint32_t slot = AllocSrvSlots(1);
+    // a jump of the camera (a new level, a cut): the field starts again
+    float jump = 0;
+    for (int c = 0; c < 3; c++) jump += (eye[c] - grass_field_eye_[c]) * (eye[c] - grass_field_eye_[c]);
+    if (jump > 400.0f * 400.0f) grass_field_reset_ = true;
+    std::memcpy(grass_field_eye_, eye, sizeof(eye));
+    // the mask for the field's pass (and grass_debug), the frame's depth for its check
+    uint32_t slot = AllocSrvSlots(2);
     D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
     sv.Format = grass::kMaskFormat;
     sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
     sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     sv.Texture2D.MipLevels = 1;
     dev_->CreateShaderResourceView(grass_tex_.Get(), &sv, Cpu(srv_heap_.Get(), slot, srv_inc_));
-    // the draws' arguments: each kind's vertices, no clumps yet
-    Transition(grass_args_.Get(), grass_args_state_, D3D12_RESOURCE_STATE_COPY_DEST);
-    Alloc a0 = Upload(2 * sizeof(D3D12_DRAW_ARGUMENTS), 16);
-    const D3D12_DRAW_ARGUMENTS init[2] = {{blades * grass::kVertsPerBlade, 0, 0, 0}, {leaves * grass::kVertsPerBlade, 0, 0, 0}};
-    std::memcpy(a0.cpu, init, sizeof(init));
-    cl_->CopyBufferRegion(grass_args_.Get(), 0, a0.res, a0.off, sizeof(init));
-    Transition(grass_args_.Get(), grass_args_state_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    Transition(grass_roots_.Get(), grass_roots_state_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    sv.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
+    dev_->CreateShaderResourceView(ds->res.Get(), &sv, Cpu(srv_heap_.Get(), slot + 1, srv_inc_));
+    Transition(ds->res.Get(), ds->state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    // the field: the keys reset (and the field emptied on a reset), the nearest pixel to each texel's centre found,
+    // then that pixel writing it
+    Transition(grass_field_.Get(), grass_field_state_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    Transition(grass_best_.Get(), grass_best_state_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    Transition(grass_surf_.Get(), grass_surf_state_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    Transition(grass_surf_tag_.Get(), grass_surf_tag_state_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    Transition(grass_surf_best_.Get(), grass_surf_best_state_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     Transition(grass_tex_.Get(), grass_state_, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    auto uav_barrier = [&] {
+        D3D12_RESOURCE_BARRIER b[5] = {};
+        ID3D12Resource* r[5] = {grass_field_.Get(), grass_best_.Get(), grass_surf_.Get(), grass_surf_tag_.Get(),
+                                grass_surf_best_.Get()};
+        for (int k = 0; k < 5; k++) b[k].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV, b[k].UAV.pResource = r[k];
+        cl_->ResourceBarrier(5, b);
+    };
     cl_->SetComputeRootSignature(grass_cs_root_.Get());
-    cl_->SetPipelineState(grass_cs_.Get());
     cl_->SetComputeRootConstantBufferView(0, cb.gpu);
     cl_->SetComputeRootDescriptorTable(1, Gpu(srv_heap_.Get(), slot, srv_inc_));
-    cl_->SetComputeRootUnorderedAccessView(2, grass_roots_->GetGPUVirtualAddress());
-    cl_->SetComputeRootUnorderedAccessView(3, grass_args_->GetGPUVirtualAddress());
-    cl_->Dispatch((gw + 7) / 8, (gh + 7) / 8, 1);
-    Transition(grass_roots_.Get(), grass_roots_state_, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    Transition(grass_args_.Get(), grass_args_state_, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+    cl_->SetComputeRootUnorderedAccessView(2, grass_field_->GetGPUVirtualAddress());
+    cl_->SetComputeRootUnorderedAccessView(3, grass_best_->GetGPUVirtualAddress());
+    cl_->SetComputeRootUnorderedAccessView(5, grass_surf_->GetGPUVirtualAddress());
+    cl_->SetComputeRootUnorderedAccessView(6, grass_surf_tag_->GetGPUVirtualAddress());
+    cl_->SetComputeRootUnorderedAccessView(7, grass_surf_best_->GetGPUVirtualAddress());
+    const uint32_t texels = grass::kFieldN * grass::kFieldN * grass::kFieldLevels;
+    cl_->SetComputeRoot32BitConstant(4, grass_field_reset_ ? 1u : 0u, 0);
+    cl_->SetPipelineState(grass_clear_cs_.Get());
+    cl_->Dispatch((texels + 63) / 64, 1, 1);
+    // the surfaces' keys reset, their stale cells emptied (all on a reset: surfc.y)
+    cl_->SetPipelineState(grass_sclear_cs_.Get());
+    cl_->Dispatch(grass::kSurfSlots / 64, 1, 1);
+    grass_field_reset_ = false;
+    uav_barrier();
+    cl_->SetPipelineState(grass_field_cs_.Get());
+    for (uint32_t pass : {0u, 1u}) {
+        cl_->SetComputeRoot32BitConstant(4, pass, 0);
+        cl_->Dispatch((rt->w + 7) / 8, (rt->h + 7) / 8, 1);
+        uav_barrier();
+    }
+    // the surfaces: each cell's nearest pixel found (a pass a pixel), then each slot written from it (a pass a slot;
+    // grass_blades.h cssurf, cssurfw)
+    cl_->SetPipelineState(grass_surf_cs_.Get());
+    cl_->Dispatch((rt->w + 7) / 8, (rt->h + 7) / 8, 1);
+    uav_barrier();
+    cl_->SetPipelineState(grass_surfw_cs_.Get());
+    cl_->Dispatch(grass::kSurfSlots / 64, 1, 1);
+    uav_barrier();
+    // the field checked against what the frame shows: ground seen through is emptied (grass_blades.h csvalid), the
+    // surfaces too (cssvalid)
+    cl_->SetPipelineState(grass_valid_cs_.Get());
+    cl_->Dispatch((texels + 63) / 64, 1, 1);
+    cl_->SetPipelineState(grass_svalid_cs_.Get());
+    cl_->Dispatch(grass::kSurfSlots / 64, 1, 1);
+    uav_barrier();
+    Transition(grass_field_.Get(), grass_field_state_, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+    Transition(grass_surf_.Get(), grass_surf_state_, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
     // the blades and leaves, depth tested and written into the world: moss first, under the grass
     Transition(rt->res.Get(), rt->state, D3D12_RESOURCE_STATE_RENDER_TARGET);
     Transition(ds->res.Get(), ds->state, D3D12_RESOURCE_STATE_DEPTH_WRITE);
-    D3D12_CPU_DESCRIPTOR_HANDLE rh = View(*rt);
+    Transition(grass_flag_.Get(), grass_flag_state_, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    D3D12_CPU_DESCRIPTOR_HANDLE rh[2] = {View(*rt), Cpu(rtv_heap_.Get(), kGrassFlagRtv, rtv_inc_)};
     D3D12_CPU_DESCRIPTOR_HANDLE dh = Cpu(dsv_heap_.Get(), ds->view, dsv_inc_);
-    cl_->OMSetRenderTargets(1, &rh, FALSE, &dh);
+    const float zero[4] = {0, 0, 0, 0};
+    cl_->ClearRenderTargetView(rh[1], zero, 0, nullptr);
+    cl_->OMSetRenderTargets(2, rh, FALSE, &dh);
     SetFullViewport(rt->w, rt->h);
     cl_->SetGraphicsRootSignature(grass_root_.Get());
-    cl_->SetPipelineState(pso);
-    cl_->SetGraphicsRootConstantBufferView(0, cb.gpu);
-    cl_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    for (uint32_t kind : {1u, 0u}) {
-        if (!(kind ? leaves : blades)) continue;
-        cl_->SetGraphicsRoot32BitConstant(2, kind, 0);
-        cl_->SetGraphicsRootShaderResourceView(
-            1, grass_roots_->GetGPUVirtualAddress() + uint64_t(kind) * grass::kCapacity * grass::kRootBytes);
-        cl_->ExecuteIndirect(grass_sig_.Get(), 1, grass_args_.Get(), kind * sizeof(D3D12_DRAW_ARGUMENTS), nullptr, 0);
+    cl_->SetGraphicsRootDescriptorTable(3, Gpu(srv_heap_.Get(), slot, srv_inc_));
+    // solid, then the soft edges over it. Not under an upscaler: it smooths the edges itself from the frames' jitter,
+    // and the edges blended in shimmered in its history
+    const bool upscaling = up_ratio_ > 0 && !up_frame_.applied;
+    for (int pass = 0; pass < 2; pass++) {
+        if (upscaling && pass == 1) continue;
+        GrassDispatch(cb.gpu, grass_on, moss_on, grass_top, moss_top, pass ? pso_edges : pso, pass ? spso_edges : spso);
+    }
+    // grass_debug: the field over the world (grass_blades.h psdebug)
+    if (st.grass_debug && !grass_debug_failed_) {
+        if (!grass_debug_pso_) {
+            uint64_t hv, hp;
+            const std::string src = GrassSource();
+            ID3DBlob* vs = Compile(src, "vsdebug", "vs_5_0", hv);
+            ID3DBlob* ps = Compile(src, "psdebug", "ps_5_0", hp);
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
+            if (vs && ps) {
+                d = FullScreenPipelineDesc(vs, ps, rt->fmt);
+                d.pRootSignature = grass_root_.Get();
+                D3D12_RENDER_TARGET_BLEND_DESC& bl = d.BlendState.RenderTarget[0];
+                bl.BlendEnable = TRUE;
+                bl.SrcBlend = D3D12_BLEND_SRC_ALPHA, bl.DestBlend = D3D12_BLEND_INV_SRC_ALPHA, bl.BlendOp = D3D12_BLEND_OP_ADD;
+                bl.SrcBlendAlpha = D3D12_BLEND_ZERO, bl.DestBlendAlpha = D3D12_BLEND_ONE, bl.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+                bl.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE;
+            }
+            if (!vs || !ps || FAILED(dev_->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&grass_debug_pso_)))) {
+                LOGW("grass: the field's debug view failed");
+                grass_debug_failed_ = true;
+            }
+        }
+        if (grass_debug_pso_) {
+            cl_->OMSetRenderTargets(1, &rh[0], FALSE, nullptr);
+            cl_->SetPipelineState(grass_debug_pso_.Get());
+            cl_->SetGraphicsRootConstantBufferView(0, cb.gpu);
+            cl_->SetGraphicsRootShaderResourceView(1, grass_field_->GetGPUVirtualAddress());
+            cl_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            cl_->DrawInstanced(3, 1, 0, 0);
+        }
     }
     rendered_.grass = true;
-    grass_motion_ = {presents_, cb.gpu, ds->res.Get(), blades, leaves};
+    grass_flag_frame_ = frame_;
+    grass_motion_ = {presents_, cb.gpu, ds->res.Get(), grass_on, moss_on, grass_top, moss_top, slot};
     // the console path binds everything again
     cl_->SetGraphicsRootSignature(root_.Get());
     binds_ = {};
     bound_rt_ = bound_ds_ = nullptr;
 }
 
-// the blades' motion (grass_blades.h vsmotion/psmotion) over the camera's, into the upscalers' motion target at w x h:
-// the frame's grass drawn again, depth tested against itself (a little bias: another shader's arithmetic) and not
-// written
+void D3D12Backend::GrassFlagView(D3D12_CPU_DESCRIPTOR_HANDLE cpu, uint32_t w, uint32_t h) {
+    const bool have = grass_flag_ && grass_flag_frame_ == frame_ && grass_w_ == w && grass_h_ == h;
+    if (have) Transition(grass_flag_.Get(), grass_flag_state_, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
+    sv.Format = kGrassFlagFormat;
+    sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    sv.Texture2D.MipLevels = 1;
+    dev_->CreateShaderResourceView(have ? grass_flag_.Get() : nullptr, &sv, cpu);
+}
+
+// the blades' motion (grass_blades.h msmain with MOTION, psmotion) over the camera's, into the upscalers' motion
+// target at w x h: the frame's grass drawn again, depth tested against itself (a little bias) and not written
 void D3D12Backend::GrassMotion(Target& ds, D3D12_CPU_DESCRIPTOR_HANDLE rtv, uint32_t w, uint32_t h) {
     if (grass_motion_.frame != presents_ || grass_motion_.depth != ds.res.Get() || ds.w != w || ds.h != h ||
-        grass_failed_ || grass_motion_failed_ || !grass_root_)
+        grass_failed_ || grass_motion_failed_ || !grass_root_ || !grass_field_)
         return;
     grass_motion_.frame = ~0ull;
     if (!grass_motion_pso_) {
-        const std::string src = GrassSource();
-        uint64_t hv, hp;
-        ID3DBlob* vs = Compile(src, "vsmotion", "vs_5_0", hv);
-        ID3DBlob* ps = Compile(src, "psmotion", "ps_5_0", hp);
-        if (!vs || !ps) {
-            LOGW("grass: the motion pass did not compile: the blades' sway is left out of the upscaler's motion");
-            grass_motion_failed_ = true;
-            return;
+        // the stages the blades' worker compiled with theirs (GrassBlobsReady: in before any blades are drawn)
+        if (!grass_blobs_ready_) return;
+        ID3DBlob* as = grass_blobs_[0].Get();
+        ID3DBlob* ms = grass_blobs_[4].Get();
+        ID3DBlob* ps = grass_blobs_[5].Get();
+        if (as && ms && ps) {
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC d = FullScreenPipelineDesc(ps, ps, DXGI_FORMAT_R16G16_FLOAT);
+            d.pRootSignature = grass_root_.Get();
+            d.DepthStencilState.DepthEnable = TRUE;
+            d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+            d.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;  // reversed
+            d.RasterizerState.DepthBias = 16;
+            d.RasterizerState.SlopeScaledDepthBias = 0.5f;
+            d.DSVFormat = kDepthFormat;
+            grass_motion_pso_ = MeshPipeline(d, as, ms);
+            // the surfaces' blades' too (none of theirs in the motion when it cannot be made)
+            if (grass_blobs_[6] && grass_blobs_[8])
+                grass_motion_surf_pso_ = MeshPipeline(d, grass_blobs_[6].Get(), grass_blobs_[8].Get());
         }
-        D3D12_GRAPHICS_PIPELINE_STATE_DESC d = FullScreenPipelineDesc(vs, ps, DXGI_FORMAT_R16G16_FLOAT);
-        d.pRootSignature = grass_root_.Get();
-        d.DepthStencilState.DepthEnable = TRUE;
-        d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
-        d.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;  // reversed
-        d.RasterizerState.DepthBias = 16;
-        d.RasterizerState.SlopeScaledDepthBias = 0.5f;
-        d.DSVFormat = kDepthFormat;
-        if (FAILED(dev_->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&grass_motion_pso_)))) {
-            LOGW("grass: the motion pass's pipeline failed: the blades' sway is left out of the upscaler's motion");
+        if (!grass_motion_pso_) {
+            LOGW("grass: the motion pass failed: the blades' sway is left out of the upscaler's motion");
             grass_motion_failed_ = true;
             return;
         }
@@ -9502,19 +12726,113 @@ void D3D12Backend::GrassMotion(Target& ds, D3D12_CPU_DESCRIPTOR_HANDLE rtv, uint
     }
     SpanScope span_{this, "grass motion"};
     Transition(ds.res.Get(), ds.state, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    Transition(grass_field_.Get(), grass_field_state_, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+    Transition(grass_surf_.Get(), grass_surf_state_, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+    Transition(grass_tex_.Get(), grass_state_, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     D3D12_CPU_DESCRIPTOR_HANDLE dh = Cpu(dsv_heap_.Get(), ds.view, dsv_inc_);
     cl_->OMSetRenderTargets(1, &rtv, FALSE, &dh);
     SetFullViewport(w, h);
     cl_->SetGraphicsRootSignature(grass_root_.Get());
-    cl_->SetPipelineState(grass_motion_pso_.Get());
-    cl_->SetGraphicsRootConstantBufferView(0, grass_motion_.cb);
+    cl_->SetGraphicsRootDescriptorTable(3, Gpu(srv_heap_.Get(), grass_motion_.srv, srv_inc_));
+    GrassDispatch(grass_motion_.cb, grass_motion_.grass, grass_motion_.moss, grass_motion_.grass_top,
+                  grass_motion_.moss_top, grass_motion_pso_.Get(), grass_motion_surf_pso_.Get());
+    cl_->SetGraphicsRootSignature(root_.Get());
+    binds_ = {};
+    bound_rt_ = bound_ds_ = nullptr;
+}
+
+// the effects' motion: the particles drawn before the upscale this frame (the captured game particles, the GPU
+// particles' blended ones) and a disc for each Effekseer effect playing, drawn again into the upscaler's motion target
+// at w x h over the scene's motion, depth tested against the scene and weighted by the reactive mask (how much the
+// effects changed each pixel): smoke, fire and explosions moved by the frame generator and the upscaler as they move
+// at their own depth. Without it their pixels moved as the ground or sky behind them did: every in-between frame
+// put them in the wrong place (smooth play, juddering effects)
+void D3D12Backend::EffectsMotion(Target& ds, D3D12_CPU_DESCRIPTOR_HANDLE rtv, uint32_t w, uint32_t h,
+                                 const float to_prev[16]) {
+    if (mp_motion_.frame != presents_ || mp_motion_.w != w || mp_motion_.h != h || ds.w != w || ds.h != h ||
+        mp_motion_failed_ || mp_failed_ || !mp_root_ || !up_reactive_.res)
+        return;
+    mp_motion_.frame = ~0ull;
+    constexpr DXGI_FORMAT kMv = DXGI_FORMAT_R16G16_FLOAT;
+    ID3D12PipelineState* pq = ModernPipeline(8, kMv);
+    ID3D12PipelineState* pg = pq ? ModernPipeline(9, kMv) : nullptr;
+    ID3D12PipelineState* pe = pg ? ModernPipeline(10, kMv) : nullptr;
+    if (!pe) return;
+    if (!mp_motion_logged_) {
+        mp_motion_logged_ = true;
+        LOGR("modern particles: the effects' own motion goes to the upscaler and the frame generator");
+    }
+    SpanScope span_{this, "effects motion"};
+    const app::Settings& st = app::Get();
+    std::vector<effekseer::Spot> spots;
+    if (efk_ && st.effekseer_effects) efk_->Spots(spots);
+    std::vector<modern_particles::Emitter> se(spots.size());
+    for (size_t i = 0; i < spots.size(); i++) {
+        for (int r = 0; r < 3; r++) se[i].pos[r] = spots[i].pos[r];
+        se[i].size = spots[i].radius;
+    }
+    // the particles' constants, with this frame's clip space to last frame's (the upscaler's) as pvp, the jitter as
+    // wind.xy, the frame's step as sim.x and the blended list (misc.w)
+    const uint32_t rows = modern_particles::kHeadRows + kWakeRows;
+    if (mp_motion_.cb.size() < size_t(rows) * 4) return;
+    Alloc cb = Upload(rows * 16, 256);
+    float* p = reinterpret_cast<float*>(cb.cpu);
+    std::memcpy(p, mp_motion_.cb.data(), rows * 16);
+    std::memcpy(p + 216, to_prev, 16 * sizeof(float));
+    p[56] = jitter_clip_[0], p[57] = jitter_clip_[1], p[58] = p[59] = 0;
+    p[60] = float(std::min(anim_dt_, 0.1));
+    p[79] = 1;
+    Alloc spot_buf = Upload(std::max<size_t>(se.size(), 1) * sizeof(modern_particles::Emitter), 256);
+    if (!se.empty()) std::memcpy(spot_buf.cpu, se.data(), se.size() * sizeof(modern_particles::Emitter));
+    // the views: a null depth (t0), then each captured batch's texture with the reactive mask (t3, t4), then a null
+    // one with it (the GPU particles', the discs')
+    const uint32_t nb = uint32_t(mp_batches_.size());
+    const uint32_t slot = AllocSrvSlots(1 + 2 * (nb + 1));
+    auto srv = [&](uint32_t at, ID3D12Resource* r, DXGI_FORMAT fmt) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
+        sv.Format = fmt;
+        sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        sv.Texture2D.MipLevels = 1;
+        dev_->CreateShaderResourceView(r, &sv, Cpu(srv_heap_.Get(), slot + at, srv_inc_));
+    };
+    srv(0, nullptr, DXGI_FORMAT_R32_FLOAT);
+    for (uint32_t i = 0; i < nb; i++) {
+        dev_->CreateShaderResourceView(mp_batches_[i].tex.Get(), &mp_batches_[i].sv, Cpu(srv_heap_.Get(), slot + 1 + 2 * i, srv_inc_));
+        srv(2 + 2 * i, up_reactive_.res.Get(), DXGI_FORMAT_R8_UNORM);
+    }
+    srv(1 + 2 * nb, nullptr, DXGI_FORMAT_R8G8B8A8_UNORM);
+    srv(2 + 2 * nb, up_reactive_.res.Get(), DXGI_FORMAT_R8_UNORM);
+    Transition(ds.res.Get(), ds.state, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    Transition(up_reactive_.res.Get(), up_reactive_.state,
+               D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    D3D12_CPU_DESCRIPTOR_HANDLE dh = Cpu(dsv_heap_.Get(), ds.view, dsv_inc_);
+    cl_->OMSetRenderTargets(1, &rtv, FALSE, &dh);
+    SetFullViewport(w, h);
+    cl_->SetGraphicsRootSignature(mp_root_.Get());
+    cl_->SetGraphicsRootConstantBufferView(0, cb.gpu);
+    const bool gpu = mp_motion_.gpu && mp_parts_ && mp_lists_ && mp_args_;
+    cl_->SetGraphicsRootShaderResourceView(1, gpu ? mp_motion_.parts : mp_motion_.quads);
+    cl_->SetGraphicsRootShaderResourceView(2, gpu ? mp_motion_.lists : mp_motion_.quads);
+    cl_->SetGraphicsRootShaderResourceView(3, mp_motion_.quads);
+    cl_->SetGraphicsRootShaderResourceView(4, spot_buf.gpu);
+    cl_->SetGraphicsRootDescriptorTable(5, Gpu(srv_heap_.Get(), slot, srv_inc_));
     cl_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    for (uint32_t kind : {1u, 0u}) {
-        if (!(kind ? grass_motion_.leaves : grass_motion_.blades)) continue;
-        cl_->SetGraphicsRoot32BitConstant(2, kind, 0);
-        cl_->SetGraphicsRootShaderResourceView(
-            1, grass_roots_->GetGPUVirtualAddress() + uint64_t(kind) * grass::kCapacity * grass::kRootBytes);
-        cl_->ExecuteIndirect(grass_sig_.Get(), 1, grass_args_.Get(), kind * sizeof(D3D12_DRAW_ARGUMENTS), nullptr, 0);
+    if (nb) {
+        cl_->SetPipelineState(pq);
+        for (uint32_t i = 0; i < nb; i++) {
+            cl_->SetGraphicsRootDescriptorTable(6, Gpu(srv_heap_.Get(), slot + 1 + 2 * i, srv_inc_));
+            cl_->DrawInstanced(mp_batches_[i].count, 1, mp_batches_[i].first, 0);
+        }
+    }
+    cl_->SetGraphicsRootDescriptorTable(6, Gpu(srv_heap_.Get(), slot + 1 + 2 * nb, srv_inc_));
+    if (gpu) {
+        cl_->SetPipelineState(pg);
+        cl_->ExecuteIndirect(mp_draw_sig_.Get(), 1, mp_args_.Get(), 16, nullptr, 0);
+    }
+    if (!se.empty()) {
+        cl_->SetPipelineState(pe);
+        cl_->DrawInstanced(6, uint32_t(se.size()), 0, 0);
     }
     cl_->SetGraphicsRootSignature(root_.Get());
     binds_ = {};
@@ -9784,11 +13102,14 @@ void D3D12Backend::UpdateWakes(const float eye[3], float dt) {
     static std::vector<Seg> segs;
     segs.clear();
     for (auto& [id, w] : wakes_) {
-        // the air it stirs: about its wingspan across, wider as it spreads
+        // the air it stirs: about its wingspan across, wider as it spreads. Its trail's segments, and the stretch from
+        // the last of them to the plane now (felt at once as it passes, not a fifth of a second later)
         float base = airflow::Radius(w.size,0);
-        for (size_t j = 1; j < w.pts.size(); j++) {
+        const float live_speed = std::sqrt(w.vel[0] * w.vel[0] + w.vel[1] * w.vel[1] + w.vel[2] * w.vel[2]);
+        const bool live = w.seen && w.have && !w.pts.empty();
+        for (size_t j = 1; j < w.pts.size() + (live ? 1 : 0); j++) {
             const WakePoint& p0 = w.pts[j - 1];
-            const WakePoint& p1 = w.pts[j];
+            const WakePoint p1 = j < w.pts.size() ? w.pts[j] : WakePoint{{w.last[0], w.last[1], w.last[2]}, live_speed, now};
             float age = float(now - p1.t);
             float sf = airflow::SpeedFactor(p1.speed,w.size);
             if (sf < 0.025f) continue;
@@ -9811,10 +13132,11 @@ void D3D12Backend::UpdateWakes(const float eye[3], float dt) {
             s.id = id;
             s.row[0][0] = p0.pos[0], s.row[0][1] = p0.pos[1], s.row[0][2] = p0.pos[2], s.row[0][3] = R;
             s.row[1][0] = seg[0], s.row[1][1] = seg[1], s.row[1][2] = seg[2];
-            s.row[1][3] = std::min(base * 0.7f * k, R * 0.8f);       // pushed out from the path
-            s.row[2][0] = std::min(0.9f * k * ease(0.0f, 1.2f, age), 1.2f);  // swirled around it
-            s.row[2][1] = base * 0.32f * k;
-            s.row[2][2] = std::min(.65f,.60f*k);                           // drawn along it
+            s.row[1][3] = std::min(base * 1.0f * k, R * 0.9f);       // pushed out from the path
+            s.row[2][0] = std::min(1.4f * k * (0.35f + 0.65f * ease(0.0f, 1.2f, age)), 1.8f);  // swirled around it
+            s.row[2][1] = base * 0.4f * k;                                   // drawn along it
+            s.row[2][2] = std::min(.85f,.85f*k);                             // its middle cleared
+            s.row[2][3] = age;                                               // its turbulence rolls on with it
             // Prefer recent, close, substantial wakes. Avoid scanning all effects for every trail segment.
             s.score = env * sf * (0.7f + std::min(base,65.f)/65.f) / (1 + de / 300.0f);
             segs.push_back(s);
@@ -9829,7 +13151,7 @@ void D3D12Backend::UpdateWakes(const float eye[3], float dt) {
     std::unordered_map<uint64_t,uint32_t> taken;
     for (const Seg& seg:segs) {
         if (air_volume_.Count()>=budget) break;
-        if (taken[seg.id]>=3) continue;
+        if (taken[seg.id]>=4) continue;
         if (air_volume_.Add(seg.row)) ++taken[seg.id];
     }
     const size_t count=air_volume_.Count();
@@ -10179,7 +13501,7 @@ void D3D12Backend::PostFxApply() {
                        : st.film_look == "vivid"    ? 4.0f
                                                     : 0.0f;
     const bool graded = st.region_grade && st.region_grade_strength > 0;
-    const bool shocks = st.shockwaves && st.effect_lights && !shocks_.empty();
+    const bool shocks = st.shockwaves && st.effect_lights && !app::ParticlesVanilla() && !shocks_.empty();
     if (st.bloom || st.lens_flare || st.auto_exposure || st.god_rays || look > 0 || st.film_grain || st.vignette ||
         graded || st.lens_softness || shocks) {
         constexpr DXGI_FORMAT kF16 = DXGI_FORMAT_R16G16B16A16_FLOAT;
@@ -10635,6 +13957,8 @@ void D3D12Backend::Upscale() {
                      D3D12_RESOURCE_STATE_RENDER_TARGET) ||
         !EnsureUpTex(up_motion_, DXGI_FORMAT_R16G16_FLOAT, w, h, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
                      D3D12_RESOURCE_STATE_RENDER_TARGET) ||
+        !EnsureUpTex(up_reactive_, DXGI_FORMAT_R8_UNORM, w, h, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                     D3D12_RESOURCE_STATE_RENDER_TARGET) ||
         !EnsureUpTex(up_out_, kOutFormat, ow, oh,
                      D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                      D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
@@ -10683,6 +14007,7 @@ void D3D12Backend::Upscale() {
     p[19] = float(h);
     up_timer_.Begin(cl_.Get(), uint32_t(frame_));
     Resolve(*rt);
+    UpscaleSanitize(*rt);
     Transition(ds->res.Get(), ds->state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     Transition(up_depth_.res.Get(), up_depth_.state, D3D12_RESOURCE_STATE_RENDER_TARGET);
     Transition(up_motion_.res.Get(), up_motion_.state, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -10691,6 +14016,10 @@ void D3D12Backend::Upscale() {
     PassN(kUpscaleHlsl, "psdepth", DXGI_FORMAT_R32_FLOAT, depth_rtv, w, h, src, fmt, p, 20, -1);
     PassN(kUpscaleHlsl, "psmotion", DXGI_FORMAT_R16G16_FLOAT, motion_rtv, w, h, src, fmt, p, 20, -1);
     if (!reset) GrassMotion(*ds, motion_rtv, w, h);  // the swaying blades' own motion over the camera's
+    ReactiveEnd(*rt, w, h);  // the effects drawn ahead of the upscale (ReactiveBegin), else nothing
+    // the effects' own motion over the scene's, where they show (the reactive mask): the frame generator's in-between
+    // frames and the upscaler's history move them as they move, not as the ground or sky behind them
+    if (!reset) EffectsMotion(*ds, motion_rtv, w, h, to_prev);
     constexpr D3D12_RESOURCE_STATES kRead =
         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     Transition(rt->res.Get(), rt->state, kRead);
@@ -10702,6 +14031,7 @@ void D3D12Backend::Upscale() {
     in.color = rt->res.Get();
     in.depth = up_depth_.res.Get();
     in.motion = up_motion_.res.Get();
+    in.reactive = up_reactive_.res.Get();
     in.output = up_out_.res.Get();
     in.render_w = w;
     in.render_h = h;
@@ -10889,6 +14219,39 @@ bool D3D12Backend::DrawCinematicEdge(const State& s, const Assembled& a) {
         ++fg_layers_;
     }
     return true;
+}
+
+// a draw's middle in the world and its half reach, from up to 16 of its vertices
+bool D3D12Backend::DrawMiddle(const State& s, const Assembled& a, bool prog, float mid[3], float& reach) {
+    float w[12];
+    if (prog) {
+        for (int r = 0; r < 3; r++)
+            for (int c = 0; c < 4; c++) w[r * 4 + c] = s.vsc[size_t(96 + 14 + r)][size_t(c)];
+    } else {
+        const float* m = s.transforms[kTsWorld].data();
+        for (int r = 0; r < 3; r++)
+            for (int c = 0; c < 4; c++) w[r * 4 + c] = m[c * 4 + r];
+    }
+    const uint32_t n = a.index_count ? a.index_count : a.draw_count;
+    float lo[3] = {3e38f, 3e38f, 3e38f}, hi[3] = {-3e38f, -3e38f, -3e38f};
+    uint32_t got = 0;
+    for (uint32_t i = 0, step = std::max(n / 16, 1u); i < n; i += step) {
+        int64_t v = i;
+        if (a.index_count)
+            v = int64_t(a.index16 ? static_cast<const uint16_t*>(a.index_src)[i]
+                                  : static_cast<const uint32_t*>(a.index_src)[i]) + a.base_vertex;
+        float o[3];
+        if (v < 0 || !ReadVertexPosition(a, uint32_t(v), o)) continue;
+        for (int r = 0; r < 3; r++) {
+            const float p = w[r * 4] * o[0] + w[r * 4 + 1] * o[1] + w[r * 4 + 2] * o[2] + w[r * 4 + 3];
+            lo[r] = std::min(lo[r], p), hi[r] = std::max(hi[r], p);
+        }
+        got++;
+    }
+    if (!got) return false;
+    reach = 0;
+    for (int r = 0; r < 3; r++) mid[r] = (lo[r] + hi[r]) * 0.5f, reach = std::max(reach, (hi[r] - lo[r]) * 0.5f);
+    return std::isfinite(mid[0]) && std::isfinite(mid[1]) && std::isfinite(mid[2]);
 }
 
 void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
@@ -11183,12 +14546,14 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     pk.text_stages = stages.text_stages;
     pk.quad = sh.quad;
     pk.env = EnvStage(s, a, sh, pk);
+    pk.env_block = pk.env ? 0 : EnvBlock(s, a, sh, pk);
     // soft particles: a blended world draw that writes no depth (smoke, fire, explosions, spray), fading its alpha
     // (alpha blends) or its colour (additive with a source of ONE) where it meets the scene behind it
     pk.soft = 0;
     pk.smoke = 0;
     bool translucent = false, vertex_fog = false, particle = false, vol_add = false, vol_one = false;
     pk.volume = 0;
+    pk.fxlook = 0;
     bool wake_draw = false;  // a blended effect the planes' wakes move
     pk.pom = pk.relief = 0;
     pk.material = 0;
@@ -11201,7 +14566,9 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
         KeyBlend(s, bk);
         KeyDepthStencil(s, a, bk);
         vertex_fog = bk.zwrite && s.rs[kRsFogEnable] && (!ModernFog() || MissionDome());
-        if (sh.prog && pvcam_frame_ != presents_ && fx.particles_3d) PvolCamera(s);
+        // 3D particles are the enhanced system's (particle_system)
+        const bool p3d = fx.particles_3d && app::ParticlesEnhanced();
+        if (sh.prog && pvcam_frame_ != presents_ && p3d) PvolCamera(s);
         if (!pk.env && bk.blend && !bk.zwrite && !stages.cliff_surface) {
             // D3DBLEND: 0 zero, 1 one, 0x300 src colour, 0x301 inverse src colour, 0x302 src alpha, 0x303 inverse src
             // alpha, 0x306 dest colour
@@ -11215,7 +14582,7 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
                        !stages.rt[0] && !stages.movie[0] && !stages.shore[0] && !stages.shore[1] &&
                        !stages.propwash[0] && !stages.propwash[1] && !stages.shore_foam[0] &&
                        !stages.foliage[0] && !stages.prop_disc[0] && !stages.prop_disc[1];
-            if (fx.soft_particles && g_reversed_depth) {
+            if (fx.soft_particles && g_reversed_depth && !app::ParticlesVanilla()) {
                 if (bk.src == 0x302 && (add || over || screen)) pk.soft = kSoftAlpha;
                 else if (bk.src == 1 && (add || screen)) pk.soft = kSoftColour;
                 else if (bk.src == 1 && over) pk.soft = kSoftAlpha | kSoftColour;  // premultiplied
@@ -11236,7 +14603,45 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
                         !stages.prop_disc[0] && !stages.prop_disc[1] && !stages.shore[0] && !stages.shore[1] &&
                         !stages.propwash[0] && !stages.propwash[1];
             // smoke: drawn over what is behind it by its alpha (fire and flashes are mostly additive)
-            if (fx.smoke_lighting && bk.src == 0x302 && over) pk.smoke = 1;
+            if (fx.smoke_lighting && bk.src == 0x302 && over && !app::ParticlesVanilla()) pk.smoke = 1;
+            // the modern look on the tracers and muzzle flashes the modern particle system leaves to the game (their
+            // vertex program shapes and turns them): drawn where and as the game draws them, shaded modern
+            // (a light's glow sprite only as a lamp: its halo still pulled toward the camera by the soft path)
+            bool flak_flash = false;
+            if (app::ParticlesModern() && (add || over) && (bk.src == 0x302 || bk.src == 1)) {
+                TextureDesc tfd;
+                if (s.textures[0] && Describe(s.textures[0], tfd))
+                    if (const Tex* tf = TexByData(tfd.data)) {
+                        const uint64_t tk = tf->pt_key;
+                        flak_flash = particles::FlakFlash(tk);
+                        if (particles::Lamp(tk) || flak_flash) pk.fxlook = 4;
+                        else if (glow_sprite) {
+                        } else if (particles::Family(tf->pt_family) == particles::Family::Tracer) pk.fxlook = 1;
+                        else if (particles::MuzzleFlash(tk)) pk.fxlook = 5;  // (a gun's flash: fuller, round)
+                        else if (particles::RocketExhaust(tk) || particles::BoostFlame(tk))
+                            pk.fxlook = 2;  // (a rocket's motor flame and the boost's, which the game draws, as flames too)
+                        else if (particles::RocketFlare(tk)) pk.fxlook = 3;
+                    }
+                if (pk.fxlook) pk.smoke = 0;
+                if (pk.fxlook && bk.src == 1) pk.fxlook |= 16;  // (ONE: its colour premultiplied by its shape)
+            }
+            // burst1.tga (a flak burst's white flash): never on an explosion, ours or the game's (it lingered as a
+            // white light in the smoke), nor at the open sea's surface (a blast there is spray alone, registered as
+            // no explosion: the flash had stood on the water as a white blob); elsewhere ours alone, a lamp, never the
+            // game's picture
+            if (app::ParticlesModern()) {
+                if (!flak_flash && s.textures[0]) {
+                    TextureDesc fd;
+                    if (Describe(s.textures[0], fd))
+                        if (const Tex* ft = TexByData(fd.data)) flak_flash = particles::FlakFlash(ft->pt_key);
+                }
+                if (flak_flash) {
+                    float fm[3], fr = 0;
+                    if (!(pk.fxlook & 15) || !DrawMiddle(s, a, pk.programmable != 0, fm, fr) ||
+                        NearExplosion(fm, std::max(fr, 1.0f)) || OnSea(fm, 6.0f + std::max(fr, 1.0f) * 2.0f))
+                        return;
+                }
+            }
             // 3D particles: the world's sprites (smoke, fire, sparks, flashes, glows, lamp halos) drawn as volumes;
             // a screen blend (ONE, INVSRCCOLOR: the lamps' halos and light cones) takes the volume's light as an
             // additive one does
@@ -11254,13 +14659,13 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
                     if (const Tex* t0x = TexByData(td0.data)) known = t0x->pt_kind != 0;
             }
             const bool vol_blend = (((particle || glow_sprite) && (add || over)) || screen_fx) && known;
-            if (vol_blend && fx.particles_3d && a.topology == Topology::Triangles && !stages.cloud[0] &&
+            if (vol_blend && p3d && a.topology == Topology::Triangles && !stages.cloud[0] &&
                 stages.lightning != 1 && PvolFrame()) {
                 pk.volume = 1;
                 pk.smoke = 0;  // its own light through the puff in place of the smoke lighting
                 vol_add = add || screen;
                 vol_one = bk.src == 1;
-            } else if (fx.particles_3d) {
+            } else if (p3d) {
                 // why: 1 its blend, 2 a cloud layer, 4 lightning, 8 no camera this frame
                 const uint32_t why = (vol_blend ? 0u : 1u) | (stages.cloud[0] ? 2u : 0u) |
                                      (stages.lightning == 1 ? 4u : 0u) |
@@ -11465,6 +14870,8 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
         if (fx_late_seen_ != presents_) fx_late_seen_ = presents_, fx_late_frames_++;
         fx_late_++;
     }
+    // the modern particle system draws this one itself, after the upscale (its light and blasts taken above)
+    if (ModernCapture(s, a, sh, k, stages, glow_sprite)) return;
     if (!k.blend && k.zwrite && !a.pretransformed && !spray_frame_.applied) SprayCollect(s, coast_geom, sh);
     if (!k.blend && k.zwrite && !a.pretransformed && !post_frame_.applied) PostCollect(s, sh);
     if (ext_) binds_ = {};  // the extension may set anything
@@ -11860,6 +15267,8 @@ bool D3D12Backend::GrassBegin(const State& s) {
     if (grass_tex_ && (grass_w_ != w || grass_h_ != h)) {
         Release(std::move(grass_tex_));
         grass_tex_.Reset();
+        if (grass_flag_) Release(std::move(grass_flag_));
+        grass_flag_.Reset();
         latched = false;
     }
     if (!grass_tex_) {
@@ -11878,6 +15287,22 @@ bool D3D12Backend::GrassBegin(const State& s) {
         grass_w_ = w;
         grass_h_ = h;
         dev_->CreateRenderTargetView(grass_tex_.Get(), nullptr, Cpu(rtv_heap_.Get(), kGrassRtv, rtv_inc_));
+    }
+    if (!grass_flag_) {
+        D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+        D3D12_RESOURCE_DESC td = Texture2DDesc(kGrassFlagFormat, w, h);
+        td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        D3D12_CLEAR_VALUE cv{kGrassFlagFormat, {0, 0, 0, 0}};
+        grass_flag_state_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        grass_flag_frame_ = ~0ull;
+        if (FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, grass_flag_state_, &cv,
+                                                 IID_PPV_ARGS(&grass_flag_)))) {
+            grass_flag_.Reset();
+            grass_failed_ = true;
+            LOGW("grass: the %ux%u blade flag could not be made: tall grass off", w, h);
+            return false;
+        }
+        dev_->CreateRenderTargetView(grass_flag_.Get(), nullptr, Cpu(rtv_heap_.Get(), kGrassFlagRtv, rtv_inc_));
     }
     Transition(grass_tex_.Get(), grass_state_, D3D12_RESOURCE_STATE_RENDER_TARGET);
     if (!latched) {
@@ -12656,7 +16081,8 @@ void D3D12Backend::DrawFrame(Target* t, uint32_t bi) {
     bound_rt_ = bound_ds_ = nullptr;
     if (t) BlitFrame(*t, rh);
     RestoreExitScene(t, rh, false);
-    if (t && g_screenshot.exchange(false)) {
+    const bool shot = t && g_screenshot.exchange(false);
+    if (shot) {
         CopyScreenshot(target, *ts);  // SDR, as the game made it
         cl_->OMSetRenderTargets(1, &rh, FALSE, nullptr);
     }
@@ -12670,6 +16096,7 @@ void D3D12Backend::DrawFrame(Target* t, uint32_t bi) {
         Begin(); // ImGui left its own heap and root signature bound
         Transition(target, *ts, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         Transition(hdr_ui_.res.Get(), hdr_ui_.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        if (shot && shot_) CopyHdrScreenshot(target);  // as the screen shows it, without the overlays
         const auto p = hdr_calibration_.Constants(true);
         ID3D12Resource* src[3] = {target, hdr_ui_.res.Get(), nullptr};
         const DXGI_FORMAT fmt[3] = {kBgra, kBgra, kBgra};
@@ -12940,6 +16367,8 @@ void D3D12Backend::ResetFrame() {
     f.srv = 0;
     fault::Check(dev_.Get(), cl_->Reset(f.alloc.Get(), nullptr), "command list reset");
     Begin();
+    frame_timer_.Begin(cl_.Get(), uint32_t(frame_));
+    frame_timed_ = true;
 }
 
 void D3D12Backend::CountFps() {
@@ -13102,6 +16531,12 @@ void D3D12Backend::PublishStats() {
         (unsigned long long)rts_->opaque_blas_reuses_, (unsigned long long)rts_->cutout_blas_reuses_,
         (unsigned long long)rts_->shape_reuses_);
     s.up_gpu_ms = up && up_timer_.Measured() ? up_timer_.Ms() : 0.0f;
+    s.frame_gpu_ms = frame_timer_.Measured() ? frame_timer_.Ms() : 0.0f;
+    s.gpu_frame_ms = frame_timer_.PeriodMeasured() ? frame_timer_.PeriodMs() : 0.0f;
+    s.grass_gpu_ms = grass_timed_ && grass_frame_.applied && grass_timer_.Measured() ? grass_timer_.Ms() : 0.0f;
+    s.particles_gpu_ms = (mp_timed_ && mp_timer_.Measured() ? mp_timer_.Ms() : 0.0f) +
+                         (mp_post_timed_ && mp_post_timer_.Measured() ? mp_post_timer_.Ms() : 0.0f) +
+                         (efk_timed_ && efk_timer_.Measured() ? efk_timer_.Ms() : 0.0f);
     s.vsync = st.vsync && (!fg_on_ || (fg_ && fg_->VsyncOk()));
     s.hdr = hdr_ && hdr_color_valid_;
     s.hdr_windows = hdr_wanted_;
@@ -13185,14 +16620,64 @@ void D3D12Backend::CopyScreenshot(ID3D12Resource* bb, D3D12_RESOURCE_STATES& bs)
     shot_h_ = h;
 }
 
-// screenshots\<name>_<date>_<time>.png beside the exe; the read-back waits for the frame, the PNG is written off thread
+// HDR output's screenshot: the HDR pass (kHdrHlsl's psmain, the paper white, peak and highlights of the screen) once
+// more without the overlays, into 16 bits a channel instead of the swap chain's 10, then the frame's rectangle copied
+// out like CopyScreenshot's. Written as a 16-bit PNG marked Rec. 2020 and PQ (cICP), the way an HDR viewer shows it as
+// the screen did: no tone mapping back to SDR, which the SDR PNG (the game's own SDR picture) already is
+void D3D12Backend::CopyHdrScreenshot(ID3D12Resource* sdr) {
+    if (app::Get().screenshot_hdr == 2) return;  // the SDR PNG only
+    constexpr DXGI_FORMAT kPq16 = DXGI_FORMAT_R16G16B16A16_UNORM;
+    if (!EnsureUpTex(shot_pq_, kPq16, bb_w_, bb_h_, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                     D3D12_RESOURCE_STATE_RENDER_TARGET)) {
+        LOGE("screenshot: no HDR target of %ux%u", bb_w_, bb_h_);
+        return;
+    }
+    const auto rh = Cpu(rtv_heap_.Get(), kShotRtv, rtv_inc_);
+    dev_->CreateRenderTargetView(shot_pq_.res.Get(), nullptr, rh);
+    Transition(shot_pq_.res.Get(), shot_pq_.state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    const auto p = hdr_calibration_.Constants();
+    ID3D12Resource* src[3] = {sdr, nullptr, nullptr};
+    const DXGI_FORMAT fmt[3] = {kBgra, kBgra, kBgra};
+    Pass(kHdrHlsl, "psmain", kPq16, rh, bb_w_, bb_h_, src, fmt, p.data(), -1);
+    D3D12_BOX box = frame_box_;
+    box.right = std::min<UINT>(box.right, bb_w_);
+    box.bottom = std::min<UINT>(box.bottom, bb_h_);
+    if (box.right - box.left != shot_w_ || box.bottom - box.top != shot_h_) return;  // as the SDR copy
+    D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+    D3D12_RESOURCE_DESC td = Texture2DDesc(kPq16, shot_w_, shot_h_);
+    ComPtr<ID3D12Resource> out;
+    if (FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                             IID_PPV_ARGS(&out)))) {
+        LOGE("screenshot: no HDR copy of %ux%u", shot_w_, shot_h_);
+        return;
+    }
+    Transition(shot_pq_.res.Get(), shot_pq_.state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    D3D12_TEXTURE_COPY_LOCATION dl{out.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+    D3D12_TEXTURE_COPY_LOCATION sl{shot_pq_.res.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+    cl_->CopyTextureRegion(&dl, 0, 0, 0, &sl, &box);
+    D3D12_RESOURCE_STATES os = D3D12_RESOURCE_STATE_COPY_DEST;
+    Transition(out.Get(), os, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    shot_hdr_ = out;
+}
+
+// screenshots\<name>_<date>_<time>.png beside the exe, and in HDR <...>_hdr.png; the read-back waits for the frame,
+// the PNGs are written off thread
 void D3D12Backend::SaveScreenshot() {
     ComPtr<ID3D12Resource> shot = std::move(shot_);
-    std::vector<uint8_t> px;
+    ComPtr<ID3D12Resource> shot_hdr = std::move(shot_hdr_);
+    const uint32_t mode = app::Get().screenshot_hdr;
+    std::vector<uint8_t> px, hdr_px;
     if (!ReadBack(shot.Get(), shot_w_, shot_h_, px)) {
         LOGE("screenshot: read-back failed");
         return;
     }
+    if (shot_hdr && !ReadBack(shot_hdr.Get(), shot_w_, shot_h_, hdr_px)) {
+        LOGE("screenshot: HDR read-back failed");
+        hdr_px.clear();
+    }
+    shot_pq_ = {};  // the GPU is done with it (ReadBack waited): no backbuffer sized target kept for the next one
+    const bool hdr = !hdr_px.empty();
+    const bool sdr = !hdr || mode != 1;
     for (size_t i = 3; i < px.size(); i += 4) px[i] = 255;  // opaque, whatever the backbuffer's alpha held
     SYSTEMTIME tm;
     GetLocalTime(&tm);
@@ -13204,15 +16689,46 @@ void D3D12Backend::SaveScreenshot() {
     std::filesystem::create_directories(dir, ec);
     // a name no file has and no earlier screenshot of this run took: those are written off thread, maybe not yet
     static std::unordered_set<std::wstring> taken;
-    std::filesystem::path path;
+    std::filesystem::path path, hdr_path, jxr_path;
     for (int n = 1;; n++) {
-        std::wstring name = std::wstring(stamp) + (n > 1 ? L"_" + std::to_wstring(n) : L"") + L".png";
-        path = dir / name;
-        if (!std::filesystem::exists(path, ec) && taken.insert(name).second) break;
+        std::wstring name = std::wstring(stamp) + (n > 1 ? L"_" + std::to_wstring(n) : L"");
+        path = dir / (name + L".png");
+        hdr_path = dir / (name + L"_hdr.png");
+        jxr_path = dir / (name + L".jxr");
+        if (!std::filesystem::exists(path, ec) && !std::filesystem::exists(hdr_path, ec) &&
+            !std::filesystem::exists(jxr_path, ec) && taken.insert(name).second)
+            break;
     }
-    texturedumper::WritePngAsync(path, std::move(px), shot_w_, shot_h_, [](bool ok) {
+    // one note for the shot: the HDR PNG's when there is one
+    void (*sdr_note)(bool) = [](bool ok) {
         if (ok) app::PostNote("Screenshot saved to the screenshots folder");
-    });
+    };
+    void (*both_note)(bool) = [](bool ok) {
+        if (ok) app::PostNote("Screenshot saved to the screenshots folder (SDR and HDR)");
+    };
+    void (*hdr_note)(bool) = [](bool ok) {
+        if (ok) app::PostNote("HDR screenshot saved to the screenshots folder");
+    };
+    if (sdr) texturedumper::WritePngAsync(path, std::move(px), shot_w_, shot_h_, hdr ? nullptr : sdr_note);
+    if (hdr) {
+        // R16G16B16A16 to the PNG's 16-bit RGB: the alpha (1) dropped
+        std::vector<uint16_t> rgb(size_t(shot_w_) * shot_h_ * 3);
+        const uint16_t* src = reinterpret_cast<const uint16_t*>(hdr_px.data());
+        for (size_t i = 0, n = size_t(shot_w_) * shot_h_; i < n; i++) {
+            rgb[i * 3 + 0] = src[i * 4 + 0];
+            rgb[i * 3 + 1] = src[i * 4 + 1];
+            rgb[i * 3 + 2] = src[i * 4 + 2];
+        }
+        // the HDR file as PNG, JPEG XR or both (screenshot_hdr_format): the note from the last one written
+        const uint32_t fmt = app::Get().screenshot_hdr_format;
+        void (*note)(bool) = sdr ? both_note : hdr_note;
+        if (fmt == 1) texturedumper::WriteHdrPngAsync(hdr_path, std::move(rgb), shot_w_, shot_h_, note);
+        if (fmt == 2) texturedumper::WriteHdrJxrAsync(jxr_path, std::move(rgb), shot_w_, shot_h_, note);
+        if (fmt == 0) {
+            texturedumper::WriteHdrPngAsync(hdr_path, rgb, shot_w_, shot_h_, nullptr);
+            texturedumper::WriteHdrJxrAsync(jxr_path, std::move(rgb), shot_w_, shot_h_, note);
+        }
+    }
 }
 
 void D3D12Backend::Present(const Surface& front) {
@@ -13235,6 +16751,7 @@ void D3D12Backend::Present(const Surface& front) {
     WarmMissionTextures();
     WarmCameraPass();
     if (t) PrewarmUpscaler(*t);
+    if (t) EffekseerPreload(*t);
     if (ramp_dirty_) UploadGammaRamp();
     Transition(lut_.Get(), lut_state_, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 
@@ -13276,6 +16793,8 @@ void D3D12Backend::Present(const Surface& front) {
                        cinema_.previous ? "enter" : "exit", fg_on_ ? "on" : "off",
                        fg_frame_ && fg_cam_.reset ? "yes" : "no");
     UpscaleRestore();
+    if (frame_timed_) frame_timer_.End(cl_.Get());
+    frame_timed_ = false;
     Submit(false);
     FgMarker(FrameMarker::RenderSubmitEnd);
     // FSR frame generation with Anti-Lag 2: the frame's rendering is in, and FSR's swap chain marks generated frames
@@ -13363,10 +16882,31 @@ void D3D12Backend::Present(const Surface& front) {
         std::memset(env_stats_, 0, sizeof(env_stats_));
         env_blends_.clear();
     }
+    if (presents_ % 600 == 0 && env_blocked_) {
+        LOGR("material maps: %u of the game's env map draws blocked (its cube reflections and lighting)", env_blocked_);
+        env_blocked_ = 0;
+    }
     if (RtGiOn() && presents_ % 600 == 0 && rtgi_->Timer().Measured())
         LOGR("gpu time: %s ambient occlusion and global illumination %.2f ms", raster_active_ ? "raster" : "DXR", rtgi_->Timer().Ms());
     if (up_ && presents_ % 600 == 0 && up_timer_.Measured())
         LOGR("gpu time: upscaler %s %.2f ms (jitter %.2f %.2f)", up_->Name(), up_timer_.Ms(), jitter_[0], jitter_[1]);
+    // the frame as a whole: its own work against the GPU's whole frame (what runs between: the frame generator's
+    // in-between frames, the present), and the passes timed nowhere else
+    if (presents_ % 600 == 0 && frame_timer_.Measured() && frame_timer_.PeriodMeasured()) {
+        const float own = frame_timer_.Ms(), whole = frame_timer_.PeriodMs();
+        LOGR("gpu time: the frame %.2f ms of its own work in a GPU frame of %.2f ms (%.0f fps if the GPU limits it), "
+             "%.2f ms between frames (%s); grass %.2f ms, modern particles %.2f ms, Effekseer %.2f ms, camera effects "
+             "%.2f ms, effect lights %.2f ms",
+             own, whole, whole > 0 ? 1000.0 / whole : 0.0, std::max(whole - own, 0.0f),
+             fg_on_ && fg_ ? "the frame generator's in-between frames, the present and any idle time"
+                           : "the present and any idle time",
+             grass_timed_ && grass_timer_.Measured() ? grass_timer_.Ms() : 0.0f,
+             (mp_timed_ && mp_timer_.Measured() ? mp_timer_.Ms() : 0.0f) +
+                 (mp_post_timed_ && mp_post_timer_.Measured() ? mp_post_timer_.Ms() : 0.0f),
+             efk_timed_ && efk_timer_.Measured() ? efk_timer_.Ms() : 0.0f,
+             post_timed_ && post_timer_.Measured() ? post_timer_.Ms() : 0.0f,
+             fx_timer_.Measured() ? fx_timer_.Ms() : 0.0f);
+    }
     // the height fields from this frame's camera, before it is cleared below: called after, they never had one, and
     // the terrain mist and the shore map were never made
     MistUpdate();
@@ -13469,6 +17009,11 @@ void D3D12Backend::Present(const Surface& front) {
     // F4 / F6 / F11 switch the setting (saved with the next change), and a setting switched in the in-game settings
     // (Insert) takes effect here, the next frame
     app::Settings& live = app::Get();
+    // the vanilla visuals key (vanilla_key) or the menu's button: every Red Skies visual setting switched at once
+    if (app::TakeVanillaToggle()) {
+        app::SetVanillaVisuals(!app::VanillaVisuals());
+        app::PostNote(app::VanillaVisuals() ? "Vanilla visuals" : "Red Skies visuals");
+    }
     if (g_rt_toggle.exchange(false) && rts_) {
         live.rt_shadows = !rts_on_;
         app::PostNote(live.rt_shadows ? "Sun shadows on" : "Sun shadows off");
@@ -13481,7 +17026,7 @@ void D3D12Backend::Present(const Surface& front) {
     water_drawn_ = false;
     if (g_water_toggle.exchange(false) && water_) {
         live.modern_water = !water_on_;
-        app::PostNote(live.modern_water ? "Modern water on" : "Modern water off");
+        app::PostNote(live.modern_water ? "FFT ocean on" : "FFT ocean off");
     }
     if (water_ && live.modern_water != water_on_) {
         water_on_ = live.modern_water;
@@ -13489,7 +17034,7 @@ void D3D12Backend::Present(const Surface& front) {
     }
     if (g_sky_toggle.exchange(false) && sky_) {
         live.modern_sky = !sky_on_;
-        app::PostNote(live.modern_sky ? "Modern sky on" : "Modern sky off");
+        app::PostNote(live.modern_sky ? "Physical sky on" : "Physical sky off");
     }
     if (sky_ && live.modern_sky != sky_on_) {
         sky_on_ = live.modern_sky;
@@ -13563,7 +17108,10 @@ void D3D12Backend::HarvestWorkers() {
     }
 }
 
-void D3D12Backend::SetGenerated(uint32_t n) { app::SetGeneratedFrames(n); }
+void D3D12Backend::SetGenerated(uint32_t n) {
+    generated_ = n;
+    app::SetGeneratedFrames(n);
+}
 
 void D3D12Backend::ApplyLatency() {
     const app::Settings& st = app::Get();
@@ -13573,7 +17121,9 @@ void D3D12Backend::ApplyLatency() {
     const uint32_t cap = app::PacedFps();
     const uint32_t offer = st.frame_limiter == "precise" ? 0 : cap;
     const bool owned = LatencyOwned();
-    const bool held = owned ? fg_->SetLatency(uint32_t(mode), offer) : low_latency::Apply(mode, offer);
+    // a generator whose limiter counts the frames it shows: the rendered cap times the frames shown for each
+    const uint32_t shown = owned && fg_->LimitsShownFrames() && generated_ ? generated_ + 1 : 1;
+    const bool held = owned ? fg_->SetLatency(uint32_t(mode), offer * shown) : low_latency::Apply(mode, offer);
     app::SetDriverLimits(held);
     if (latency_wait_ && frame_latency_ != st.max_frame_latency) {
         frame_latency_ = st.max_frame_latency;
@@ -13623,6 +17173,13 @@ void D3D12Backend::LogFrameTime(double ms) {
         else if (std::strcmp(s.name, "ray traced scene: gathering") == 0) pacing_.all_rt += s.ms;
         else if (std::strcmp(s.name, "camera effects") == 0) pacing_.all_camera += s.ms;
         else if (std::strcmp(s.name, "aircraft snapshot") == 0) pacing_.all_craft += s.ms;
+        bool found = false;
+        for (FrameSpan& a : pacing_.spans)
+            if (a.name == s.name) {
+                a.ms += s.ms, a.n += s.n, found = true;
+                break;
+            }
+        if (!found) pacing_.spans.push_back(s);
     }
     const double usual = frame_avg_ms_;
     const bool hitch = usual > 0 && ms > std::max(usual * 2.0, usual + 10.0);
@@ -13696,6 +17253,19 @@ void D3D12Backend::LogFrameTime(double ms) {
          pacing_.all_pack*inv_count, pacing_.all_setup*inv_count, pacing_.all_title_wait*inv_count);
     LOGR("frame CPU nested averages: mesh %.2f, RT gather %.2f, camera %.2f, aircraft snapshot %.2f ms (may overlap)",
          pacing_.all_mesh*inv_count, pacing_.all_rt*inv_count, pacing_.all_camera*inv_count, pacing_.all_craft*inv_count);
+    if (!pacing_.spans.empty()) {
+        std::sort(pacing_.spans.begin(), pacing_.spans.end(),
+                  [](const FrameSpan& x, const FrameSpan& y) { return x.ms > y.ms; });
+        std::string line;
+        for (const FrameSpan& s : pacing_.spans) {
+            const double per = s.ms * inv_count;
+            if (per < 0.05 || line.size() > 700) break;
+            char b[96];
+            std::snprintf(b, sizeof b, "%s%s %.2f", line.empty() ? "" : ", ", s.name, per);
+            line += b;
+        }
+        if (!line.empty()) LOGR("frame CPU by pass (ms a frame, nested passes in both): %s", line.c_str());
+    }
     if (pacing_.hitches)
         LOGR("frame pacing: the hitches' time: the game %.0f%%, compiling %.0f%%, the texture pack %.0f%%, present "
              "%.0f%%, Reflex %.0f%%, the GPU %.0f%%, drawing %.0f%%; the game's thread held up %.1f ms in them",
@@ -14004,8 +17574,11 @@ bool D3D12Backend::ReadBack(ID3D12Resource* res, uint32_t w, uint32_t h, std::ve
     Flush();
     uint8_t* p = nullptr;
     rb->Map(0, nullptr, reinterpret_cast<void**>(&p));
-    out.resize(size_t(w) * h * 4);
-    for (uint32_t y = 0; y < h; y++) std::memcpy(&out[size_t(y) * w * 4], p + size_t(y) * fp.Footprint.RowPitch, w * 4);
+    // 4 bytes a pixel, 8 for the 16-bit HDR screenshot
+    const size_t bpp = rd.Format == DXGI_FORMAT_R16G16B16A16_UNORM || rd.Format == DXGI_FORMAT_R16G16B16A16_FLOAT ? 8 : 4;
+    out.resize(size_t(w) * h * bpp);
+    for (uint32_t y = 0; y < h; y++)
+        std::memcpy(&out[size_t(y) * w * bpp], p + size_t(y) * fp.Footprint.RowPitch, w * bpp);
     rb->Unmap(0, nullptr);
     return true;
 }

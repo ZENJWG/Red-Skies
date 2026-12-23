@@ -1429,7 +1429,7 @@ void ModernWater::Simulate(ID3D12GraphicsCommandList* cl, const Views& views, ui
     const float wanted_wind = wind_ > 0 ? wind_ : float(set.water_wind);
     const uint32_t ocean_hz=effects_budget::Rate(set.ocean_hz,false), coast_hz=effects_budget::Rate(set.coast_hz,true);
     const bool fft_due = reset || !sim_frame_ || !ocean_hz ||
-        seconds - last_seconds_ + 1e-6 >= 1.0 / ocean_hz || spectrum_wind_ != wanted_wind ||
+        seconds - last_seconds_ + 1e-6 >= 1.0 / ocean_hz || spectrum_wind_ != wanted_wind || spectrum_dir_ != spectrum_dir_want_ ||
         sim_chop_ != set.water_choppiness || sim_foam_ != set.water_foam;
     const bool coast_due = !coast_valid_ || !coast_hz || last_coast_seconds_ < 0 ||
         seconds - last_coast_seconds_ + 1e-6 >= 1.0 / coast_hz ||
@@ -1438,9 +1438,11 @@ void ModernWater::Simulate(ID3D12GraphicsCommandList* cl, const Views& views, ui
     c.gravity = 9.81f;
     c.chop = float(set.water_choppiness) / 100.0f;
     c.foam_decay = 0.34f;
-    c.wind_x = 0.8f;
-    c.wind_z = 0.6f;
     c.wind_speed = wind_ > 0 ? wind_ : float(set.water_wind);
+    // the waves made along the level's wind; the foam carried by the moment's
+    const bool respectrum = !made_spectrum_ || spectrum_wind_ != c.wind_speed || spectrum_dir_ != spectrum_dir_want_;
+    c.wind_x = respectrum ? std::cos(spectrum_dir_want_) : wind_dir_[0];
+    c.wind_z = respectrum ? std::sin(spectrum_dir_want_) : wind_dir_[1];
     c.amp = 0.0076f;  // dimensionless JONSWAP energy scale
     c.patch0 = kPatch[0];
     c.patch1 = kPatch[1];
@@ -1505,11 +1507,12 @@ void ModernWater::Simulate(ID3D12GraphicsCommandList* cl, const Views& views, ui
     const uint32_t g8 = kN / 8;
     uint32_t cur = sim_frame_ ? (sim_frame_ - 1) & 1 : 0;
     if (fft_due) {
-    if (!made_spectrum_ || spectrum_wind_ != c.wind_speed) {
+    if (respectrum) {
         dispatch(cs_init_.Get(), nullptr, 1, f32, nullptr, 1, f32, &h0_, kCascades, f32, nullptr, 1, f32, g8, g8,
                  kCascades);
         made_spectrum_ = true;
         spectrum_wind_ = c.wind_speed;
+        spectrum_dir_ = spectrum_dir_want_;
     } else {
         slot += 4;
     }

@@ -39,6 +39,9 @@ struct Scene {
 void Publish(std::shared_ptr<Scene> scene, const Craft* craft, size_t count);
 Vec Eject(Vec p,Vec v);
 bool Sea();  // the last published snapshot has open water at height 0
+// no surface of the world's meshes (land, a rock, a ship's deck) at p or above the sea under it: where the sea is,
+// a hit at p is in the water. True when the snapshot holds no meshes (nothing in flight: none were pinned)
+bool OpenWater(Vec p);
 // a piece moved within the last few seconds: the next snapshot needs the world's meshes
 bool Busy(uint64_t frame);
 // the wind at p: the level's, and the planes' wakes in the air volume (their downwash, swirl and pull)

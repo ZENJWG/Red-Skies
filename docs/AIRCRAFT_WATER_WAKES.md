@@ -8,7 +8,7 @@ The existing spray tracker requires near-contact for its foam. This separate sur
 | Water & effects: Flyby wake altitude | 25 | 5–40 game units above sea |
 | Performance: Aircraft wake budget | 12 | 4–16 segments |
 
-Requires Modern water. The Foam slider still controls all visible foam; water displacement and ripples can remain visible with foam at zero. Aircraft effects distance limits tracked craft. The global Vapour and spray budget caps combined surface wakes at 24; at least two slots are reserved when legacy wakes are present (unless fewer are available). The new effects do not require the optional coastal solver.
+Requires FFT ocean. The Foam slider still controls all visible foam; water displacement and ripples can remain visible with foam at zero. Aircraft effects distance limits tracked craft. The global Vapour and spray budget caps combined surface wakes at 24; at least two slots are reserved when legacy wakes are present (unless fewer are available). The new effects do not require the optional coastal solver.
 
 The position tracker accepts nearby small, low airborne units at aircraft-like speeds, rejects oversized units and implausible jumps, and fades strength with height. The unit list is not a verified plane-only actor classification; slow blimps are excluded by speed and large craft by size. Unknown sizes require a higher speed. Water-contact boat wakes and low-altitude spray still use the prior geometry-based system; overlapping segments are suppressed where practical. Disabling the new setting clears its trail history on the next water draw. Trails age out over three seconds; low segment budgets or distant craft may shorten their visible length.
 

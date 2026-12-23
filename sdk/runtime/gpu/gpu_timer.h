@@ -49,8 +49,15 @@ public:
                 if (t[1] > t[0]) {
                     float ms = float(double(t[1] - t[0]) * 1000.0 / double(freq_));
                     avg_ = n_ ? avg_ * 0.95f + ms * 0.05f : ms;
+                    last_ = ms;
                     n_++;
                 }
+                // from one start to the next (a timer begun once a frame: the GPU's frame, all it ran between)
+                if (last0_ && t[0] > last0_) {
+                    float p = float(double(t[0] - last0_) * 1000.0 / double(freq_));
+                    if (p < 250.0f) period_ = m_ ? period_ * 0.95f + p * 0.05f : p, m_++;
+                }
+                last0_ = t[0];
             }
         }
         cl->EndQuery(heap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, s * 2);
@@ -65,6 +72,10 @@ public:
     }
     float Ms() const { return avg_; }  // smoothed
     bool Measured() const { return n_ > 0; }
+    float LastMs() const { return last_; }  // the latest measurement, unsmoothed
+    uint32_t Count() const { return n_; }   // measurements so far (a new one when it changes)
+    float PeriodMs() const { return period_; }  // smoothed, from one Begin to the next
+    bool PeriodMeasured() const { return m_ > 0; }
 
 private:
     Microsoft::WRL::ComPtr<ID3D12QueryHeap> heap_;
@@ -72,8 +83,11 @@ private:
     uint64_t freq_ = 0;
     bool used_[kSlots] = {};
     uint32_t open_ = kSlots;
-    float avg_ = 0;
+    float avg_ = 0, last_ = 0;
     uint32_t n_ = 0;
+    uint64_t last0_ = 0;
+    float period_ = 0;
+    uint32_t m_ = 0;
 };
 
 }  // namespace gpu

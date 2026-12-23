@@ -38,6 +38,8 @@ constexpr uint32_t kEnvInvAlphaBlend = 0x20;  // times one minus its alpha
 // neutral (white, or mid grey for 2x) instead of black, the reflection then multiplies the target
 constexpr uint32_t kEnvModulate = 0x40;
 constexpr uint32_t kEnvModulate2x = 0x80;
+// PixelKey::env_block: a base pass (depth writing or not blended): the cube reads its flat mean colour, not a reflection
+constexpr uint32_t kEnvOpaque = 0x100;
 constexpr uint32_t kSoftAlpha = 1, kSoftColour = 2;
 // soft multiplying effects (shadows, scorch and darkening sprites): the colour eased to the blend's neutral, 1 (or 0.5
 // for the 2x multiply), which leaves the target as it was
@@ -67,6 +69,10 @@ struct PixelKey {
     // reflection vector, the cube texel and the depth. 0: the cube is sampled as the game does. kEnvAlphaBlend,
     // kEnvInvAlphaBlend: the draw blends by its alpha, which scales the weight
     uint32_t env = 0;
+    // the game's environment map at stage env_block - 1 blocked while the material maps (PBR) light the world alone:
+    // a shine or lighting pass runs with the cube at its neutral (black, or the modulate's neutral) and so leaves the
+    // target as it was; a base pass (kEnvOpaque) gets the cube's mean colour. Flags as env's
+    uint32_t env_block = 0;
     // soft particle: faded where it meets the scene behind it, by the copy of the depth buffer at t4 (reversed depth).
     // kSoftAlpha fades the alpha (the blend reads it), kSoftColour the colour (additive with a source of ONE),
     // kSoftMul / kSoftMul2 the colour toward the multiply's neutral
@@ -91,6 +97,12 @@ struct PixelKey {
     // taken out, world space noise moving with the wind (licking flames, billowing smoke lit through by the sun,
     // shimmering glows), different for every sprite
     uint32_t volume = 0;
+    // the modern look on a game effect the modern particle system leaves to the game (its vertex program shapes and
+    // turns it on the GPU, so the game draws it, placed and moved as Crimson Skies does): 1 a tracer (a white hot
+    // core in a glow of its colour, bright far off), 2 a muzzle flash (a flame's colour by its heat, its card's faint
+    // background taken out; a rocket's motor flame and the boost's too), 3 a rocket's flare (a white hot core in a warm glow),
+    // 4 a lamp (a core in veiling glare, the lamp's colour); 16: a source of ONE, the colour premultiplied by the shape
+    uint32_t fxlook = 0;
     bool operator==(const PixelKey& o) const;
 };
 
@@ -231,6 +243,10 @@ struct DrawConstants {
     // [12-15] the world to clip transform (rows, as [0-3]), to find a point in the scene's depth; [16] the wind's
     // velocity (world units a second), the scene's depth bound (soft particles)
     float pvol[17][4];
+    // the wind (gpu/wind.h) for the trees' sway and the painted blades: [0] its direction (x, z), its speed with the
+    // gusts now, its variation (wind_variation, 0 to 2); [1] the gusts now (a fraction added), the time, the wind's
+    // direction on screen (x right, y up)
+    float wind[2][4];
 };
 
 }  // namespace gpu
