@@ -150,7 +150,7 @@ Command line: `--no-launcher` skips the launcher once, `--launcher` shows it eve
 
 Advanced graphics > **Particles** picks the particle system (`particle_system`):
 
-- **GPU particles + Effekseer** (default, `modern`): a GPU particle system (`sdk/runtime/gpu/gpu_particles.h`) draws
+- **GPU particles + Effekseer** (`modern`; experimental and a work in progress, not recommended): a GPU particle system (`sdk/runtime/gpu/gpu_particles.h`) draws
   the game's smoke, fire, explosions, dust, mist, spray and sparks itself, and Effekseer effects play where effects
   stand still. Tracers, muzzle flashes and rocket flames stay the game's own draws (the game builds them on the GPU),
   with their shapes drawn by the shader: a capsule of light for tracers, a heat coloured flame and a round flare. The game still decides when each particle starts, where,
@@ -164,13 +164,13 @@ Advanced graphics > **Particles** picks the particle system (`particle_system`):
   sparks, embers, smoke, dust and droplets. These are moved by gravity, buoyancy, the level's wind and gusts, curl
   noise turbulence, the planes' wakes and the explosions' blasts, and bounce off the depth buffer. The air over fire
   and explosions shimmers.
-- **Enhanced**: the game's own particles with the Red Skies touches: soft particles, smoke lighting, explosion debris,
+- **Enhanced** (default, `enhanced`, recommended): the game's own particles with the Red Skies touches: soft particles, smoke lighting, explosion debris,
   shockwaves and the optional 3D particles.
 - **Vanilla**: the game's particles as they were; soft particles, smoke lighting, explosion debris and shockwaves off.
 
 | Key | Values |
 |---|---|
-| `particle_system` | `modern` (default), `enhanced` or `vanilla` |
+| `particle_system` | `enhanced` (default), `modern` (experimental, a work in progress) or `vanilla` |
 | `particle_quality` | `low`, `medium`, `high` (default), `ultra`, `cinematic`: the GPU particles' budget (32768, 65536, 131072, 262144, 524288), how many each effect throws off (40% to 200%), and the blended particles' resolution (half, 71%, full at cinematic) |
 | `gpu_particles` | the GPU-simulated particles thrown off effects (on by default) |
 | `particle_budget` | `adaptive` (default) eases emission down as the budget fills; `fixed` lets new particles replace the oldest |

@@ -236,7 +236,7 @@ void Load() {
     s.smoke_lighting = t["smoke_lighting"].value_or(s.smoke_lighting);
     s.particles_3d = t["particles_3d"].value_or(s.particles_3d);
     s.particle_system = t["particle_system"].value_or(s.particle_system);
-    if (s.particle_system != "vanilla" && s.particle_system != "enhanced") s.particle_system = "modern";
+    if (s.particle_system != "vanilla" && s.particle_system != "modern") s.particle_system = "enhanced";
     s.particle_quality = t["particle_quality"].value_or(s.particle_quality);
     if (s.particle_quality != "low" && s.particle_quality != "medium" && s.particle_quality != "ultra" &&
         s.particle_quality != "cinematic")

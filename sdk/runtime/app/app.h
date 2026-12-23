@@ -142,7 +142,7 @@ struct Settings {
     // particles, 3D particles, explosion debris), modern the GPU particle system (gpu/gpu_particles.h) drawing the
     // game's smoke, fire, explosions, dust, spray, sparks and tracers itself, with Effekseer effects where an
     // effects/<family>.efkefc is given
-    std::string particle_system = "modern";
+    std::string particle_system = "enhanced";  // modern: experimental, a work in progress
     std::string particle_quality = "ultra";     // low, medium, high, ultra, cinematic: the GPU particles' budget
     bool gpu_particles = true;                 // modern: the GPU simulated sparks, embers and smoke thrown off effects
     std::string particle_budget = "adaptive";  // fixed or adaptive (emission eased down near the budget)

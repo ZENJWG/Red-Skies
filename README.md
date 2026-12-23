@@ -19,6 +19,8 @@ Support Red Skies on [Patreon](https://www.patreon.com/cw/zeneric09)
 - Native Windows build up to 240 fps, any resolution and aspect ratio, HDR.
 - Modern renderer: ray traced shadows, AO and bounce light, volumetric clouds, FFT ocean, debris physics.
 - DLSS, FSR and XeSS upscaling and frame generation; NVIDIA Reflex, AMD Anti-Lag 2 and Intel XeLL.
+- Enhanced particles (default): the game's own with soft edges, smoke lighting, debris and shockwaves. The GPU
+  particles + Effekseer system is experimental and a work in progress, not recommended yet.
 - Texture, material and mesh packs, AI refinement of textures, meshes and cutscenes on your own PC.
 - Subtitles and sound captions, keyboard and mouse or controller, split-screen, cheats and mission select.
 
@@ -46,7 +48,8 @@ python tools\extract_xiso.py "path\to\your.iso" assets
 build.bat
 ```
 
-The result is `out\build\release\RedSkies.exe`. `tools\make_release.ps1` packs a release without game data.
+build.bat installs missing tools and fetches Effekseer 1.8 to make the effects from `effects\src`. The result is
+`out\build\release\RedSkies.exe`. `tools\make_release.ps1` packs a release without game data.
 
 ## Credits
 

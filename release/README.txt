@@ -11,7 +11,8 @@ New in 1.27.0
   New Frame pacing and latency page: Reflex, Anti-Lag 2 or XeLL and a precise
   FPS limiter. Each level has its own wind, driving smoke, embers and grass.
   New Skip intro option and HUD texture override. Hitch and crash fixes.
-  3D particles are held back for now.
+  Enhanced particles are the default; the GPU particles + Effekseer system is
+  experimental and a work in progress. 3D particles are held back for now.
   See changelog.txt for details.
 
 Optional frame generation

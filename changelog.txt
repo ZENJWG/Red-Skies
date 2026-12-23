@@ -6,11 +6,12 @@ License
   MIT notices (LICENSE-MIT, sdk/LICENSE); earlier releases stay MIT.
 
 Particles
-- New Particles tab with three systems. GPU particles + Effekseer (default)
-  redraws smoke, fire, explosions, dust, spray and sparks on the GPU: soft,
-  lit by the sun, sky and fires, volumetric, sorted without errors, with
-  sparks, embers and droplets that ride the wind and plane wakes. Enhanced
-  keeps the game's particles with 3D volumes; Vanilla is the original.
+- New Particles tab with three systems. Enhanced (default) keeps the game's
+  particles with 3D volumes; Vanilla is the original. GPU particles +
+  Effekseer (experimental, a work in progress, not recommended yet) redraws
+  smoke, fire, explosions, dust, spray and sparks on the GPU: soft, lit by
+  the sun, sky and fires, volumetric, with sparks, embers and droplets that
+  ride the wind and plane wakes.
 - Explosions, fires, shockwaves and electric arcs play Effekseer effects made
   from scratch for Crimson Skies, where the effect stands still.
 - Tracers, muzzle flashes, rocket and boost flames, flares and lamps stay

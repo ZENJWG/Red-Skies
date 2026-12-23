@@ -4342,10 +4342,10 @@
       "id": "particle_system",
       "label": "Particle system",
       "group": "Particles",
-      "help": "GPU particles + Effekseer: a GPU particle simulation draws the game's smoke, fire, explosions, dust, spray, sparks and tracers itself and throws off GPU sparks, embers and smoke; Effekseer effects play where an effects\\<family>.efkefc file is present. Enhanced: the game's own particles with the Red Skies touches. Vanilla: the game's particles as they were.",
+      "help": "Enhanced (default, recommended): the game's own particles with the Red Skies touches. GPU particles + Effekseer: experimental and a work in progress, not recommended; a GPU particle simulation draws the game's smoke, fire, explosions, dust, spray, sparks and tracers itself and throws off GPU sparks, embers and smoke; Effekseer effects play where an effects\\<family>.efkefc file is present. Vanilla: the game's particles as they were.",
       "choices": [
         {
-          "label": "GPU particles + Effekseer",
+          "label": "GPU particles + Effekseer (experimental)",
           "set": {
             "particle_system": "\"modern\""
           }
@@ -4364,7 +4364,7 @@
         }
       ],
       "defaults": {
-        "particle_system": "\"modern\""
+        "particle_system": "\"enhanced\""
       },
       "advanced": true
     },
