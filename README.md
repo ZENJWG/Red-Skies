@@ -1,6 +1,7 @@
 Red Skies
 =========
-<img width="3397" height="1898" alt="RedSkies_PE7fwUI4LG" src="https://github.com/user-attachments/assets/735bbe7b-67b8-4b39-880d-152c3a8bab48" />
+
+<img width="3399" height="1907" alt="RedSkies_KlfcJMXKaM" src="https://github.com/user-attachments/assets/d730fe08-6a28-4d21-9c4f-159da6fd6f0b" />
 
 <img width="3411" height="1634" alt="image" src="https://github.com/user-attachments/assets/8f4a58fc-2623-4ee5-8fc5-8e6932a5b2c5" />
 
