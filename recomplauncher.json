@@ -431,24 +431,24 @@
         {
           "label": "Off",
           "set": {
-            "low_latency": "off"
+            "low_latency": "\"off\""
           }
         },
         {
           "label": "On",
           "set": {
-            "low_latency": "on"
+            "low_latency": "\"on\""
           }
         },
         {
           "label": "On + Boost",
           "set": {
-            "low_latency": "boost"
+            "low_latency": "\"boost\""
           }
         }
       ],
       "defaults": {
-        "low_latency": "on"
+        "low_latency": "\"on\""
       }
     },
     {
@@ -460,18 +460,18 @@
         {
           "label": "Auto",
           "set": {
-            "frame_limiter": "auto"
+            "frame_limiter": "\"auto\""
           }
         },
         {
           "label": "Precise timer",
           "set": {
-            "frame_limiter": "precise"
+            "frame_limiter": "\"precise\""
           }
         }
       ],
       "defaults": {
-        "frame_limiter": "auto"
+        "frame_limiter": "\"auto\""
       },
       "advanced": true
     },
