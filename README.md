@@ -5,7 +5,16 @@ Red Skies
 
 <img width="3411" height="1634" alt="image" src="https://github.com/user-attachments/assets/8f4a58fc-2623-4ee5-8fc5-8e6932a5b2c5" />
 
+
+## Gameplay Showcase
+
+[![Watch Gameplay](https://www.youtube.com/watch?v=MyZTZGYProM)
+
+
 <a href="https://recomplauncher.com/game/red-skies"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
+
+
 
 [Changelog](changelog.txt) · [Guide and settings](docs/GUIDE.md) · [Ocean](docs/OCEAN.md) · [Mesh packs](docs/MESH_PACKS.md)
 
