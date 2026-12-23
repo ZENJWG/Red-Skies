@@ -5,18 +5,18 @@ Red Skies
 
 <img width="3411" height="1634" alt="image" src="https://github.com/user-attachments/assets/8f4a58fc-2623-4ee5-8fc5-8e6932a5b2c5" />
 
-<h2 align="center">Gameplay Showcase</h2>
+<h2 align="center">Red Skies Gameplay Showcase</h2>
 
 <p align="center">
-  <a href="[https://www.youtube.com/watch?v=VIDEO_ID](https://www.youtube.com/watch?v=MyZTZGYProM)">
-    <img src="<img width="3397" height="1907" alt="vlc_3uywaZhgvb" src="https://github.com/user-attachments/assets/df5a2b63-22fb-41ca-9dbc-9a06a9244279" />"
+  <a href="https://www.youtube.com/watch?v=MyZTZGYProM">
+    <img src="https://github.com/user-attachments/assets/df5a2b63-22fb-41ca-9dbc-9a06a9244279"
          width="100%"
          alt="Watch Red Skies Gameplay">
   </a>
 </p>
 
 <p align="center">
-  <i>Click the thumbnail to watch the gameplay showcase.</i>
+  <i>▶ Click the thumbnail to watch the gameplay showcase.</i>
 </p>
 
 <a href="https://recomplauncher.com/game/red-skies"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
