@@ -44,13 +44,14 @@
 #include "core/log.h"
 #include "cpu/x86_context.h"
 #include "gpu/backend.h"
+#include "gpu/fx_viewer.h"
 #include "kernel/kernel.h"
 
 namespace free_cam {
 
 bool g_show_hud = true;
 bool g_pause_menu = true;
-uint32_t g_speed = 31;
+uint32_t g_speed = 2;
 uint32_t g_look = 100;
 bool g_invert = false;
 uint32_t g_pad_layout = 0;
@@ -249,7 +250,8 @@ void Fly(float dt) {
     auto pressed = [&](int i) { return pad.analog[i] > 0x40; };
     float lt = pad.analog[6] / 255.0f, rt = pad.analog[7] / 255.0f;
 
-    if (down(kReset) || pressed(3)) {  // Y
+    // (Y is the particle viewer's while it is on: its playback speed)
+    if (down(kReset) || (pressed(3) && !gpu::fx_viewer::g_on.load())) {  // Y
         Begin(g_saved_eye, g_saved_at, g_saved_up);
         return;
     }

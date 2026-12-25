@@ -80,8 +80,8 @@ draw, with one camera a frame. Vertex-program output needs no capture.
 
 ## Phase 3: DXR
 
-**First step done: ray traced sun shadows** (`runtime/gpu/rt_shadows.{h,cpp}`). Settings `rt_shadows` (off by
-default) and `rt_shadow_strength` (0-100, 45 by default); **F4** toggles them in game.
+**First step done: ray traced sun shadows** (`runtime/gpu/rt_shadows.{h,cpp}`). Settings `rt_shadows` (on by
+default) and `rt_shadow_strength` (0-100, 40 by default); **F4** toggles them in game.
 
 - Each world draw is added on the CPU: main target, z buffer, writing depth, and not mirrored (the water's
   reflection draws the scene again under a mirrored World). Most of this game's world is drawn blended and alpha
@@ -139,7 +139,7 @@ ReSTIR, denoised with NRD.
 
 `runtime/gpu/modern_sky.{h,cpp}`, after Guerrilla's Nubis. The research and formulas are in
 [NUBIS_CLOUDS.md](NUBIS_CLOUDS.md). Setting `modern_sky` (off by default); **F6** toggles it in game. Settings
-`cloud_coverage` (0-100, 45), `cloud_bottom` and `cloud_top` (game units, 1500 and 4000), `cloud_shadows` (on).
+`cloud_coverage` (0-100, 65), `cloud_bottom` and `cloud_top` (game units, 1500 and 4000), `cloud_shadows` (on).
 
 - The game's sky is program `162F75947F17F05F` (two draws, first in each frame, z test off), listed in
   `gpu::g_sky_programs` by `src/common/game_info.cpp`. While the modern sky is on, its first draw is replaced by
@@ -269,7 +269,7 @@ Research and sources are in [SEA_OF_THIEVES_WATER.md](SEA_OF_THIEVES_WATER.md). 
   keeping the silver lining.
 - **Cirrus:** a thin sheet at `max(9000, cloud_top + 3000)` units. The base noise is streaked 3.5:1 along the wind and
   broken up by the detail noise. It is lit mostly in front of the sun and fades toward the horizon. Its amount is
-  `cirrus_coverage` (45%).
+  `cirrus_coverage` (50%).
 - **Horizon:** it takes only 45% of the game's fog colour now (`HorizonFog`, shared with the modern fog), so the
   horizon keeps the atmosphere's own colour.
 
@@ -606,6 +606,211 @@ Fragments, ejected casings and the renderer's sparks collide with the world, eac
 - **Sea:** crossing height 0 queues a splash (`TakeImpacts`, drawn as droplets with `water_spray`), keeps 13% of the
   speed and sinks slowly (casings 0.8, fragments 1.65 units a second). Sparks go out.
 
+### PhysX and Blast debris (`gpu/debris_physx.{h,cpp}`, `physx_debris`, `blast_wreckage`, on; Red Skies particles)
+
+How the debris is divided, with the Red Skies particle system (`particle_system = "redskies"`):
+- **Large: NVIDIA PhysX 5 rigid bodies.** The game's thrown wreck pieces and the wreckage panels.
+- **Breaking: NVIDIA Blast.** The panels are cut into cells and break apart along their bonds.
+- **Small: GPU mesh particles.** The tumbling 3D fragments (`F_SHARD`) stay with the MiniEngine-design system.
+- **Micro: GPU sprites.** Sparks, chips, dust, embers and ash, also MiniEngine-design.
+- **Volumetrics: Flow.** Fire and smoke grids stay with NVIDIA Flow or Red Skies' own solver.
+- **Water: the FFT ocean.** Spray and foam come from the ocean and the GPU particles.
+- **Casings:** stay with the swept collision above.
+
+With the Enhanced or Vanilla particle system nothing here runs: debris keeps the swept collision.
+
+- **Build:** `cmake/PhysXBlast.cmake` compiles the CPU parts as static libraries with the game's clang and `/MD`
+  runtime: `rs_physx` (foundation, geometry and cooking, low level, scene, queries, extensions) and `rs_blast` (low
+  level and damage shaders). PhysX's own presets and Blast's packman are not used.
+  - Excluded: PVD, serialization, GPU and CUDA. Nothing needs CUDA or Vulkan.
+  - The sources are the `physx` and `blast` folders of the PhysX repository; build.bat fetches them sparse beside
+    `flow`. Without them the game builds as before (`Built()` is false).
+- **Threads:** PhysX steps on the render thread right after the world snapshot is published (`shards::Publish`).
+  - The step uses the game's clock (none while paused, at most 0.1 s), split into steps of at most 1/60 s.
+  - It uses PhysX's CPU dispatcher with 2 worker threads.
+  - The game thread's hooks read the poses the last step left. They take a mutex, never the scene.
+- **Fragments** (hooks in `src/common/debris_lifetime.cpp`):
+  - The spawn hook (0x17BA52) resets an address that is used again.
+  - The move hook (0x17B77A) records the throw, the spin (+0x44, scaled by the game's constant at 0x28EC70) and the
+    pivot (+0x78).
+  - The pose hook (0x17B7A3) records the final transform at esp+0x84.
+  - Not made a body: a transform whose place is not the fragment's own (a parent's transform after it), and a mirrored
+    or degenerate one. These are left to the game.
+  - **Shape:** the next step makes a body whose hull is a 32-vertex convex hull of the smallest moving snapshot mesh
+    that holds the pivot. Without one it is a small box. Density 450, mass about the pivot.
+  - **Driving:** PhysX then places the fragment (`FragmentStep`, moved on by the game's step) and turns it
+    (`FragmentPose`, its axes keeping the game's scale). The game keeps its life, its drawing and its cleanup.
+  - At most 96 bodies. One unseen for 30 steps is released.
+- **Wreckage:** an explosion of size 12 or more not over the sea calls `Explosion`, which throws 1 to 4 panels.
+  - **Templates:** 5, made at start. Each is a bent plate of 7 to 12 Voronoi cells (half-plane clipping), the cells
+    extruded into prisms.
+  - **Blast asset:** a root chunk; the cells are support chunks, bonded along their shared edges (area, centroid and
+    normal).
+  - **Bodies:** each actor is one PhysX body of its cells' hulls, density 1100.
+  - **Fire:** 60% start burning; heat cools over about 14 s.
+  - **Life:** 25 to 40 s times `debris_lifetime`. Released past it when 120 units from the camera, past twice it
+    anywhere, past 2500 units, or 8 units under the sea. At most 160 bodies.
+- **Breaking:** hard contacts (change of speed over 5) and explosions within twice their size queue damage.
+  - Blast's radial falloff shaders (`NvBlastExtFalloffGraphShader`) work at the hit in the panel's frame:
+    `NvBlastActorGenerateFracture`, `ApplyFracture`, then `Split`. One break per actor per step.
+  - Each new actor becomes a body with the old one's pose and motion, plus a kick away from the hit.
+  - Explosions also push every body within reach.
+- **World:** the snapshot's static meshes near the bodies are cooked into double-sided PhysX triangle meshes.
+  - A mesh over 20000 triangles is cooked in 64-unit cells. At most 4 cooks or 5 ms per step.
+  - Kept by (owner, cell) with the owner pinned. Dropped after 600 steps unused.
+  - While bodies are alive the snapshot gathers meshes every frame (`Active()`).
+- **Moving world:** each step, up to 6 moving snapshot meshes near the bodies (aircraft, boats, vehicles) become
+  kinematic convex hulls about their middle.
+  - Each is moved there from where it was a step ago. Its velocity is the snapshot's (its aircraft's), else from the
+    last step's hull of its size nearest. So a plane or boat going through the wreckage throws it aside.
+  - Skipped: a mesh holding one of our own fragment bodies (its own picture) and a moving piece under 2 units.
+  - The wreckage's own triangles are never in the snapshot (`RtShadows::AddTriangles` marks them).
+- **New level:** the game's clock going back clears every body, as does turning both options off or leaving the Red
+  Skies particle system.
+- **Sea and air:** buoyancy at height 0 by the share of the body under it (0.75 of its weight for panels, 0.6 for
+  fragments), so they float a while and sink. Water drag and angular damping. Air drag against the level's wind.
+- **Events to the particles** (`TakeEvents`, read in `ModernParticlesApply`):
+  - Hard contacts become impact emitters: stone chips and dust on the world, metal sparks on hard hits and body
+    on body.
+  - Entries into the sea become water impacts (spray, and foam over the ocean).
+  - Burning panels give off smoke and, while hot, flames (`Family::Smoke`, `Family::Fire`).
+- **Drawing:** pipeline kinds 19 and 20 (`vspanel`, `pspanel` in `kDraw`), after the fragments' meshes.
+  - Triangles come from the CPU each frame: 3 float4 a vertex (place and heat; normal and seed; velocity, the body's
+    plus its turn), in the upload ring, read through t11.
+  - Kind 19 writes the frame's depth; kind 20 tests against it in the shader.
+  - **Look:** scorched sheet metal lit as `psmesh`, sooted in patches, torn edges glowing as a blackbody while hot.
+  - **Motion:** drawn again into the upscaler's and frame generator's motion (`EffectsMotion`, kind 21, `pspanelmv`)
+    with each vertex's own velocity.
+  - **Shadows:** the triangles are a moving caster in the RT (or raster) shadow scene each frame
+    (`RtShadows::AddTriangles`, replaced by the next frame's).
+- **Stats:** with `particle_diagnostics`, every 600 frames: fragments, panels, bodies, cooked static meshes, splits,
+  CPU ms.
+
+## GPU particles: how they move and look (Red Skies particles, `gpu_particles.h cssim`, `psgpu`)
+
+- **The wind by height** (`WindAt`): the 1/7 power law of the atmosphere's boundary layer, measured up from
+  `tier.w` (the sea's level; the particle viewer's stage). The whole of the effects' wind (1.5 times the level's,
+  as every effect has it) from 100 units up, 0.72 of it at 10 and 0.6 at the ground, where NVIDIA Flow's boxes take
+  the same 0.6. The grass clippings' lift keeps the flat wind it was tuned on.
+- **Drag through the air, not the ground:** sparks, embers and water drops relax toward the local air (wind, shared
+  air) at their speed-dependent rates, and a spark's or ember's carried source motion (`carry`) is braked with them,
+  so sparks off a plane at 70 units/s trail about 25 units behind it within a second. Their streaks, ribbons and
+  motion vectors use the whole motion (`vel + carry`). Fragments keep their ground-relative drag (it is stronger
+  than a solid chunk's: relative to the wind it would blow them sideways).
+- **Hot smoke is a thermal:** buoyancy 2.2 x sqrt(size, 1 to 25) fading at 0.25 a second, so a fire's or blast's
+  smoke rises about 5 to 20 units in 6 s by its size (it rose 1.6 whatever its size); cool smoke keeps 1.1, fading at
+  0.5 a second.
+- **Blasts counted once:** smoke, dust, mist, flames, embers, leaves, ash and grit inside the shared air's grid take
+  the blast's air from the field alone; outside it, and for sparks, drops and fragments, the direct push stays.
+- **Puffs still shrink as they go** (`PuffScale`): kept on purpose. Left spreading, the game's smoke flipbook's last,
+  soft frames were drawn large and showed as flat grey discs over the fireballs.
+- **Embers** are burning char and fuel: 1450 K (1700 hot) cooling to 800 K, orange to deep red, as bright at birth as
+  before (their light against 1500 K). Their trail ribbons (psribbon) are drawn the same way, with the ember's
+  flicker and fade, at about half a spark trail's width and soft edged. Sparks' trails keep their gold.
+
+## GPU particles: culling, distance field, bindless batches, async compute (Red Skies particles)
+
+- **Tiled occlusion culling** (`cstiles` in `gpu/gpu_particles.h`). Before the update, one 16 by 16 thread group a
+  tile finds the farthest scene distance over each 16 by 16 pixel tile of this frame's depth (a groupshared
+  `InterlockedMax`). `cssim` then skips listing a particle for drawing when its nearest point is beyond that distance
+  for every tile it covers. `cshzb` keeps the farthest of those over 64 and 256 pixel tiles as well, so a particle of
+  any size up to 640 pixels' radius is tested against a handful of tiles. Trailed particles are always listed. The tiles hold
+  frames up to 8192 by 4352 (`kCullTiles`); above that the pass is off. `tier.y` says it ran.
+- **Distance field collision** (`gpu/particle_sdf.{h,cpp}`). With collision by depth (no ray traced scene, or none
+  wanted), a worker thread builds an unsigned distance field of the static world round the camera from the RT
+  scene's (or the coast geometry's) static triangles. The field is 128 by 48 by 128 cells of 2.5 units, narrow band 3
+  cells, Ericson's closest point per triangle. It is rebuilt when the camera moves over 80 units across or 24 up, or
+  every 4 s, uploaded as an R16F 3D texture (`t6`) and read by `cssim`. A particle hits where its next position is
+  inside the band and its current one is not, and bounces along the field's gradient. `tier.z` says the field is
+  made; `sdfo` gives its corner and cell size.
+- **Bindless batches (SM 6.6).** With DXC, Shader Model 6.6 and resource binding tier 3, the particle root signature
+  is version 1.1 with `CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED`. The captured quads' pixel shaders read their texture from
+  `ResourceDescriptorHeap[qbase.x + 2 * batch]` (the batch number in the vertex's `info` bits 16 up), so
+  `DrawBatches` merges consecutive batches into one draw. Without 6.6, or if a bindless pipeline fails, it is one draw
+  a batch, as before.
+- **Async compute** (`async_particles`, off). The frame's simulation is recorded at the end of the frame into a
+  compute command list. The compute queue waits on the frame's graphics fence, runs it, and signals its own fence. The
+  next frame's graphics are split at the particle stage (`SplitSubmit`): the world already recorded runs beside the
+  simulation, and the rest waits on the compute fence (`AsyncSettle`) before the pools swap and the particles draw.
+  So they are drawn one frame after they were simulated. That frame writes its own depth and sea, so the simulation
+  reads copies of them, made on the graphics queue. Buffers are handed over in compute-legal states, and a frame's
+  uploads and descriptors are reused only after its compute work is done (`Frame::cfence`). World collision (the TLAS)
+  and the tall grass's clippings (the grass field) are remade by the next frame before it waits, so with either the
+  simulation runs in line.
+- **GPU PhysX** is not used: PhysX's GPU simulation needs CUDA (NVIDIA only). The debris runs on the CPU (above).
+
+## Shared air (`gpu/air_field.h`, `air_field`, on; Red Skies particles)
+
+One velocity field that the effects move in, so aircraft, explosions and weather push smoke, dust, embers, spray and
+NVIDIA Flow's smoke and fire the same way.
+
+- **The field.** 96 x 32 x 96 cells of 6 units (576 x 192 x 576 units, 64 below the camera), R16G16B16A16F, two
+  textures in turn. It follows the camera in whole cells, so what it holds stays put in the world. xyz is the air's
+  motion apart from the level's wind (which every reader adds itself); w is how stirred it is.
+- **`csairfield`** (Shader Model 6.6 with DXC, else 5.0; one source). Each frame, last frame's air is carried along
+  by itself and the wind (semi-Lagrangian) and settles (0.6 a second). Then the sources are stirred in:
+  - *Propeller wash:* the 8 nearest moving aircraft, from the wake tracker's velocities. Each is a slipstream
+    behind it, 0.3 of its size across, widening by 0.15 of its length (12 radii) and fading along it. The air is
+    pushed straight back at the core and turned about the axis toward the rim. The push is 6 + 0.12 of the speed
+    units/s, at most 30, scaled by `airflow::SpeedFactor` and `effect_wake`.
+  - *Blasts:* each explosion's blast (the grass's and particles' list) sends a front out at 70 units/s, as wide as
+    the blast and at least two cells. It pushes the air before it, weaker with distance and age (2.5 s). The air it
+    leaves is carried on and settles.
+- **The planes' wakes stay analytic.** `gpu/airflow.h`'s capsules (wingtip vortices, turbulence, the cleared core)
+  are sharper than 6-unit cells could hold, and every effect already reads them. `airflow::kWakeAtHlsl` is now their
+  single `WakeAt`, shared by the GPU particles, the grass, the world's blended draws and the probes (it was three
+  identical copies).
+- **Readers.**
+  - *GPU particles:* `cssim` adds `AirAt` (t12, the compute root's 18th parameter) to the wind each particle relaxes
+    toward. The stirring also strengthens its curl turbulence. It works on the async compute path too: the field is
+    made after the frame's settle, the other texture is written next frame, and both reads are compute-legal.
+  - *NVIDIA Flow:* `csairprobe` reads the whole air (field plus wakes) at the Flow boxes' middles and copies it back.
+    kFrames later it is added to each box's wind, so a plane passing a burning wreck bends its smoke.
+  - *Grass and moss:* the bending (`VegetationInteractionCS`) adds last frame's field (`GrassAir`: t11, a linear
+    clamp sampler; `airo` in the constants) to its own wind, blasts and wakes: 0.045 of the air's sideways motion
+    (at most 30 units/s), flattened where it is stirred. The motion pass reads the same field, so the upscalers
+    follow the sway.
+  - *Volumetric clouds and terrain mist:* `SkyAir` (`modern_sky.cpp`) adds `FieldAir` (t10, the sky root's fifth
+    parameter; `air_flo`, `air_fhi` in the cloud constants) to the planes' wake capsules: 0.8 of the air's motion as a
+    displacement, and 0.35 of its stirring thins the cloud. The sky's Draw and its overlay read the same field, which
+    is left readable by pixel shaders. With Async particle simulation on, the clouds go without it: a texture the
+    compute queue reads cannot also be in the pixel shader state. The sky's shaders are precompiled: after changing
+    them, run `sdk/runtime/gpu/raster/compile.py sky`.
+  - The grass and the clouds both fade the field out over its last two cells, so the grid's edge never shows.
+  - Both skip the field in calm air: 8 s after the last propeller wash or blast it has settled to under 1%, and
+    from then until the next one they read no texture.
+
+## Effects library: where each effect lives
+
+The effects extend MiniEngine's GPU particle design, NVIDIA Flow and PhysX instead of using their defaults. The
+shaders are HLSL embedded in the runtime and compiled at start (DXC for Shader Model 6.x, FXC 5.0 where DXC or the
+GPU lacks it; pipelines cached, `gpu/pso_cache.h`). No custom effect needs Vulkan or CUDA. (Flow itself runs on a
+Vulkan device beside the game; Red Skies' own solver stands in without it.) Each effect has one home. The shared
+pieces are single copies: `airflow::kKernelHlsl` and `kWakeAtHlsl` for the wakes, `modern_particles::kHead` and
+`kBody` for the particles' constants, hashing, noise and projection.
+
+| Effect | Where | Built on |
+|---|---|---|
+| Spawn | `csemit`, `csgrass` (`gpu_particles.h kSim`) | MiniEngine `ParticleSpawnCS` |
+| Simulate | `cssim` (gravity, drag toward the air, buoyancy, curl turbulence, wakes, blasts, shared air) | MiniEngine `ParticleUpdateCS` |
+| Collision | `cssim`: depth buffer, ray traced world (TLAS), distance field (`particle_sdf`), FFT sea surface | |
+| Compact | `cssim` packs survivors into the other pool; `csargs`, `csfinal` | MiniEngine pools |
+| Cull | `cstiles`, `cshzb` (tiled occlusion, 16, 64 and 256 pixel tiles), sub-pixel and distance culling in `cssim` | |
+| Sort | `cssortinit` to `cssortout` (bitonic) | MiniEngine `BitonicSort` |
+| Sparks | `vsgpu`/`psgpu`: velocity-stretched, blackbody HDR; trails `vsribbon`/`psribbon` | |
+| Dust, smoke | `vsgpu`/`psgpu`, `vsquad`/`psquad`: soft (linear depth), lit, flipbook, eroded | |
+| Mesh debris | `vsmesh`/`psmesh` (GPU fragments, PBR by material), `vspanel`/`pspanel` (Blast wreckage) | PhysX, Blast |
+| Shockwave | `post_fx.cpp pscomposite`: world shell, depth-tested | |
+| Heat distortion | `vsheat`/`psheat` (fire, explosions), `pshaze` (engine exhaust) | |
+| Wind field, wake, propeller wash | `air_field.h csairfield`, `airflow.h` capsules, `wind.h` | |
+| Water impact | `cssim` sea crossing: foam, droplets, sinking; `aircraft_water_wake.h` | modern water |
+| Condensation | `post_fx` contrails (`pscontrail`), wingtip vortices in the wake kernel | |
+| Volumetric lighting | moment shadow maps, `particle_volume.h` (fluid boxes), RT shadows | Flow |
+| Composite | `psoitresolve`, `psoittemporal`, `pscomposite` (moments OIT, HDR) | |
+| Motion vectors | `psquadmv`, `psgpumv`, `psmeshmv`, `pspanelmv` | |
+| Fluid smoke and fire | `flow_fluid.cpp` (combustion, decay, lobed blasts), `FlowExportCS.hlsl` | NVIDIA Flow 2 |
+| Rigid debris | `debris_physx.cpp` (kinematic aircraft hulls, buoyancy, contacts to GPU events) | PhysX 5, Blast |
+
 ## Pipelines kept between runs (`gpu/pso_cache.h`)
 
 Every level is a new process, so every pipeline was made again at each level's start. `PsoLibrary` (an
@@ -654,7 +859,7 @@ The lens water itself is `kLensHlsl` (gpu/spray.cpp). Every drop lives on its ow
 - **What drives them:** below about 0.9 of top speed, two layers run down under gravity. Above 0.1, a polar layer is dragged outward by the airflow, faster with speed.
 - **Settings:**
   - `lens_water_density` (0 to 300%, default 100) scales how many beads and running drops a wet lens holds. At 0, only the splash of a sudden soaking is left.
-  - `spray_strength` (0 to 400%, default 250) scales the sea spray under low, fast planes: how high and wide it rises, and how much it wets the lens. In the launcher these are "Lens droplet density" and "Sea spray strength".
+  - `spray_strength` (0 to 400%, default 100) scales the sea spray under low, fast planes: how high and wide it rises, and how much it wets the lens. In the launcher these are "Lens droplet density" and "Sea spray strength".
 
 ## Ray traced ambient occlusion and global illumination
 
@@ -837,7 +1042,7 @@ Set on the Advanced graphics page's **Surfaces and weather** and **Look** sectio
 
 ## Draw distance
 
-`draw_distance` (100 to 500%, default 300%) scales the camera's far value, `[[camera+0xE3C]+0x50]`, at 0x2D53C
+`draw_distance` (100 to 500%, default 500%) scales the camera's far value, `[[camera+0xE3C]+0x50]`, at 0x2D53C
 before the camera builds its projection (`src/common/draw_distance.cpp`). The game's distance checks read the same
 value. The game's fog (start, end and density), the modern fog's default distance and the modern water's fog scale by
 the same factor, so the extra distance is not hidden in fog.
@@ -888,3 +1093,38 @@ See [Aircraft water wakes](AIRCRAFT_WATER_WAKES.md) for controls, implementation
 ### Local atmospheric wakes (1.23.0)
 
 Aircraft/airship airflow now affects volumetric cloud density, terrain mist, local height haze and alpha-blended cloud/smoke cards using a shared compact capsule field. See [Atmospheric wakes](ATMOSPHERIC_WAKES.md) for settings, performance limits and validation.
+
+## Vegetation (gpu/vegetation.h)
+
+The grass, moss and other plants. `gpu::Vegetation` holds nothing of the renderer: a device, a command list and a few
+callbacks, so `tools/vegetation_validation` runs the same code without the game, under the debug layer. Its shaders are
+the files of `gpu/shaders/vegetation`, joined by `cmake/VegetationShaders.cmake` and compiled on a worker the first time
+(Shader Model 6.5). Mesh shaders and wave operations are needed; without them the ground's shader paints blades.
+
+A frame, in `GrassApply` after the world and before the ray traced shadows and the upscale:
+
+| Pass | What it does |
+| --- | --- |
+| `VegetationClassifyPS`, `MossMaterial` | in the terrain's own pixel shader (`shaders.cpp`): what grows there by the class of its texture (`terrain::ClassOf`), written to an R32G32_UINT mask; moss and lichen as a surface: triplanar height, micro normals, blended by height, darker and glossier when wet |
+| `VegetationHiZCS` | the depth, halved again and again |
+| `VegetationFieldCS` | the mask into the field: 9 levels of 512 x 512 texels of 16 bytes round the camera (height, normal, colour, cover, class, wetness), one pixel in four a frame; the steep faces into a hash of 262,144 cells. The terrain's own triangles, kept as they are drawn, are drawn from above into each level as its window moves, so ground not yet seen has its height |
+| `VegetationWindCS`, `VegetationInteractionCS`, `VegetationDamageCS` | the bending: a damped spring a patch (3 levels of 256 x 256, from 0.5 units), pushed by the wind and its gusts, the shared air, the aircraft's wakes and the blasts; flattening and scorching kept and healed. Stepped at `vegetation_wind_rate` |
+| `GrassCanopyCS` | how much sun reaches the roots; one level a frame |
+| `VegetationCullCS` | the patches in range, in view, not hidden (Hi-Z) and not bare |
+| `VegetationScatterCS` | their blades and plants: spread evenly, gathered into Voronoi clumps, the species by `VegetationBiome`; each sorted into a list by its size on the screen |
+| `GrassNearMS`, `GrassMediumMS`, `GrassFarMS`, `FlowerMS`, `FernMS`, `ShrubMS`, `IvyMS`, `ReedMS`, `MossMicroLeafMS`, `MossShellMS` | the lists drawn, each by an indirect mesh dispatch |
+| `GrassLightingPS` | two sided light, light through the blade, the roots' and the canopy's shade, gloss, wetness; solid parts first, then the soft edges: their depth, then their colour where that depth holds, so their order cannot change |
+| `GrassMotionPS` | the blades' own motion for the upscalers |
+
+- *Budget.* The time a frame took (a few frames old) and how full the lists were scale the blades' share between 25 and
+  100%, slowly. The renderer's own guard (`kGrassLoads`) is separate: it only keeps the GPU from hanging.
+- *Shadows.* No blade goes into an acceleration structure. The blades lie under the frame's ray traced shadows and
+  occlusion through the depth and a flag target with the ground's normal; their shade on each other is the canopy's.
+- *Work graph.* `VegetationWorkGraph` runs the culling and the scatter as two nodes (Shader Model 6.8, D3D12 Work Graphs
+  tier 1.0), with the same functions; the drawing stays indirect mesh dispatch, as mesh nodes are not in a released
+  Direct3D. In the harness it costs what the compute passes cost.
+- *Particles.* The particle simulation reads the same field for clippings, leaves blown off by the wind and pollen.
+- *Trees.* `leafLight` (`shaders.cpp`) lets the sun through the cut out leaves of the game's own trees.
+- *Tests.* `check_shaders.py` compiles every entry point; `vegetation_test.py` draws scenes of each ground offline, times
+  each pass and counts the debug layer's messages; `terrain_shaders.cpp` with `check_terrain.py` compiles the game's
+  own terrain and leaf shaders for every class.

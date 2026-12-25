@@ -29,6 +29,17 @@ float Smooth(float e0, float e1, float x) {
 
 }  // namespace
 
+// how hot the air is at p, 0 to 1: a fire's or an explosion's
+float Contrails::HeatAt(const float p[3]) const {
+    float heat = 0;
+    for (size_t i = 0; i + 4 < hot_.size(); i += 5) {
+        const float* h = hot_.data() + i;
+        const float o[3] = {h[0] - p[0], h[1] - p[1], h[2] - p[2]};
+        if (h[3] > 0) heat = std::max(heat, h[4] * (1 - Smooth(0.4f, 1.0f, Len(o) / h[3])));
+    }
+    return heat;
+}
+
 void Contrails::Update(const Craft* c, size_t n, double now, float dt, const float* cloud, const float* damp,
                        const float* smoke, size_t smokes) {
     if (now < now_ || now - now_ > 0.5) { tracks_.clear(); orphans_.clear(); }
@@ -41,6 +52,8 @@ void Contrails::Update(const Craft* c, size_t n, double now, float dt, const flo
     in_cloud_ = 0;
     in_damp_ = 0;
     over_sea_ = 0;
+    game_trails_ = 0;
+    std::erase_if(game_tips_, [&](const auto& kv) { return now - std::max(kv.second.side[0].at, kv.second.side[1].at) > 1.0; });
     for (size_t i = 0; i < n; i++) {
         const Craft& cr = c[i];
         Track& tr = tracks_[cr.id];
@@ -59,6 +72,7 @@ void Contrails::Update(const Craft* c, size_t n, double now, float dt, const flo
             tr.wait = 0;
             tr.have_vel = false;
             tr.intensity = tr.wet = 0;
+            tr.head_on[0] = tr.head_on[1] = false;
             for (auto& t : tr.tips) t.clear();
             continue;
         }
@@ -71,6 +85,7 @@ void Contrails::Update(const Craft* c, size_t n, double now, float dt, const flo
             if (Len(v) > 600.0f) {  // moved, not flown: a respawn, a cut
                 tr.have_vel = false;
                 tr.intensity = 0;
+                tr.head_on[0] = tr.head_on[1] = false;
                 for (auto& t : tr.tips)
                     if (!t.empty()) orphans_.push_back(std::move(t)), t.clear();
                 continue;
@@ -91,7 +106,7 @@ void Contrails::Update(const Craft* c, size_t n, double now, float dt, const flo
         }
         if (!tr.have_vel) continue;
         tr.speed = Len(tr.vel);
-        if (tr.speed < 1e-3f || tr.wait > 0.15f) { tr.intensity = tr.wet = 0; continue; }
+        if (tr.speed < 1e-3f || tr.wait > 0.15f) { tr.intensity = tr.wet = 0; tr.head_on[0] = tr.head_on[1] = false; continue; }
         float dir[3] = {tr.vel[0] / tr.speed, tr.vel[1] / tr.speed, tr.vel[2] / tr.speed};
         // the turn's pull: the acceleration across the flight path, in g (the game's units are about metres)
         float along = Dot(tr.acc, dir);
@@ -104,7 +119,7 @@ void Contrails::Update(const Craft* c, size_t n, double now, float dt, const flo
         const float cloud_density = cloud ? cloud[i] : 0.0f;
         const float cloud_in = Smooth(0.12f, 0.40f, cloud_density);
         float mist_in = 0, smoke_in = 0;
-        if (turn_vapour_ >= 0) {
+        {
             mist_in = Smooth(0.20f, 0.65f, damp ? damp[i * 2] : 0.0f);
             for (size_t s = 0; s < smokes && smoke; ++s) {
                 const float* sp = smoke + s * 4;
@@ -117,11 +132,15 @@ void Contrails::Update(const Craft* c, size_t n, double now, float dt, const flo
             }
         }
         if (cloud_in > 0.05f) ++in_cloud_;
-        if (std::max(mist_in,smoke_in) > 0.05f) ++in_damp_;
-        const float in = std::max({cloud_in,mist_in,0.7f*smoke_in});
+        if (turn_vapour_ >= 0 && std::max(mist_in,smoke_in) > 0.05f) ++in_damp_;
+        const float heat = tune_.dynamic ? HeatAt(cr.pos) : 0.0f;
+        const float dry = 1 - 0.85f * heat;
+        const float in_cloud = tune_.contrails ? cloud_in * tune_.density : 0.0f;
+        const float in_damp = turn_vapour_ >= 0 ? std::max(mist_in, 0.7f * smoke_in) * tune_.vapour_density : 0.0f;
+        const float in = std::max(in_cloud, in_damp);
         const float speed = Smooth(40.0f, 95.0f, tr.speed);
         const float load = 0.24f + 0.76f*Smooth(1.3f, 5.5f, tr.g);
-        const float want = in > 0.015f && (cr.size <= 0 || cr.size <= 45.0f) ? 0.65f*in*speed*load : 0.0f;
+        const float want = in > 0.015f && (cr.size <= 0 || cr.size <= 45.0f) ? 0.65f*in*speed*load*dry : 0.0f;
         tr.wet = in;
         tr.water = 0;
         // Stop depositing instantly on exit. Already deposited points dissipate independently.
@@ -159,22 +178,68 @@ void Contrails::Update(const Craft* c, size_t n, double now, float dt, const flo
         if (wl < 1e-4f) continue;
         for (float& x : wing) x /= wl;
         float half = cr.size > 2.0f && cr.size < 60.0f ? std::clamp(cr.size * 0.45f, 3.0f, 9.0f) : 5.5f;
-        if (tr.intensity > 0.02f) emitting_++;
-        // a point a tip every 1/20 s, while it trails or the last point did
-        bool last_on = !tr.tips[0].empty() && tr.tips[0].back().a > 0.02f;
-        const bool on = tr.intensity > 0.02f;
-        if ((on && now - tr.last_emit >= 1.0 / 20.0) || (!on && last_on)) {
-            tr.last_emit = now;
-            for (int s = 0; s < 2; s++) {
-                float sign = s ? 1.0f : -1.0f;
-                Point p;
-                for (int k = 0; k < 3; k++) p.p[k] = cr.pos[k] + wing[k] * half * sign - (cr.axes_ok ? cr.axes[0][k] : dir[k]) * 1.5f;
-                p.t = now;
-                p.a = on ? tr.intensity : 0.0f;
-                p.water = tr.water;
-                tr.tips[s].push_back(p);
+        // the game's own wing trails: how strong each tip's is in this air
+        const GameTips* gt = nullptr;
+        if (auto it = game_tips_.find(cr.id); it != game_tips_.end()) gt = &it->second;
+        float own[2] = {};
+        for (int s = 0; s < 2; s++)
+            if (gt && tune_.contrails && now - gt->side[s].at < 0.15 && now >= gt->side[s].at)
+                own[s] = 0.75f * tune_.density * (0.55f + 0.45f * speed) *
+                         (tune_.dynamic ? (1 + 1.4f * cloud_in + 0.8f * mist_in + 0.5f * smoke_in) * dry : 1.0f);
+        if (own[0] > 0 || own[1] > 0) game_trails_++;
+        for (int s = 0; s < 2; s++) tr.tip[s] += (own[s] - tr.tip[s]) * (1 - std::exp(-dt * 12.0f));
+        const bool any = tr.intensity > 0.02f || tr.tip[0] > 0.02f || tr.tip[1] > 0.02f;
+        if (any) emitting_++;
+        // each tip as it is now, and a point left of it every so often while it trails (a long lived trail's farther
+        // apart, 1/20 to 1/9 s) or the last one did
+        float apart = 0.05f;
+        for (int s = 0; s < 2; s++) {
+            const float sign = s ? 1.0f : -1.0f;
+            Point& p = tr.head[s];
+            const bool known = gt && now - gt->side[s].at < 0.15;
+            for (int k = 0; k < 3; k++)
+                p.p[k] = known ? gt->side[s].end[k]
+                               : cr.pos[k] + wing[k] * (tr.out[s] > 0 ? tr.out[s] : half) * sign -
+                                     dir[k] * (tr.out[s] > 0 ? tr.back[s] : 1.5f + tr.speed * 0.02f);
+            if (known && gt->side[s].at == now) {
+                const float d[3] = {p.p[0] - cr.pos[0], p.p[1] - cr.pos[1], p.p[2] - cr.pos[2]};
+                tr.back[s] = -Dot(d, dir);
+                tr.out[s] = std::sqrt(std::max(Dot(d, d) - tr.back[s] * tr.back[s], 0.01f));
             }
+            const float sum = tr.intensity + tr.tip[s];
+            // whose it is: the vapour's share of it (the rest the contrail's)
+            const float cond = in_cloud + in_damp > 1e-4f ? in_damp / (in_cloud + in_damp) : 0.0f;
+            const float share = sum > 1e-4f ? tr.intensity * cond / sum : 0.0f;
+            const float trail = sum > 1e-4f ? tr.tip[s] / sum : 0.0f;
+            const float widen = tune_.dynamic ? 1 + 0.6f * std::max(cloud_in, mist_in) + 0.3f * smoke_in - 0.4f * heat : 1.0f;
+            const float last = tune_.dynamic ? (1 + 0.4f * cloud_in + 0.2f * mist_in) * (1 - 0.5f * heat) : 1.0f;
+            p.wide = (tune_.width + (tune_.vapour_width - tune_.width) * share) * widen;
+            p.life = std::clamp((kLife + (kTrailLife - kLife) * trail) *
+                                (tune_.length + (tune_.vapour_length - tune_.length) * share) * last, 0.1f, 6.0f);
+            p.t = now;
+            p.a = sum > 0.02f ? std::min(sum, 3.0f) : 0.0f;
+            p.water = tr.water;
+            tr.head_on[s] = p.a > 0;
+            apart = std::max(apart, std::clamp(p.life / 14.0f, 0.05f, 0.11f));
         }
+        const bool last_on = (!tr.tips[0].empty() && tr.tips[0].back().a > 0.02f) ||
+                             (!tr.tips[1].empty() && tr.tips[1].back().a > 0.02f);
+        if ((any && now - tr.last_emit >= apart) || (!any && last_on)) {
+            tr.last_emit = now;
+            for (int s = 0; s < 2; s++) tr.tips[s].push_back(tr.head[s]);
+        }
+    }
+    // what hot air passes over what was left before
+    if (tune_.dynamic && !hot_.empty()) {
+        const float keep = std::exp(-dt * 7.0f);
+        auto dry_out = [&](std::vector<Point>& pts) {
+            for (Point& p : pts)
+                if (p.a > 0)
+                    if (const float h = HeatAt(p.p); h > 0.01f) p.a *= 1 + (keep - 1) * h;
+        };
+        for (auto& [id, tr] : tracks_)
+            for (auto& t : tr.tips) dry_out(t);
+        for (auto& t : orphans_) dry_out(t);
     }
     // units gone: their trails fade on their own
     for (auto it = tracks_.begin(); it != tracks_.end();) {
@@ -188,7 +253,7 @@ void Contrails::Update(const Craft* c, size_t n, double now, float dt, const flo
     }
     auto prune = [&](std::vector<Point>& pts) {
         size_t k = 0;
-        while (k < pts.size() && now - pts[k].t > kLife) k++;
+        while (k < pts.size() && now - pts[k].t > pts[k].life) k++;
         if (k) pts.erase(pts.begin(), pts.begin() + long(k));
     };
     for (auto& [id, tr] : tracks_)
@@ -218,19 +283,24 @@ uint32_t Contrails::Segments(float* out, const float eye[3]) const {
         float score;
     };
     std::vector<Seg> segs;
-    auto add = [&](const std::vector<Point>& pts) {
+    auto add = [&](const std::vector<Point>& pts, const Point* head = nullptr) {
         for (size_t i = 1; i < pts.size(); i++) {
             const Point& a = pts[i - 1];
             const Point& b = pts[i];
             if (a.a < 0.01f && b.a < 0.01f) continue;
-            if (b.t-a.t > 0.13 || b.t < a.t) continue; // never connect separate encounters
-            float age = float(now_ - a.t) / kLife;
+            if (b.t-a.t > 0.2 || b.t < a.t) continue; // never connect separate encounters
+            float age = std::min(float(now_ - a.t) / a.life, 1.0f);
             float d[3] = {a.p[0] - eye[0], a.p[1] - eye[1], a.p[2] - eye[2]};
             segs.push_back({&a, &b, std::max(a.a, b.a) * (1 - age) / (1 + Len(d) / 150.0f)});
         }
+        // from the last point to the wing
+        if (head && !pts.empty() && pts.back().t < head->t && head->t - pts.back().t < 0.2 && head->t == now_) {
+            float d[3] = {head->p[0] - eye[0], head->p[1] - eye[1], head->p[2] - eye[2]};
+            segs.push_back({&pts.back(), head, std::max(pts.back().a, head->a) / (1 + Len(d) / 150.0f)});
+        }
     };
     for (const auto& [id, tr] : tracks_)
-        for (const auto& t : tr.tips) add(t);
+        for (int s = 0; s < 2; s++) add(tr.tips[s], tr.head_on[s] ? &tr.head[s] : nullptr);
     for (const auto& t : orphans_) add(t);
     std::sort(segs.begin(), segs.end(), [](const Seg& x, const Seg& y) { return x.score > y.score; });
     uint32_t n = uint32_t(std::min<size_t>(segs.size(), kSegments));
@@ -239,16 +309,18 @@ uint32_t Contrails::Segments(float* out, const float eye[3]) const {
         float age0 = float(now_ - s.a->t), age1 = float(now_ - s.b->t);
         // Narrow, short-lived condensation tubes; water share is reserved (always zero).
         float wv = 0.5f * (s.a->water + s.b->water);
-        auto radius = [&](float age) { return 0.13f + 0.55f * std::sqrt(std::max(age, 0.0f) / kLife); };
-        auto fade = [&](float a, float age) {
-            float life = kLife * (1 - 0.4f * wv);
-            return 0.42f * a * std::pow(std::max(1 - age / life, 0.0f), 1.8f);
+        auto radius = [&](const Point& p, float age) {
+            return p.wide * (0.13f + 0.55f * std::sqrt(std::clamp(age / p.life, 0.0f, 1.0f)));
+        };
+        auto fade = [&](const Point& p, float age) {
+            float life = p.life * (1 - 0.4f * wv);
+            return 0.42f * p.a * std::pow(std::max(1 - age / life, 0.0f), 1.8f);
         };
         float* o = out + i * 12;
-        o[0] = s.a->p[0], o[1] = s.a->p[1], o[2] = s.a->p[2], o[3] = radius(age0);
-        o[4] = s.b->p[0], o[5] = s.b->p[1], o[6] = s.b->p[2], o[7] = radius(age1);
+        o[0] = s.a->p[0], o[1] = s.a->p[1], o[2] = s.a->p[2], o[3] = radius(*s.a, age0);
+        o[4] = s.b->p[0], o[5] = s.b->p[1], o[6] = s.b->p[2], o[7] = radius(*s.b, age1);
         // Keep existing tube layout; water share is now zero.
-        o[8] = fade(s.a->a, age0), o[9] = fade(s.b->a, age1);
+        o[8] = fade(*s.a, age0), o[9] = fade(*s.b, age1);
         o[10] = age0, o[11] = age1 + 4.0f * std::round(std::clamp(wv, 0.0f, 1.0f) * 15.0f);
     }
     return n;
@@ -261,6 +333,7 @@ cbuffer P : register(b1) { float4 k[16]; };
 Texture2D<float4> t0 : register(t0);
 Texture2D<float4> t1 : register(t1);
 Texture2D<float4> t2 : register(t2);
+Texture2D<float4> t3 : register(t3);  // the depth, for the composite's shockwaves (else null)
 SamplerState ls : register(s0);
 SamplerState ps : register(s1);
 float4 vs(uint id : SV_VertexID) : SV_Position {
@@ -674,7 +747,7 @@ float4 psexpose(float4 pos : SV_Position) : SV_Target {
 // everything onto the frame: t0 the frame, t1 the bloom (alpha the exposure), t2 the god rays (alpha the sun's
 // visibility). k0 1 / size, bloom strength, rays strength; k1 sun uv, on screen, aspect; k2 sun colour, flare on;
 // k3 exposure on, flare strength; k4 film look, grain, vignette, time; k5 to k8 explosions' shockwaves (centre uv,
-// radius, strength); k9 the region grade's shadow tint and strength, k10 its highlight tint and saturation, k11 lens
+// radius, strength; k12 their shells' fronts, k13 their middles, as stored depths); k9 the region grade's shadow tint and strength, k10 its highlight tint and saturation, k11 lens
 // softness, the grade's contrast and lift
 float3 shoulder(float3 x) {
     float s = 0.8;
@@ -684,11 +757,19 @@ float ring(float r, float at, float w) { return exp(-pow((r - at) / w, 2)); }
 float4 pscomposite(float4 pos : SV_Position) : SV_Target {
     float2 uv = pos.xy * k[0].xy;
     float2 asp1 = float2(k[1].w, 1);
-    // shockwaves: a thin ring of bent air running out from each explosion, the frame behind it pushed outward
+    // shockwaves: a thin ring of bent air running out from each explosion, the frame behind it pushed outward. A
+    // shell in the world: what lies in front of it (an aircraft between the camera and the blast) is not bent
     float2 duv = 0;
+    uint dw = 0, dh = 0;
+    t3.GetDimensions(dw, dh);
+    float dscene = dw > 0 ? t3.Load(int3(min(uint2(uv * float2(dw, dh)), uint2(dw, dh) - 1), 0)).r : 0;
     [unroll] for (int s = 0; s < 4; s++) {
         float4 sw = k[5 + s];
         if (sw.w <= 0 || sw.z <= 0) continue;
+        float front = k[12][s], mid = k[13][s];
+        float behind = front > mid + 1e-7 ? saturate((front - dscene) / (front - mid)) : 1;
+        if (dw > 0 && behind <= 0) continue;
+        sw.w *= dw > 0 ? behind : 1;
         float2 d = (uv - sw.xy) * asp1;
         float r = length(d);
         float x = (r - sw.z) / max(sw.z * 0.16, 1e-4);

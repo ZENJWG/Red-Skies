@@ -359,6 +359,7 @@ cbuffer W : register(b0) {
     float4 wake[48]; // per wake: x0 z0 x1 z1, age0 age1 strength signed width (negative = flyby)
     float4 lighting;
     float4 fly_bounds, boat_bounds; // conservative XZ bounds for wake shader rejection
+    float4 plants;   // algae afloat (1)
 };
 Texture2DArray<float4> disp : register(t0);
 Texture2DArray<float4> deriv : register(t1);
@@ -788,6 +789,16 @@ PO ps(VO i) {
     float3 trans = exp(-float3(0.34,0.16,0.095)*opticalDepth / max(nv,0.34));
     float3 shallowBody = sss.rgb * light * float3(0.83,0.87,0.86);
     col = lerp(col, shallowBody*(1-F)+refl*F+spec*sunI, shallow*0.40);
+    // algae and weed afloat in the calm of the shallows, in torn mats that ride the current; the surf breaks them up
+    if (plants.x > 0 && opticalDepth > 0.35 && opticalDepth < 5.5) {
+        float2 q = p.xz + flow.yz*0.6 + float2(sin(t*0.05),cos(t*0.043))*1.6;
+        float mats = ShoreNoise(q*0.045)*0.62 + ShoreNoise(q*0.21+17)*0.38;
+        float torn = ShoreNoise(q*1.3+5) * (1-smoothstep(0.15,0.8,footprint)) + 0.5*smoothstep(0.15,0.8,footprint);
+        float mat = smoothstep(0.60,0.74,mats + (torn-0.5)*0.22);
+        mat *= smoothstep(0.35,1.0,opticalDepth) * (1-smoothstep(3.0,5.5,opticalDepth)) * (1-saturate(density*4)) * plants.x;
+        float3 weed = lerp(float3(0.13,0.19,0.05),float3(0.24,0.27,0.09),torn) * (sunI*(0.018+0.025*saturate(dot(N,sun.xyz)))+amb.rgb*0.07);
+        col = lerp(col, weed, mat*0.60);
+    }
     col = lerp(col, foam_col, fm);
 
     // Debug only: set to 1 for atlas coverage/distance/depth, 2 for foam sources.
@@ -1978,7 +1989,7 @@ bool ModernWater::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, const View
     // constants
     struct {
         float vp[16], inv_vp[16], eye[4], grid[4], patch[4], sun[4], sun_col[4], amb[4], fogc[4], fogp[4], deep[4],
-            sss[4], size[4], shore[4], wakec[4], wake[kWakes * 8], lighting[4], fly_bounds[4], boat_bounds[4];
+            sss[4], size[4], shore[4], wakec[4], wake[kWakes * 8], lighting[4], fly_bounds[4], boat_bounds[4], plants[4];
     } c{};
     static_assert(sizeof(c) <= kCbSize);
     static_assert(offsetof(decltype(c), wakec) == 20 * 16);
@@ -2074,6 +2085,7 @@ bool ModernWater::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, const View
     c.wakec[2] = shore_have_ && coast_ready_ && app::Get().coastal_simulation ? shore_cell_ : 0;
     c.wakec[0] = float(wn);
     c.wakec[1] = app::Get().water_caustics ? 1.0f : 0.0f;
+    c.plants[0] = app::Get().ground_cover && app::Get().vegetation_flowers != "off" ? 1.0f : 0.0f;  // algae afloat
     c.wakec[3] = app::Get().water_spray ? std::min(2.0f, float(app::Get().spray_strength) / 125.0f) : 0.0f;
     if (wn) std::memcpy(c.wake, p.wakes, wn * 8 * sizeof(float));
     for (uint32_t j=0; j<wn && c.wake[j*8+7]<0; ++j) c.lighting[1] += 1.0f;

@@ -86,6 +86,7 @@ void Start(bool meshes, bool materials, bool videos) {
     auto root = app::ExeDir();
     auto game = s.game_path.empty() ? app::DefaultGamePath() : Path(s.game_path);
     if (game.empty()) { message = "Select your game first"; return; }
+    if (meshes && s.mesh_quality > 2) { message = "Choose Low, Medium or High under Normal models to build"; return; }
     auto script = root / "refine" / "setup.ps1";
     std::error_code ec;
     if (!fs::is_regular_file(script, ec)) { message = "Missing refine/setup.ps1"; return; }

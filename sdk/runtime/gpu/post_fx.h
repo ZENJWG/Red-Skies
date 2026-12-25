@@ -58,7 +58,28 @@ void TakeGlowSeen(uint32_t out[2]);
 class Contrails {
 public:
     static constexpr uint32_t kSegments = 96;  // to the pass, 3 float4 each
-    static constexpr float kLife = 0.75f;       // seconds a trail point lives
+    static constexpr float kLife = 0.75f;       // seconds a point of condensation lives, at 100%
+    static constexpr float kTrailLife = 1.5f;   // one of the game's own wing trails
+
+    // the settings, 1 is 100%: contrails (the game's wing trails, and condensation in clouds) and vapour (condensation
+    // in mist and smoke). A wingtip leaves one trail, whichever of them make it. dynamic: thicker, wider and longer in
+    // clouds, mist and smoke, thinned and cut short by the hot dry air of fire and explosions
+    struct Tune {
+        bool contrails = true, dynamic = false;
+        float width = 1, density = 1, length = 1;
+        float vapour_width = 1, vapour_density = 1, vapour_length = 1;
+    };
+    void SetTune(const Tune& t) { tune_ = t; }
+    // the game trails its own ribbon from this unit's wingtip (side 0 or 1): the ribbon's end in the frame being drawn.
+    // (Taken as it is: the unit's place is the game's newest, a step ahead of the plane drawn)
+    void GameTip(uint32_t id, int side, const float end[3], double now) {
+        Tip& t = game_tips_[id].side[side & 1];
+        for (int k = 0; k < 3; k++) t.end[k] = end[k];
+        t.at = now;
+    }
+    // fires and explosions near: x y z radius strength each, for the next Update
+    void SetHot(const float* hot, size_t n) { hot_.assign(hot, hot + n * 5); }
+    int GameTrails() const { return game_trails_; }
 
     // cloud: the clouds' density at each unit (ModernSky::DensityAt), below 0 when not known; null: none known.
     // Vapour trails only in clouds, and for a moment after leaving one.
@@ -92,7 +113,20 @@ private:
         double t;
         float a;
         float water = 0;  // water vapour (low over the sea) rather than a cloud's
+        float life = kLife, wide = 1;
     };
+    struct Tip {
+        float end[3] = {};
+        double at = -1e9;
+    };
+    struct GameTips {
+        Tip side[2];
+    };
+    float HeatAt(const float p[3]) const;
+    Tune tune_;
+    std::unordered_map<uint32_t, GameTips> game_tips_;
+    std::vector<float> hot_;
+    int game_trails_ = 0;
     struct Track {
         float pos[3] = {}, vel[3] = {}, acc[3] = {};
         bool have_pos = false, have_vel = false;
@@ -104,6 +138,10 @@ private:
         float water = 0;          // how much of that is the sea's spray and damp, easing as wet does
         double last_emit = 0;
         std::vector<Point> tips[2];
+        float tip[2] = {};        // each tip's strength, eased
+        Point head[2];            // where each tip is now: its trail reaches the wing between two points
+        bool head_on[2] = {};
+        float out[2] = {}, back[2] = {};  // where the game's ribbon had its end: out along the wing (0 not known), and behind
     };
     std::unordered_map<uint32_t, Track> tracks_;
     std::vector<std::vector<Point>> orphans_;  // trails of units no longer seen, until they fade

@@ -410,9 +410,22 @@ float4 psmain(float4 pos : SV_Position) : SV_Target {
 
 // ---------------------------------------------------------------------------------------------------------------------
 const char* kBoostHlsl = R"(
-cbuffer B : register(b1) { float4 a; float4 rect; float4 c; };
-// a: 1/w 1/h seconds aspect; rect: the quad's x0 y0 x1 y1 (uv); c: haze strength, speed blur, blur centre uv
+cbuffer B : register(b1) { float4 a; float4 rect; float4 c; float4 inv[4]; float4 eye; };
+// a: 1/w 1/h seconds aspect; rect: the quad's x0 y0 x1 y1 (uv); c: haze strength, speed blur, blur centre uv;
+// inv: inverse(View x Projection); eye: the camera, and how far the player's plane reaches from it (0: not known)
 Texture2D<float4> scene : register(t0);
+Texture2D<float4> zbuf : register(t1);
+// whether the plane (or anything as near) shows at uv
+bool Plane(float2 uv) {
+    if (eye.w <= 0) return false;
+    uint w, h;
+    zbuf.GetDimensions(w, h);
+    float d = zbuf.Load(int3(clamp(int2(uv * float2(w, h)), int2(0, 0), int2(w, h) - 1), 0)).r;
+    if (d <= 0) return false;
+    float4 q = float4(uv.x * 2 - 1, 1 - uv.y * 2, 1 - d, 1);
+    float4 r = float4(dot(inv[0], q), dot(inv[1], q), dot(inv[2], q), dot(inv[3], q));
+    return length(r.xyz / r.w - eye.xyz) < eye.w;
+}
 SamplerState ls : register(s0);
 float4 vs(uint id : SV_VertexID) : SV_Position {
     float2 t = float2((id << 1) & 2, id & 2);
@@ -438,6 +451,8 @@ float4 psmain(float4 pos : SV_Position) : SV_Target {
         float2 p = uv * float2(a.w, 1) * 55.0;
         float2 n = float2(fbm(p + float2(0, t * 5.0)), fbm(p * 1.1 + float2(t * 3.0, 13.0))) - 0.5;
         off = n * 0.018 * m;
+        // (not the plane, nor a piece of it pulled out over what is behind)
+        if (Plane(uv) || Plane(uv + off)) off = 0;
     }
     float3 col = scene.SampleLevel(ls, uv + off, 0).rgb;
     // speed: the frame streaks outward from the centre, more toward the edges; the middle stays sharp

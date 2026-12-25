@@ -260,6 +260,7 @@ def textures(args, work):
         output = work / 'output'
         output.mkdir()
         generate(files, cache, output, status, args.source_mode, args.material_ai)
+        (output / '.redskies-sources').write_text(str(len(names)))  # the game's total, for the launcher's status
         return output
     output = texture_progress(args.clean, args.upscale, names)
     output.mkdir(parents=True, exist_ok=True)
@@ -291,6 +292,7 @@ def textures(args, work):
                 pending.pop(0).result()
         for job in pending:
             job.result()
+    (output / '.redskies-sources').write_text(str(len(names)))  # the game's total, for the launcher's status
     return output
 
 
@@ -358,6 +360,7 @@ def videos(args):
     output = Path('movies/replacement/_local')
     output.mkdir(parents=True, exist_ok=True)
     (output / '.redskies-generated').write_text('videos')
+    (output / '.redskies-sources').write_text(str(len(files)))  # the game's total, for the launcher's status
     progress = video_progress(args.clean, args.upscale)
     codec = video_codec(ffmpeg)
     print('Video encoder:', codec[1], flush=True)
@@ -473,6 +476,9 @@ def videos(args):
 
 
 PRESETS = ('low', 'medium', 'high')
+# the mesh generator's version, kept in each preset's .redskies-generated: a preset made by an older one is rebuilt
+# (2: curved PN patches over every smooth or faceted curve, bevelled hard edges; launcher.cpp checks it too)
+MESH_GENERATOR = 'meshes 2'
 WORK_PREFIX = 'refine-work-'
 # what a work folder holds: one left by an older version (tempfile's tmp*) is recognised by these alone
 WORK_PARTS = {'assets', 'aircraft', 'disc', 'output'}
@@ -542,7 +548,7 @@ def publish(args):
             output = work / 'output'
             output.mkdir()
             meshes(args, work, output)
-        (output / '.redskies-generated').write_text(args.kind)
+        (output / '.redskies-generated').write_text(MESH_GENERATOR if args.kind == 'meshes' else args.kind)
         status('Activating results')
         if backup.exists():
             shutil.rmtree(backup)
@@ -572,6 +578,9 @@ def main():
     parser.add_argument('--upscale', type=Path)
     parser.add_argument('--material-ai', type=int, choices=range(4), default=0)
     args = parser.parse_args()
+    # below normal priority, inherited by the build workers and the texture dump: the game stays smooth meanwhile
+    import ctypes
+    ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x4000)
     import msvcrt
     with open('refine.lock', 'a+b') as lock:
         msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
@@ -583,8 +592,11 @@ def main():
             if args.lod_quality < args.quality:
                 selected.append(args.lod_quality)
             root = Path('meshes/replacement/_local')
+            def current(q):
+                marker = root / PRESETS[q] / '.redskies-generated'
+                return marker.is_file() and marker.read_text().strip() == MESH_GENERATOR
             missing = [q for q in selected if not all((root / PRESETS[q] / file).is_file()
-                       for file in ('local.rsp', 'ModelDetails.csv', 'OriginalModels.csv'))]
+                       for file in ('local.rsp', 'ModelDetails.csv', 'OriginalModels.csv')) or not current(q)]
             # Complete the pair without redoing an installed partner. An
             # explicit rebuild with both present only refreshes the normal tier.
             for q in missing or selected[:1]:

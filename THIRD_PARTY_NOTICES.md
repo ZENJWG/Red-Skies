@@ -112,18 +112,48 @@ Copyright (c) 2018 RetroAchievements.org) and [cJSON](https://github.com/DaveGam
 Copyright (c) 2009-2017 Dave Gamble and cJSON contributors), each with its license in
 `vendor/rl_achievements/sdk/third_party/`.
 
-## Effekseer
-
-https://github.com/effekseer/Effekseer (tag 1808, Effekseer 1.8): The MIT License, Copyright (c) 2011 Effekseer
-Project. The modern particle system plays its effect files (`sdk/runtime/gpu/effekseer_layer.cpp`); build.bat fetches
-and builds it into `vendor/effekseer/`, and the release carries its license as `licenses/effekseer.txt`. Its DX12
-renderer includes [LLGI](https://github.com/altseed/LLGI) (zlib License, Copyright (c) 2019 Altseed;
-`licenses/llgi.txt`).
-
 ## NVIDIA Flow
 
-build.bat fetches the `flow` folder of https://github.com/NVIDIA-Omniverse/PhysX into `vendor/nvflow/` for a later
-fluid simulation. Nothing of it is built, linked or shipped yet.
+The fluid simulation's NVIDIA Flow 2.2 (`nvflow.dll`, `nvflowext.dll`; `sdk/runtime/gpu/flow_fluid.cpp`), built from
+the `flow` folder of https://github.com/NVIDIA-Omniverse/PhysX, which build.bat fetches into `vendor/nvflow/`. BSD
+3-Clause License, Copyright (c) 2008-2025, NVIDIA Corporation; see `licenses/nvidia-flow.txt`. Flow compiles in the
+Khronos Vulkan and SPIR-V headers (Apache-2.0 or MIT, The Khronos Group Inc.) and NanoVDB's portable header
+(`PNanoVDB.h`, from the OpenVDB project). Its shaders are compiled at build time with slang (shader-slang, MIT
+License) and Microsoft's DXC; neither is shipped.
+## NVIDIA PhysX 5 and NVIDIA Blast
+
+The large debris' rigid bodies and their breaking up (`sdk/runtime/gpu/debris_physx.cpp`) use NVIDIA PhysX 5.13 and
+NVIDIA Blast 5.0, compiled into the game from the `physx` and `blast` folders of
+https://github.com/NVIDIA-Omniverse/PhysX, which build.bat fetches into `vendor/nvflow/`.
+- **PhysX:** Apache License 2.0, Copyright (c) 2008-2026 NVIDIA Corporation & Affiliates (portions Copyright (c)
+  2001-2004 NovodeX AG, 2004-2008 AGEIA Technologies, Inc.); see `licenses/nvidia-physx.txt`.
+- **Blast:** BSD 3-Clause License, Copyright (c) NVIDIA Corporation; see `licenses/nvidia-blast.txt`.
+
+Only the CPU libraries are built, without their samples, tools or GPU parts.
+
+## Microsoft MiniEngine (DirectX-Graphics-Samples)
+
+The Red Skies particle system's GPU design (`sdk/runtime/gpu/gpu_particles.h`: persistent particle pools compacted
+each frame through append counters, indirect dispatch and draw arguments made on the GPU, and the bitonic sort of
+the blended particles) follows MiniEngine's particle system and bitonic sort shaders (`ParticleSpawnCS`,
+`ParticleUpdateCS`, `ParticleDispatchIndirectArgsCS`, `Bitonic*SortCS`) from
+https://github.com/microsoft/DirectX-Graphics-Samples, kept for reference in `vendor/miniengine/`. MIT License,
+Copyright (c) 2015 Microsoft; see `licenses/microsoft-miniengine.txt`:
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+    documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+    to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+    the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+    THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+    CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+    IN THE SOFTWARE.
+
 ## Dear ImGui example code
 
 The launcher's window and Direct3D 11 device setup follow Dear ImGui's `example_win32_directx11` (MIT License,

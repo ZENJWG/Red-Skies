@@ -155,4 +155,19 @@ float4 AirCapsule(float3 p, float4 a, float4 b, float4 e) {
     return float4(shift*f, f*saturate(e.z)*saturate(.55+.9*n1));
 }
 )";
+// the planes' wakes at a point: every capsule of the wake rows summed (each effect's constants hold the rows as
+// float4 wake[WAKE_ROWS]: a header, 3 rows a capsule, the union's bounds in the last two). One copy for every pass
+// that reads them: the GPU particles, the grass, the world's blended draws and the shared air's probes
+inline constexpr const char* kWakeAtHlsl = R"(
+float4 WakeAt(float3 p) {
+    uint n = min((uint)wake[0].w,12u);
+    if (n==0 || any(p<wake[71].xyz) || any(p>wake[72].xyz)) return 0;
+    float4 sum = 0;
+    [loop] for(uint i=0;i<n;++i)
+        sum += AirCapsule(p,wake[1+3*i],wake[2+3*i],wake[3+3*i]);
+    sum.xyz *= min(1.0,45.0/max(length(sum.xyz),.001));
+    sum.w = min(sum.w,.78);
+    return sum;
+}
+)";
 } // namespace gpu::airflow

@@ -20,7 +20,7 @@ player's PC from their own disc. Never commit anything from `assets/`, `generate
 
 ## Build
 
-Requirements are in the README ("Building from source"). `build.bat` does everything the first time. After that:
+Requirements are in the README ("Building"). `build.bat` does everything the first time. After that:
 
 - `cmake --build out\build\release` rebuilds what changed. A runtime-only change rebuilds the exe; the game's code
   (`RedSkies.dll`, translated at first start) counts as stale when it is older than the exe, so touch

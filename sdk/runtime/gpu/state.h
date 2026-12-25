@@ -181,6 +181,9 @@ struct State {
     Surface rt, zs;
     uint32_t scissor_count = 0;
     std::array<uint32_t, 4 * 8> scissors{};
+    // while a game's particle emitter is being drawn: its effect family (particles::Family) + 1, else 0. Told by the
+    // game's own hooks, so the renderer knows for certain whose a draw is (within the range sent with each draw)
+    uint32_t game_particles = 0;
     // fixed function
     std::array<std::array<float, 16>, 512> transforms{};  // by D3DTRANSFORMSTATETYPE
     std::array<float, 17> material{};

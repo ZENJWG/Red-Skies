@@ -50,6 +50,8 @@ constexpr uint32_t kSoftGlow = 16;
 // PixelKey::material: lit by its material map; and its material written to SV_Target1 for the effect lights
 constexpr uint32_t kMaterialOn = 1, kMaterialOut = 2, kMaterialAuto = 4;
 
+constexpr uint32_t kCoverStage = 7, kCoverClass = 4;  // PixelKey::ground_cover: the stage + 1; the class' shift
+
 struct PixelKey {
     uint32_t programmable = 0;
     // combiners, straight from D3DPIXELSHADERDEF
@@ -83,8 +85,11 @@ struct PixelKey {
     uint32_t cloud = 0;  // 1-3 local cloud banks, 4 storm sheet
     uint32_t airflow = 0; // local wake pixel variant, only for blended world effects
     uint32_t text_stages = 0;  // bit per linear text texture
-    uint32_t ground_cover = 0; // terrain albedo stage + 1, zero outside eligible draws
-    uint32_t grass_out = 0;    // with ground_cover: the tall grass mask (gpu/grass_blades.h) at SV_Target1 or 2
+    // what grows on the draw: its terrain albedo's stage + 1 (kCoverStage), the class of that texture above it
+    // (kCoverClass; terrain_material.h Class); zero outside eligible draws
+    uint32_t ground_cover = 0;
+    uint32_t grass_out = 0;    // with ground_cover: the vegetation's mask (gpu/vegetation.h) at SV_Target1 or 2
+    uint32_t leaves = 0;       // a tree's or bush's cut out leaves: lit through by the sun behind them
     // surface detail: an opaque world draw given relief from stage 0's texture, its brightness read as height and
     // lit from the sun's side on screen
     uint32_t relief = 0;
@@ -101,7 +106,8 @@ struct PixelKey {
     // turns it on the GPU, so the game draws it, placed and moved as Crimson Skies does): 1 a tracer (a white hot
     // core in a glow of its colour, bright far off), 2 a muzzle flash (a flame's colour by its heat, its card's faint
     // background taken out; a rocket's motor flame and the boost's too), 3 a rocket's flare (a white hot core in a warm glow),
-    // 4 a lamp (a core in veiling glare, the lamp's colour); 16: a source of ONE, the colour premultiplied by the shape
+    // 4 a lamp (a core in veiling glare, the lamp's colour), 5 a muzzle flash, 6 to 13 particles::RedSkiesLook's;
+    // 16: a source of ONE, the colour premultiplied by the shape
     uint32_t fxlook = 0;
     bool operator==(const PixelKey& o) const;
 };
@@ -166,12 +172,22 @@ struct FixedKey {
 FixedKey MakeFixedKey(const State& s);
 std::string FixedVertexHlsl(uint16_t regs, bool pretransformed, uint64_t decode = 0, const FixedKey& f = {});
 std::string PixelHlsl(const PixelKey& k);
+// the terrain's noise (mossNoise), for the vegetation's own drawing of it (gpu/vegetation.h)
+extern const char* kGroundNoiseHlsl;
 // a screen quad's vertex or pixel shader: texture coordinates as the quad was drawn, before its far edges were pulled out
 std::string QuadHlsl(std::string s);
 // depth stored reversed (1 at the near clip, 0 at the far one) from DrawConstants::zparams, for a vertex shader
 std::string ReversedDepthHlsl(std::string s);
 // the geometry shader that draws a point as its console pixel
 std::string PointHlsl();
+// the 3D particles' HLSL (PixelKey::volume: ParticleVolume and its helpers), for the particle viewer's Enhanced side;
+// it reads pvol[17] from a constant buffer the includer declares
+const char* VolumeHlsl();
+// the Red Skies looks of the game effects it leaves the game to place (PixelKey::fxlook, particles::RedSkiesLook):
+// float4 FxLook(uint look, float2 q, float4 d0, float w, float t, float2 sun, float3 sunc, Texture2D tx,
+// SamplerState sm), q the card's texture coordinates, d0 its vertex colour, w its distance, t seconds, sun the sun's
+// direction on screen (y down), sunc its colour; the colour and the cover, not premultiplied
+const char* FxLookHlsl();
 
 // HLSL a backend extension adds; the defaults write the console path
 struct ShaderHooks {

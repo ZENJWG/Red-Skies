@@ -448,7 +448,11 @@ void WriteDds(const fs::path& path, const Image& img) {
 
 IWICImagingFactory* Wic() {
     thread_local ComPtr<IWICImagingFactory> wic;  // each worker's own
-    if (!wic) CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
+    if (!wic) {
+        // COM on this thread first (the render thread decodes the viewers' textures): already set up is fine
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
+    }
     return wic.Get();
 }
 

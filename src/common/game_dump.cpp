@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -18,6 +19,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <unordered_set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -306,7 +308,8 @@ bool NameChar(uint8_t c) {
 }
 
 void ParseBundle(const std::vector<uint8_t>& d, std::vector<GameTexture>& out, std::set<uint64_t>& seen,
-                 bool keep = true, std::vector<gpu::TextureDesc>* layouts = nullptr) {
+                 bool keep = true, std::vector<gpu::TextureDesc>* layouts = nullptr,
+                 const std::unordered_set<uint64_t>* want = nullptr) {
     auto u16 = [&](size_t at) { return uint32_t(d[at]) | uint32_t(d[at + 1]) << 8; };
     auto u32 = [&](size_t at) { return u16(at) | u16(at + 2) << 16; };
     for (size_t i = 0; i + 8 < d.size(); i++) {
@@ -343,14 +346,203 @@ void ParseBundle(const std::vector<uint8_t>& d, std::vector<GameTexture>& out, s
         t.desc = desc;
         t.key = gpu::texturedumper::KeyOf(desc, &d[data]);
         i = data + size - 1;
+        if (want && !want->count(t.key)) continue;  // only those asked for (the viewers')
         if (!seen.insert(t.key).second) continue;
         if (keep) t.level0.assign(d.begin() + data, d.begin() + data + size);
         out.push_back(std::move(t));
     }
 }
 
+// each bundle of the game (root *.bin, and airplanes.zip, whose members are stored uncompressed so its models read in
+// place): fn(name, bytes). False and error set if the game could not be read
+template <class Fn>
+bool ForEachBundle(std::string& error, Fn fn, fs::path path = GamePath()) {
+    std::error_code ec;
+    if (path.empty() || !fs::exists(path, ec)) {
+        error = "The game was not found: choose your disc image or game folder first.";
+        return false;
+    }
+    auto wanted = [](const std::string& name) {
+        const std::string l = Lower(name), ext = Lower(fs::path(name).extension().string());
+        return ext == ".bin" || (ext == ".zip" && l.rfind("airplanes", 0) == 0);
+    };
+    std::vector<uint8_t> data;
+    if (fs::is_regular_file(path, ec)) {
+        kernel::Disc disc;
+        if (!disc.Open(path, error)) return false;
+        const kernel::Disc::Entry* root = disc.Find("");
+        for (const auto& e : root ? root->children : std::vector<kernel::Disc::Entry>{}) {
+            if (e.dir || !wanted(e.name)) continue;
+            if (!disc.Load(e.name, data) || data.size() != e.size) {
+                error = "Could not read " + e.name + " from the disc image.";
+                return false;
+            }
+            fn(e.name, data);
+        }
+        return true;
+    }
+    for (fs::directory_iterator it(path, ec), end; !ec && it != end; it.increment(ec)) {
+        const fs::path& p = it->path();
+        if (!it->is_regular_file() || !wanted(p.filename().string())) continue;
+        std::ifstream f(p, std::ios::binary);
+        data.assign(std::istreambuf_iterator<char>(f), {});
+        fn(p.filename().string(), data);
+    }
+    if (ec) error = "Could not list the game folder.";
+    return !ec;
+}
+
+// a texture's name as the models name it: lower case, without .tga or .dds and a trailing ~a
+std::string TextureStem(std::string n) {
+    n = Lower(n);
+    if (n.size() > 4 && (n.ends_with(".tga") || n.ends_with(".dds"))) n.resize(n.size() - 4);
+    if (n.ends_with("~a")) n.resize(n.size() - 2);
+    return n;
+}
+
+bool TexChar(uint8_t c) { return std::isalnum(c) || c == '_' || c == '-' || c == '!' || c == '~' || c == '.' || c == ' '; }
+
+bool TexExt(const uint8_t* e) {  // ".tga" or ".dds", any case, then a NUL
+    auto lo = [](uint8_t c) { return char(std::tolower(c)); };
+    if (e[0] != '.' || e[4] != 0) return false;
+    const char a = lo(e[1]), b = lo(e[2]), c = lo(e[3]);
+    return (a == 't' && b == 'g' && c == 'a') || (a == 'd' && b == 'd' && c == 's');
+}
+
+// the model sections of one bundle, as tools/build_rock_pack.py and build_model_details.py read them: a model record
+// (<u32 1><u32 name bytes><name.x[|...]\0><u32 size> then Model_Root), in it each section after its texture names:
+// <u16 vertices><32 bytes each: xyz, a packed normal, four short2><float the UV scale>...<an optional tangent stream>
+// <u16 list indices><list><FFFF or 0000><u16 strip indices><strip>. Its key is meshpack::Original::Identify's
+void ParseModels(const std::vector<uint8_t>& d, std::map<uint64_t, size_t>& index, std::vector<gpu::GameModelData>& out,
+                 const std::map<std::string, uint64_t>& tex_keys) {
+    auto u16 = [](const uint8_t* p) { return uint32_t(p[0]) | uint32_t(p[1]) << 8; };
+    auto u32 = [&](const uint8_t* p) { return u16(p) | u16(p + 2) << 16; };
+    const size_t size = d.size();
+    for (size_t i = 0; i + 16 < size; i++) {
+        if (d[i] != 1 || d[i + 1] || d[i + 2] || d[i + 3] || d[i + 5] || d[i + 6] || d[i + 7]) continue;
+        const size_t L = d[i + 4];
+        if (L < 3 || i + 8 + L + 4 > size || d[i + 8 + L - 1]) continue;
+        std::string name(reinterpret_cast<const char*>(&d[i + 8]), L - 1);
+        bool ok = true;
+        for (char c : name) ok = ok && c >= 0x20 && c <= 0x7e;
+        if (!ok) continue;
+        std::string base = Lower(name.substr(0, name.find('|')));
+        if (base.size() < 3 || !base.ends_with(".x")) continue;
+        const size_t start = i + 8 + L + 4;
+        if (start + 47 > size || std::memcmp(&d[start + 36], "Model_Root\0", 11)) continue;
+        const size_t msize = u32(&d[start - 4]);
+        if (start + msize > size) continue;
+        const uint8_t* raw = &d[start];
+        const size_t rn = msize;
+        // each texture name ending a run of name characters; its section's stream after it
+        size_t from = 0;
+        for (size_t e = 0; e + 5 <= rn; e++) {
+            if (!TexExt(raw + e)) continue;
+            size_t s0 = e;
+            while (s0 > from && TexChar(raw[s0 - 1])) s0--;
+            const size_t p = e + 5;
+            from = p;
+            if (s0 == e || p + 2 > rn) continue;
+            const uint32_t nv = u16(raw + p);
+            size_t q = p + 2 + size_t(nv) * 32 + 17;
+            if (nv < 3 || q + 2 > rn) continue;
+            if (raw[q - 1] == 1) {
+                if (u16(raw + q) != nv) continue;
+                q += 2 + size_t(48) * nv;
+                if (q + 2 > rn) continue;
+            }
+            const uint32_t ni = u16(raw + q);
+            const size_t end = q + 2 + size_t(ni) * 2;
+            if (end + 4 > rn || !((raw[end] == 0xff && raw[end + 1] == 0xff) || (!raw[end] && !raw[end + 1]))) continue;
+            const uint32_t count = u16(raw + end + 2);
+            if (count < 3 || end + 4 + size_t(count) * 2 > rn) continue;
+            std::vector<uint32_t> strip(count);
+            uint32_t lo = 0xffff, hi = 0;
+            for (uint32_t k = 0; k < count; k++) {
+                strip[k] = u16(raw + end + 4 + k * 2);
+                lo = std::min(lo, strip[k]), hi = std::max(hi, strip[k]);
+            }
+            if (hi >= nv) continue;
+            const uint8_t* vb = raw + p + 2 + size_t(lo) * 32;
+            const uint32_t n = hi - lo + 1;
+            for (auto& x : strip) x -= lo;
+            // the key: FNV-1a over the layout, each index, and each vertex's first 16 bytes when first indexed
+            uint64_t h = 14695981039346656037ull;
+            auto mix = [&](uint64_t x) { h = (h ^ x) * 1099511628211ull; };
+            for (uint64_t x : {63ull, 1ull, uint64_t(count), uint64_t(n), 6ull, 32ull, 0ull, 42ull + (12ull << 16), 32ull, 4ull})
+                mix(x);
+            for (uint64_t off : {16ull, 20ull, 24ull, 28ull}) mix(38 + (off << 16)), mix(32), mix(2);
+            std::vector<uint8_t> seen(n, 0);
+            for (uint32_t x : strip) {
+                mix(x);
+                if (!seen[x]) {
+                    seen[x] = 1;
+                    for (int w = 0; w < 4; w++) mix(u32(vb + size_t(x) * 32 + w * 4));
+                }
+            }
+            auto found = index.find(h);
+            if (found != index.end()) {
+                gpu::GameModelData& m = out[found->second];
+                if (m.model.find(base) == std::string::npos && m.model.size() < 200) m.model += " | " + base;
+                continue;
+            }
+            // the diffuse texture: the first of the length-prefixed names running up to the stream (else this one)
+            std::string mat = TextureStem(std::string(reinterpret_cast<const char*>(raw + s0), e + 4 - s0));
+            std::string diffuse;
+            size_t at = p;
+            for (int guard = 0; guard < 8; guard++) {
+                bool got = false;
+                for (size_t len = 6; len <= 0x60 && len + 4 <= at; len++) {
+                    const size_t ns = at - len;
+                    if (u32(raw + ns - 4) != len || !TexExt(raw + at - 5)) continue;
+                    bool chars = true;
+                    for (size_t c = ns; c + 5 < at && chars; c++) chars = TexChar(raw[c]);
+                    if (!chars) continue;
+                    diffuse = std::string(reinterpret_cast<const char*>(raw + ns), len - 1);
+                    at = ns - 4;
+                    got = true;
+                    break;
+                }
+                if (!got) break;
+            }
+            float scale = 0;
+            std::memcpy(&scale, raw + p + 2 + size_t(nv) * 32, 4);
+            gpu::GameModelData m;
+            m.key = h, m.n = count, m.model = base;
+            m.texture = diffuse.empty() ? mat : TextureStem(diffuse);
+            if (auto t = tex_keys.find(m.texture); t != tex_keys.end()) m.tex_key = t->second;
+            m.uv = !diffuse.empty() && scale > 0 && scale < 20;
+            m.v.resize(size_t(n) * 8);
+            for (uint32_t k = 0; k < n; k++) {
+                const uint8_t* r = vb + size_t(k) * 32;
+                float* o = &m.v[size_t(k) * 8];
+                std::memcpy(o, r, 12);
+                const uint32_t u = u32(r + 12);
+                float nx = float(int32_t(u << 21) >> 21) / 1023.0f, ny = float(int32_t(u << 10) >> 21) / 1023.0f,
+                      nz = float(int32_t(u) >> 22) / 511.0f;
+                const float l = std::sqrt(nx * nx + ny * ny + nz * nz);
+                if (l > 1e-9f) nx /= l, ny /= l, nz /= l; else ny = 1;
+                o[3] = nx, o[4] = ny, o[5] = nz;
+                const int16_t s = int16_t(u16(r + 16)), t = int16_t(u16(r + 18));
+                o[6] = m.uv ? float(s) * scale : 0.0f, o[7] = m.uv ? float(t) * scale : 0.0f;
+            }
+            for (uint32_t k = 0; k + 2 < count; k++) {
+                uint32_t a = strip[k], b = strip[k + 1], c = strip[k + 2];
+                if (k & 1) std::swap(a, c);
+                if (a == b || b == c || a == c) continue;
+                m.tri.insert(m.tri.end(), {a, b, c});
+            }
+            if (m.tri.empty()) continue;
+            index[h] = out.size();
+            out.push_back(std::move(m));
+        }
+        i += 8 + L - 1;  // (as the tools' search: on from the name, a model inside another found too)
+    }
+}
+
 // keep false: names, sizes and keys only (the estimate), not the pixels
-std::vector<GameTexture> FindTextures(std::string& error, bool keep = true, fs::path path = GamePath()) {
+std::vector<GameTexture> FindTextures(std::string& error, bool keep = true, fs::path path = GamePath(),
+                                      const std::unordered_set<uint64_t>* want = nullptr) {
     std::vector<GameTexture> out;
     std::set<uint64_t> seen;
     std::error_code ec;
@@ -370,7 +562,8 @@ std::vector<GameTexture> FindTextures(std::string& error, bool keep = true, fs::
                 error = "Could not read " + e.name + " from the disc image.";
                 return {};
             }
-            ParseBundle(data, out, seen, keep);
+            ParseBundle(data, out, seen, keep, nullptr, want);
+            if (want && out.size() >= want->size()) break;  // all found
         }
     } else {
         fs::directory_iterator it(path, ec), end;
@@ -384,7 +577,8 @@ std::vector<GameTexture> FindTextures(std::string& error, bool keep = true, fs::
                 error = "Could not read " + p.filename().string() + " from the game folder.";
                 return {};
             }
-            ParseBundle(data, out, seen, keep);
+            ParseBundle(data, out, seen, keep, nullptr, want);
+            if (want && out.size() >= want->size()) break;
         }
         if (ec) {
             error = "Could not list the game folder.";
@@ -671,6 +865,36 @@ void InstallTextureReader() {
         std::set<uint64_t> seen;
         ParseBundle(bytes, unused, seen, false, &layouts);
         return layouts;
+    };
+    // every model section of the game, for the model viewer with no level loaded (and its textures' keys by name)
+    gpu::g_game_models = [](std::vector<gpu::GameModelData>& out) {
+        std::string error;
+        std::map<std::string, uint64_t> tex_keys;
+        std::map<uint64_t, size_t> index;
+        std::vector<GameTexture> names;
+        std::set<uint64_t> seen;
+        const bool ok = ForEachBundle(error, [&](const std::string&, const std::vector<uint8_t>& data) {
+            names.clear();
+            ParseBundle(data, names, seen, false);
+            for (const GameTexture& t : names) tex_keys.emplace(TextureStem(t.name), t.key);
+            ParseModels(data, index, out, tex_keys);
+        });
+        // a texture named before its bundle came: looked up again now every name is known
+        for (auto& m : out)
+            if (!m.tex_key)
+                if (auto t = tex_keys.find(m.texture); t != tex_keys.end()) m.tex_key = t->second;
+        if (!ok) LOGW("model viewer: %s", error.c_str());
+        LOGR("model viewer: %zu model sections read from the game's files", out.size());
+        return ok;
+    };
+    // the viewers' vanilla textures with no level loaded: those asked for, from the game's own files
+    gpu::g_game_textures = [](const std::vector<uint64_t>& want, std::vector<gpu::GameTextureData>& out) {
+        const std::unordered_set<uint64_t> w(want.begin(), want.end());
+        std::string error;
+        std::vector<GameTexture> found = FindTextures(error, true, GamePath(), &w);
+        for (auto& t : found) out.push_back({t.key, t.desc, std::move(t.level0)});
+        if (!error.empty()) LOGW("viewer textures: %s", error.c_str());
+        return !found.empty() || error.empty();
     };
 }
 

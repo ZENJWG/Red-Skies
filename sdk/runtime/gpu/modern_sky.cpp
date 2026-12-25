@@ -131,6 +131,8 @@ cbuffer Cloud : register(b1) {
     float4 str_bot, str_top, str_cirrus, str_alto, str_low, str_eye;
     float4 air_lo, air_hi;
     float4 air_rows[36];
+    // the shared air (air_field.h): its grid's near corner (w a cell's size, 0 none), far corner
+    float4 air_flo, air_fhi;
 #endif
 };
 float Remap(float v, float lo, float hi, float nlo, float nhi) { return nlo + (v - lo) / (hi - lo) * (nhi - nlo); }
@@ -237,15 +239,35 @@ float CloudDensity(float3 p, bool full) {
 )";
 
 const char* kAirSkyHlsl = R"(
+// the shared air round the camera (air_field.h): the propellers' wash and the blasts' air as the wind carries them
+// (the wind itself apart: the clouds drift with it already); faded over the grid's last two cells so no edge shows
+Texture3D<float4> air_field : register(t10);
+float4 FieldAir(float3 p) {
+    if (air_flo.w <= 0 || any(p < air_flo.xyz) || any(p > air_fhi.xyz)) return 0;
+    float3 span = air_fhi.xyz-air_flo.xyz;
+    float3 n = span/air_flo.w;
+    float3 u = (p-air_flo.xyz)/span;
+    float3 e = min(u,1-u)*n;
+    float fade = saturate(min(e.x,min(e.y,e.z))*.5);
+    float4 s = air_field.SampleLevel(wrap,clamp(u,.5/n,1-.5/n),0);
+    return float4(s.xyz*fade,saturate(s.w)*fade);
+}
 // Reject nearly all distant samples before the capsule loop. No wake can alter the
 // painted sky, atmospheric horizon, or create density where there is no moisture.
 float4 SkyAir(float3 p) {
-    if (air_lo.w <= 0 || any(p < air_lo.xyz) || any(p > air_hi.xyz)) return 0;
+    bool caps = air_lo.w > 0 && all(p >= air_lo.xyz) && all(p <= air_hi.xyz);
+    float4 f = FieldAir(p);
+    if (!caps && f.w <= 0 && !any(f.xyz)) return 0;
     float4 result = 0;
-    [loop] for (uint k=0; k<min((uint)air_lo.w,12u); ++k)
-        result += AirCapsule(p,air_rows[3*k],air_rows[3*k+1],air_rows[3*k+2]);
-    // a plane's passing shows plainly in the cloud and mist: pushed half as far again
-    result.xyz *= 1.4;
+    if (caps) {
+        [loop] for (uint k=0; k<min((uint)air_lo.w,12u); ++k)
+            result += AirCapsule(p,air_rows[3*k],air_rows[3*k+1],air_rows[3*k+2]);
+        // a plane's passing shows plainly in the cloud and mist: pushed half as far again
+        result.xyz *= 1.4;
+    }
+    // the field's air: a gentler push, and a little thinning where it is stirred
+    result.xyz += f.xyz*.8;
+    result.w += f.w*.35;
     float len = length(result.xyz);
     result.xyz *= min(1.0,55.0/max(len,.001));
     result.w = min(result.w,.85);
@@ -1319,7 +1341,9 @@ bool ModernSky::Init(ID3D12Device* dev, ID3D12CommandQueue* queue, const DeviceC
         D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4, 2, 0, 0};
         // t6 t7: the sky dome, t8 the mist, t9 the march's fog light (the overlay's)
         D3D12_DESCRIPTOR_RANGE dome_range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4, 6, 0, 0};
-        D3D12_ROOT_PARAMETER params[4] = {};
+        // t10: the shared air (air_field.h)
+        D3D12_DESCRIPTOR_RANGE air_range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 10, 0, 0};
+        D3D12_ROOT_PARAMETER params[5] = {};
         params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         params[0].Constants = {0, 0, kSkyConstants};
         params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
@@ -1332,6 +1356,9 @@ bool ModernSky::Init(ID3D12Device* dev, ID3D12CommandQueue* queue, const DeviceC
         params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[3].DescriptorTable = {1, &dome_range};
         params[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params[4].DescriptorTable = {1, &air_range};
+        params[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         D3D12_STATIC_SAMPLER_DESC ss[2] = {};
         for (int k = 0; k < 2; k++) {
             ss[k].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -1341,7 +1368,7 @@ bool ModernSky::Init(ID3D12Device* dev, ID3D12CommandQueue* queue, const DeviceC
             ss[k].ShaderRegister = UINT(k);
             ss[k].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         }
-        D3D12_ROOT_SIGNATURE_DESC d{4, params, 2, ss, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+        D3D12_ROOT_SIGNATURE_DESC d{5, params, 2, ss, D3D12_ROOT_SIGNATURE_FLAG_NONE};
         if (!serialize(d, root_)) return false;
     }
     {
@@ -1805,7 +1832,7 @@ void ModernSky::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, D3D12_CPU_DE
     static_assert(sizeof(CloudConstants) == 160, "SkyLight follows cloud9 in the shaders' cbuffer");
     static_assert(sizeof(SkyLight) == 160);
     static_assert(sizeof(CloudConstants) + sizeof(SkyLight) + sizeof(airflow::Volume) == 928);
-    static_assert(sizeof(CloudConstants) + sizeof(SkyLight) + sizeof(airflow::Volume) <= kCbSlotSize);
+    static_assert(sizeof(CloudConstants) + sizeof(SkyLight) + sizeof(airflow::Volume) + sizeof(Params::air_field_rows) <= kCbSlotSize);
     SkyLight sl{};
     {
         const float R = cc.planet_radius, mid = 0.5f * (cc.bottom + cc.top), alto = 0.5f * (cc.top + cc.cirrus_alt);
@@ -1839,6 +1866,12 @@ void ModernSky::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, D3D12_CPU_DE
     std::memcpy(cb_map_ + (frame % kCbSlots) * kCbSlotSize, &cc, sizeof(cc));
     std::memcpy(cb_map_ + (frame % kCbSlots) * kCbSlotSize + sizeof(cc), &sl, sizeof(sl));
     std::memcpy(cb_map_ + (frame % kCbSlots) * kCbSlotSize + sizeof(cc) + sizeof(sl), &p.air, sizeof(p.air));
+    // air_flo, air_fhi: the shared air, none without its texture (the overlay reads the same)
+    float field_rows[8] = {};
+    if (p.air_field) std::memcpy(field_rows, p.air_field_rows, sizeof(field_rows));
+    air_field_ = p.air_field;
+    std::memcpy(cb_map_ + (frame % kCbSlots) * kCbSlotSize + sizeof(cc) + sizeof(sl) + sizeof(p.air), field_rows,
+                sizeof(field_rows));
     D3D12_GPU_VIRTUAL_ADDRESS cb = cb_->GetGPUVirtualAddress() + (frame % kCbSlots) * kCbSlotSize;
     auto view = [&](D3D12_CPU_DESCRIPTOR_HANDLE at, ID3D12Resource* r) {
         D3D12_SHADER_RESOURCE_VIEW_DESC v{};
@@ -1859,6 +1892,7 @@ void ModernSky::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, D3D12_CPU_DE
     DomeViews(at(8), views.inc);
     MistView(at(10));
     NullDepthView(at(11));  // t9: only the overlay reads the fog light; here it is the march's target
+    AirFieldView(at(12));
     auto barrier = [&](Half& t, D3D12_RESOURCE_STATES to) {
         if (t.state == to) return;
         D3D12_RESOURCE_BARRIER b{};
@@ -1881,6 +1915,7 @@ void ModernSky::Draw(ID3D12GraphicsCommandList* cl, uint32_t frame, D3D12_CPU_DE
         cl->SetGraphicsRootConstantBufferView(1, cb);
         cl->SetGraphicsRootDescriptorTable(2, table);
         cl->SetGraphicsRootDescriptorTable(3, {views.gpu.ptr + 8 * UINT64(views.inc)});
+        cl->SetGraphicsRootDescriptorTable(4, {views.gpu.ptr + 12 * UINT64(views.inc)});
         D3D12_CPU_DESCRIPTOR_HANDLE targets[2] = {
             target, {rtv_heap_->GetCPUDescriptorHandleForHeapStart().ptr + 3 * SIZE_T(rtv_inc_)}};
         cl->OMSetRenderTargets(march_fog_ ? 2 : 1, targets, FALSE, nullptr);
@@ -2116,6 +2151,16 @@ void ModernSky::NullDepthView(D3D12_CPU_DESCRIPTOR_HANDLE at) const {
     dev_->CreateShaderResourceView(nullptr, &v, at);
 }
 
+// t10: the shared air Draw was given (air_field_), a null 3D view without it
+void ModernSky::AirFieldView(D3D12_CPU_DESCRIPTOR_HANDLE at) const {
+    D3D12_SHADER_RESOURCE_VIEW_DESC v{};
+    v.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
+    v.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    v.Texture3D.MipLevels = 1;
+    dev_->CreateShaderResourceView(air_field_, &v, at);
+}
+
 void ModernSky::Overlay(ID3D12GraphicsCommandList* cl, uint32_t frame, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
                         DXGI_FORMAT fmt, const Views& views, uint32_t w, uint32_t h, const float vp[16],
                         const float inv_depth_vp[16], float fog_distance) {
@@ -2170,6 +2215,7 @@ void ModernSky::Overlay(ID3D12GraphicsCommandList* cl, uint32_t frame, D3D12_CPU
     DomeViews(at(4), views.inc);
     MistView(at(6));
     dev_->CreateShaderResourceView(fog_.res.Get(), &sv, at(7));
+    AirFieldView(at(8));  // the field Draw's constants describe
     timer_overlay_.Begin(cl, frame);
     cl->SetGraphicsRootSignature(root_.Get());
     cl->SetPipelineState(pso);
@@ -2177,6 +2223,7 @@ void ModernSky::Overlay(ID3D12GraphicsCommandList* cl, uint32_t frame, D3D12_CPU
     cl->SetGraphicsRootConstantBufferView(1, cb_now_);
     cl->SetGraphicsRootDescriptorTable(2, views.gpu);
     cl->SetGraphicsRootDescriptorTable(3, {views.gpu.ptr + 4 * UINT64(views.inc)});
+    cl->SetGraphicsRootDescriptorTable(4, {views.gpu.ptr + 8 * UINT64(views.inc)});
     cl->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
     D3D12_VIEWPORT vpt{0, 0, float(w), float(h), 0, 1};
     D3D12_RECT sc{0, 0, LONG(w), LONG(h)};

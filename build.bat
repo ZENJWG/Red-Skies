@@ -43,11 +43,8 @@ if not defined TOOLS_OK (
 )
 for /f "tokens=*" %%v in ('clang++ --version ^| findstr /i version') do echo       %%v
 
-rem dependencies (docs\GUIDE.md, Particles): Effekseer 1.8 for the modern particles' effect files, NVIDIA Flow
-rem fetched for later; both optional, the build goes on without them
+rem dependencies: NVIDIA Flow and its shader compilers, downloaded when missing; optional, the build goes on without them
 echo [2/4] Dependencies
-call :effekseer
-call :effects
 call :nvflow
 
 rem symbols
@@ -111,115 +108,51 @@ for %%t in (%MISSING%) do (
 call :setuptools
 exit /b 0
 
-rem Effekseer 1.8 (tag 1808): its runtime and DX12 renderer, built with Visual Studio's compiler into
-rem vendor\effekseer\install, which CMakeLists.txt links when it is there
-:effekseer
-set "EFK=%CD%\vendor\effekseer"
-if exist "%EFK%\install\lib\Effekseer.lib" (
-    echo       Effekseer 1.8 already built
-    exit /b 0
-)
-if not exist "%EFK%\src\Dev\Cpp\CMakeLists.txt" (
-    if exist "%EFK%\src" rmdir /s /q "%EFK%\src"
-    echo       fetching Effekseer 1.8 ...
-    git clone --depth 1 --branch 1808 https://github.com/effekseer/Effekseer.git "%EFK%\src" >nul 2>&1 || goto :efknet
-)
-git -C "%EFK%\src" submodule update --init --depth 1 Dev/Cpp/3rdParty/LLGI >nul 2>&1 || goto :efknet
-echo       building Effekseer 1.8 (a few minutes, once) ...
-cmake -S "%EFK%\src" -B "%EFK%\build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl ^
-    "-DCMAKE_INSTALL_PREFIX=%EFK%\install" -DUSE_MSVC_RUNTIME_LIBRARY_DLL=ON -DBUILD_DX9=OFF -DBUILD_DX11=OFF ^
-    -DBUILD_DX12=ON -DBUILD_GL=OFF -DBUILD_VULKAN=OFF -DBUILD_EXAMPLES=OFF -DBUILD_TOOLS=OFF -DBUILD_VIEWER=OFF ^
-    -DBUILD_EDITOR=OFF -DBUILD_TEST=OFF -DNETWORK_ENABLED=OFF > "%EFK%\build.log" 2>&1 || goto :efkfail
-cmake --build "%EFK%\build" >> "%EFK%\build.log" 2>&1 || goto :efkfail
-cmake --install "%EFK%\build" >> "%EFK%\build.log" 2>&1 || goto :efkfail
-echo       Effekseer 1.8 built
-exit /b 0
-:efknet
-echo       Effekseer could not be fetched (no network or git): the game builds without it
-exit /b 0
-:efkfail
-echo       Effekseer did not build (vendor\effekseer\build.log): the game builds without it
-exit /b 0
-
-rem the effect files the modern particles play (effects\<family>\<family>.efkefc, textures beside them): Crimson Skies'
-rem own, made for it from nothing in effects\src (make_textures.py draws the textures, make_effects.py writes the editor
-rem projects), turned into effect files by the Effekseer 1.8 editor: an explosion, a fire, a shock ring, electric arcs.
-rem Smoke, dust, mist, water, debris, glow, sparks and tracers stay the GPU particles'. An effects\<family>.efkefc of
-rem your own plays in place of these.
-:effects
-set "FX=%CD%\effects"
-set "FXTOOL=%CD%\vendor\effekseer\tool"
-set "FXPKG=%FXTOOL%\Effekseer1.80.8Win"
-rem the Effekseer package's sample effects an earlier build installed are taken away (their folders, beside the exe too)
-if exist "%FX%\EFFEKSEER_SAMPLES_LICENSE.txt" (
-    for %%f in (explosion fire shockwave shockwave_ground shockwave_water electric) do (
-        if exist "%FX%\%%f" rd /s /q "%FX%\%%f"
-        if exist "%OUT%\effects\%%f" rd /s /q "%OUT%\effects\%%f"
-    )
-    del "%FX%\EFFEKSEER_SAMPLES_LICENSE.txt"
-    if exist "%OUT%\effects\EFFEKSEER_SAMPLES_LICENSE.txt" del "%OUT%\effects\EFFEKSEER_SAMPLES_LICENSE.txt"
-)
-rem made again when a project or a texture in effects\src is not the one an installed effect was made from
-set "FXNEED="
-for %%f in (explosion fire shockwave shockwave_ground shockwave_water electric) do (
-    if not exist "%FX%\%%f\%%f.efkefc" set "FXNEED=1"
-    fc /b "%FX%\src\%%f.efkproj" "%FX%\%%f\%%f.efkproj" >nul 2>&1 || set "FXNEED=1"
-    for %%t in ("%FX%\src\Texture\*.png") do fc /b "%%~t" "%FX%\%%f\Texture\%%~nxt" >nul 2>&1 || set "FXNEED=1"
-)
-if not defined FXNEED (
-    echo       Effekseer effects already made
-    goto :fxout
-)
-if exist "%FXPKG%\Tool\bin\Effekseer.exe" goto :fxconvert
-echo       fetching the Effekseer 1.8 editor, to make the effect files ...
-if not exist "%FXTOOL%" mkdir "%FXTOOL%"
-curl -sfL -o "%FXTOOL%\Effekseer1.80.8Win.zip" https://github.com/effekseer/Effekseer/releases/download/1808/Effekseer1.80.8Win.zip || goto :fxnet
-tar -xf "%FXTOOL%\Effekseer1.80.8Win.zip" -C "%FXTOOL%" || goto :fxnet
-del "%FXTOOL%\Effekseer1.80.8Win.zip"
-if not exist "%FXPKG%\Tool\bin\Effekseer.exe" goto :fxnet
-:fxconvert
-for %%f in (explosion fire shockwave shockwave_ground shockwave_water electric) do call :fxone %%f
-:fxout
-rem beside the exe now too: the build copies effects\ there only when it links the game
-if exist "%OUT%\%GAME_EXE%.exe" xcopy /e /i /y /q "%FX%" "%OUT%\effects" >nul
-exit /b 0
-:fxone
-rem %1 the family: its project made into an effect file in effects\src (beside the textures it names), then put in
-rem effects\%1 with the textures and a copy of the project it was made from
-if exist "%FX%\src\%1.efkefc" del "%FX%\src\%1.efkefc"
-start "" /wait "%FXPKG%\Tool\bin\Effekseer.exe" -cui -in "%FX%\src\%1.efkproj" -o "%FX%\src\%1.efkefc"
-if not exist "%FX%\src\%1.efkefc" (
-    echo       %1: effects\src\%1.efkproj did not convert
-    exit /b 0
-)
-if exist "%FX%\%1" rd /s /q "%FX%\%1"
-if exist "%OUT%\effects\%1" rd /s /q "%OUT%\effects\%1"
-mkdir "%FX%\%1"
-xcopy /i /y /q "%FX%\src\Texture" "%FX%\%1\Texture" >nul
-move /y "%FX%\src\%1.efkefc" "%FX%\%1\%1.efkefc" >nul
-copy /y "%FX%\src\%1.efkproj" "%FX%\%1\%1.efkproj" >nul
-echo       %1: made from effects\src\%1.efkproj
-exit /b 0
-:fxnet
-echo       the Effekseer editor could not be fetched (no network): the GPU particles draw every effect
-exit /b 0
-
-rem NVIDIA Flow (the PhysX repository's flow folder) into vendor\nvflow: fetched for a later fluid simulation, not yet
-rem built or used by the renderer
+rem NVIDIA Flow, PhysX 5 and Blast (the PhysX repository's flow, physx and blast folders) into vendor\nvflow: the
+rem volumetric fire and smoke (cmake\NvFlow.cmake), the debris' rigid bodies and their breaking up (cmake\PhysXBlast.cmake),
+rem then the shader compilers Flow pins (its dependencies.xml): slang v2025.6.1 and dxc 1.7.2308, each only when missing
 :nvflow
 set "FLOW=%CD%\vendor\nvflow"
 if exist "%FLOW%\flow" (
     echo       NVIDIA Flow already fetched
-    exit /b 0
+    if not exist "%FLOW%\blast\source" (
+        echo       fetching NVIDIA PhysX and Blast ...
+        git -C "%FLOW%" sparse-checkout set flow physx blast >nul 2>&1 && echo       NVIDIA PhysX and Blast fetched ^(vendor\nvflow\physx, blast^) || echo       NVIDIA PhysX and Blast could not be fetched ^(optional^)
+    )
+    goto :flowtools
 )
 if exist "%FLOW%" rmdir /s /q "%FLOW%"
-echo       fetching NVIDIA Flow ...
+echo       fetching NVIDIA Flow, PhysX and Blast ...
 git clone --depth 1 --filter=blob:none --sparse https://github.com/NVIDIA-Omniverse/PhysX.git "%FLOW%" >nul 2>&1 || goto :flownet
-git -C "%FLOW%" sparse-checkout set flow >nul 2>&1 || goto :flownet
-echo       NVIDIA Flow fetched (vendor\nvflow\flow)
+git -C "%FLOW%" sparse-checkout set flow physx blast >nul 2>&1 || goto :flownet
+echo       NVIDIA Flow, PhysX and Blast fetched (vendor\nvflow\flow, physx, blast)
+:flowtools
+call :flowzip slang "%FLOW%\slang\lib\slang.lib" https://github.com/shader-slang/slang/releases/download/v2025.6.1/slang-2025.6.1-windows-x86_64.zip
+call :flowzip dxc "%FLOW%\dxc\bin\x64\dxcompiler.dll" https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.7.2308/dxc_2023_08_14.zip
 exit /b 0
 :flownet
 echo       NVIDIA Flow could not be fetched (optional)
+exit /b 0
+
+rem one of Flow's compilers into vendor\nvflow\<name>: %1 name, %2 a file it holds, %3 the release zip
+:flowzip
+if exist "%~2" (
+    echo       %1 already downloaded
+    exit /b 0
+)
+echo       downloading %1 ...
+if exist "%FLOW%\%1" rmdir /s /q "%FLOW%\%1"
+mkdir "%FLOW%\%1"
+curl -sfL -o "%FLOW%\%1.zip" "%~3" || goto :flowzipnet
+"%SystemRoot%\System32\tar.exe" -xf "%FLOW%\%1.zip" -C "%FLOW%\%1" || goto :flowzipnet
+del "%FLOW%\%1.zip"
+if not exist "%~2" goto :flowzipnet
+echo       %1 downloaded (vendor\nvflow\%1)
+exit /b 0
+:flowzipnet
+if exist "%FLOW%\%1.zip" del "%FLOW%\%1.zip"
+if exist "%FLOW%\%1" rmdir /s /q "%FLOW%\%1"
+echo       %1 could not be downloaded (optional: NVIDIA Flow then needs the Vulkan SDK's, or stays off)
 exit /b 0
 
 :byhand

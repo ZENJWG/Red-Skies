@@ -45,7 +45,7 @@ namespace {
     X(modern_sky, false) X(motion_blur, false) X(bloom, false) X(lens_flare, false) X(auto_exposure, false)            \
     X(contrails, false) X(terrain_mist, false) X(god_rays, false) X(particle_system, std::string("vanilla"))           \
     X(gpu_particles, false) X(heat_distortion, false) X(particle_turbulence, false) X(cloud_wisps, false)              \
-    X(tracer_smoke, false) X(particle_environment, false) X(effekseer_effects, false) X(particles_3d, false)           \
+    X(tracer_smoke, false) X(particle_environment, false)                                    \
     X(smoke_lighting, false) X(surface_detail, false) X(film_look, std::string("off")) X(film_grain, 0u)              \
     X(vignette, 0u) X(region_grade, false) X(lens_softness, 0u) X(shockwaves, false) X(explosion_debris, false)       \
     X(debris_physics, false) X(light_halos, 0u) X(glossy_planes, false) X(water_caustics, false)                      \
@@ -66,6 +66,43 @@ void PutBackOwn(Settings& s) {
 #undef RS_BACK
 }
 }  // namespace
+
+namespace {
+struct VegPreset {
+    const char *name, *detail, *moss, *trans, *flowers, *shadows;
+    uint32_t density, moss_density, moss_distance, rate;
+    float budget;
+};
+constexpr VegPreset kVegPresets[] = {
+    {"performance", "simple", "material", "approximate", "sparse", "analytical", 50, 50, 30, 15, 0.5f},
+    {"balanced", "medium", "hybrid", "on", "medium", "analytical", 75, 75, 40, 20, 1.0f},
+    {"high", "detailed", "hybrid", "on", "high", "cached", 100, 100, 60, 30, 2.0f},
+    {"ultra", "detailed", "leaves", "on", "high", "detailed", 150, 150, 100, 60, 3.0f}};
+}  // namespace
+void ApplyVegetationPreset(Settings& s, const std::string& name) {
+    for (const VegPreset& p : kVegPresets) {
+        if (name != p.name) continue;
+        s.ground_cover = s.grass_blades = s.moss_blades = s.grass_species = true;
+        s.grass_height = s.grass_width = s.moss_height = s.moss_width = s.grass_coverage = 100;
+        s.grass_distance = 500;
+        s.grass_density = p.density, s.moss_density = p.moss_density, s.moss_distance = p.moss_distance;
+        s.grass_detail = p.detail, s.moss_mode = p.moss, s.grass_transmission = p.trans, s.vegetation_flowers = p.flowers;
+        s.vegetation_shadows = p.shadows, s.vegetation_wind_rate = p.rate, s.vegetation_budget = p.budget;
+        s.grass_propwash = s.grass_blast = s.vegetation_damage = true;
+        s.vegetation_quality = name;
+    }
+}
+std::string VegetationPreset(const Settings& s) {
+    for (const VegPreset& p : kVegPresets)
+        if (s.ground_cover && s.grass_blades && s.moss_blades && s.grass_species && s.grass_height == 100 && s.grass_width == 100 &&
+            s.moss_height == 100 && s.moss_width == 100 && s.grass_coverage == 100 && s.grass_distance == 500 &&
+            s.grass_density == p.density && s.moss_density == p.moss_density && s.moss_distance == p.moss_distance &&
+            s.grass_detail == p.detail && s.moss_mode == p.moss && s.grass_transmission == p.trans &&
+            s.vegetation_flowers == p.flowers && s.vegetation_shadows == p.shadows && s.vegetation_wind_rate == p.rate &&
+            s.vegetation_budget == p.budget && s.grass_propwash && s.grass_blast && s.vegetation_damage)
+            return p.name;
+    return "custom";
+}
 
 bool VanillaVisuals() { return g_vanilla.load(); }
 void RequestVanillaToggle() { g_vanilla_asked = true; }
@@ -132,7 +169,7 @@ void Load() {
     s.skip_intro = t["skip_intro"].value_or(s.skip_intro);
     s.dump_video_codec = std::min(t["dump_video_codec"].value_or(s.dump_video_codec), 2u);
     s.dump_video_format = std::min(t["dump_video_format"].value_or(s.dump_video_format), 1u);
-    s.mesh_quality = std::clamp(t["mesh_quality"].value_or(s.mesh_quality), 0u, 2u);
+    s.mesh_quality = std::clamp(t["mesh_quality"].value_or(s.mesh_quality), 0u, 3u);
     s.mesh_lod_quality = t["mesh_lod_quality"].value_or(s.mesh_lod_quality);
     if (s.mesh_lod_quality >= s.mesh_quality) s.mesh_lod_quality = 3;
     s.mesh_lod_distance = std::clamp(t["mesh_lod_distance"].value_or(s.mesh_lod_distance), 50u, 20000u);
@@ -229,14 +266,21 @@ void Load() {
     s.lens_flare = t["lens_flare"].value_or(s.lens_flare);
     s.auto_exposure = t["auto_exposure"].value_or(s.auto_exposure);
     s.contrails = t["contrails"].value_or(s.contrails);
+    s.trail_dynamic = t["trail_dynamic"].value_or(s.trail_dynamic);
+    s.contrail_width = std::clamp(t["contrail_width"].value_or(s.contrail_width), 25u, 400u);
+    s.contrail_density = std::clamp(t["contrail_density"].value_or(s.contrail_density), 0u, 400u);
+    s.contrail_length = std::clamp(t["contrail_length"].value_or(s.contrail_length), 25u, 400u);
+    s.vapour_width = std::clamp(t["vapour_width"].value_or(s.vapour_width), 25u, 400u);
+    s.vapour_density = std::clamp(t["vapour_density"].value_or(s.vapour_density), 0u, 400u);
+    s.vapour_length = std::clamp(t["vapour_length"].value_or(s.vapour_length), 25u, 400u);
     s.terrain_mist = t["terrain_mist"].value_or(s.terrain_mist);
     s.terrain_mist_strength = std::min(t["terrain_mist_strength"].value_or(s.terrain_mist_strength), 300u);
     s.god_rays = t["god_rays"].value_or(s.god_rays);
     s.god_rays_strength = std::min(t["god_rays_strength"].value_or(s.god_rays_strength), 200u);
     s.smoke_lighting = t["smoke_lighting"].value_or(s.smoke_lighting);
-    s.particles_3d = t["particles_3d"].value_or(s.particles_3d);
     s.particle_system = t["particle_system"].value_or(s.particle_system);
-    if (s.particle_system != "vanilla" && s.particle_system != "modern") s.particle_system = "enhanced";
+    // (modern and realistic, merged since, are redskies too)
+    if (s.particle_system != "vanilla" && s.particle_system != "enhanced") s.particle_system = "redskies";
     s.particle_quality = t["particle_quality"].value_or(s.particle_quality);
     if (s.particle_quality != "low" && s.particle_quality != "medium" && s.particle_quality != "ultra" &&
         s.particle_quality != "cinematic")
@@ -264,13 +308,18 @@ void Load() {
     s.particle_environment = t["particle_environment"].value_or(s.particle_environment);
     s.fluid_simulation = t["fluid_simulation"].value_or(s.fluid_simulation);
     if (s.fluid_simulation != "selective" && s.fluid_simulation != "full") s.fluid_simulation = "off";
+    // (nvidia_flow, the switch before it, is not read: it was on by default, and Flow's results came by readback)
+    s.fluid_solver = t["fluid_solver"].value_or(s.fluid_solver);
+    if (s.fluid_solver != "flow") s.fluid_solver = "native";
     s.particle_upscale = t["particle_upscale"].value_or(s.particle_upscale);
     if (s.particle_upscale != "after") s.particle_upscale = "before";
     s.particle_temporal = t["particle_temporal"].value_or(s.particle_temporal);
-    s.effekseer_effects = t["effekseer_effects"].value_or(s.effekseer_effects);
+    s.air_field = t["air_field"].value_or(s.air_field);
+    s.async_particles = t["async_particles"].value_or(s.async_particles);
+    s.physx_debris = t["physx_debris"].value_or(s.physx_debris);
+    s.blast_wreckage = t["blast_wreckage"].value_or(s.blast_wreckage);
     s.particle_diagnostics = t["particle_diagnostics"].value_or(s.particle_diagnostics);
     s.particle_draw_distance = std::clamp(t["particle_draw_distance"].value_or(s.particle_draw_distance), 250u, 8000u);
-    s.particles_3d_strength = std::min(t["particles_3d_strength"].value_or(s.particles_3d_strength), 100u);
     s.surface_detail = t["surface_detail"].value_or(s.surface_detail);
     s.surface_detail_strength = std::min(t["surface_detail_strength"].value_or(s.surface_detail_strength), 200u);
     s.material_maps = t["material_maps"].value_or(s.material_maps);
@@ -298,16 +347,39 @@ void Load() {
     s.grass_density = std::clamp(t["grass_density"].value_or(s.grass_density), 25u, 800u);
     s.grass_distance = std::clamp(t["grass_distance"].value_or(s.grass_distance), 40u, 10000u);
     s.grass_width = std::clamp(t["grass_width"].value_or(s.grass_width), 25u, 1000u);
+    s.grass_coverage = std::clamp(t["grass_coverage"].value_or(s.grass_coverage), 50u, 300u);
     s.moss_height = std::clamp(t["moss_height"].value_or(s.moss_height), 25u, 1500u);
     s.moss_density = std::clamp(t["moss_density"].value_or(s.moss_density), 25u, 800u);
     s.moss_distance = std::clamp(t["moss_distance"].value_or(s.moss_distance), 10u, 10000u);
     s.moss_width = std::clamp(t["moss_width"].value_or(s.moss_width), 25u, 1000u);
-    s.grass_debug = t["grass_debug"].value_or(s.grass_debug);
+    {
+        auto pick = [&](const char* key, std::string& v, std::initializer_list<const char*> of) {
+            const std::string got = t[key].value_or(v);
+            for (const char* o : of) if (got == o) { v = got; return; }
+        };
+        pick("moss_mode", s.moss_mode, {"material", "hybrid", "leaves"});
+        s.grass_species = t["grass_species"].value_or(s.grass_species);
+        pick("vegetation_flowers", s.vegetation_flowers, {"off", "sparse", "medium", "high"});
+        pick("grass_transmission", s.grass_transmission, {"off", "approximate", "on"});
+        s.grass_propwash = t["grass_propwash"].value_or(s.grass_propwash);
+        s.grass_blast = t["grass_blast"].value_or(s.grass_blast);
+        s.vegetation_damage = t["vegetation_damage"].value_or(s.vegetation_damage);
+        pick("vegetation_shadows", s.vegetation_shadows, {"analytical", "cached", "detailed"});
+        pick("grass_detail", s.grass_detail, {"simple", "medium", "detailed"});
+        s.vegetation_wind_rate = std::clamp(t["vegetation_wind_rate"].value_or(s.vegetation_wind_rate), 15u, 60u);
+        s.vegetation_budget = std::clamp(t["vegetation_budget"].value_or(s.vegetation_budget), 0.0f, 16.0f);
+        pick("vegetation_season", s.vegetation_season, {"summer", "spring", "autumn", "winter"});
+        pick("vegetation_backend", s.vegetation_backend, {"auto", "mesh", "work_graph"});
+        // a preset named in the file is what it says; without one, the values as they are
+        std::string quality = "custom";
+        pick("vegetation_quality", quality, {"custom", "performance", "balanced", "high", "ultra"});
+        ApplyVegetationPreset(s, quality);
+        s.vegetation_quality = VegetationPreset(s);
+    }
     s.foliage_sway = std::min(t["foliage_sway"].value_or(s.foliage_sway), 200u);
     s.wind_strength = std::min(t["wind_strength"].value_or(s.wind_strength), 200u);
     s.wind_variation = std::min(t["wind_variation"].value_or(s.wind_variation), 200u);
     s.wind_gusts = std::min(t["wind_gusts"].value_or(s.wind_gusts), 200u);
-    s.grass_coverage = std::clamp(t["grass_coverage"].value_or(s.grass_coverage), 50u, 300u);
     s.air_asset_wakes = t["air_asset_wakes"].value_or(s.air_asset_wakes);
     s.air_wake_budget = std::clamp(t["air_wake_budget"].value_or(s.air_wake_budget), 4u, 12u);
     s.effect_wake = std::min(t["effect_wake"].value_or(s.effect_wake), 200u);
@@ -536,12 +608,18 @@ toml::table Table(const Settings& s) {
                   {"lens_flare", s.lens_flare},
                   {"auto_exposure", s.auto_exposure},
                   {"contrails", s.contrails},
+                  {"trail_dynamic", s.trail_dynamic},
+                  {"contrail_width", int64_t(s.contrail_width)},
+                  {"contrail_density", int64_t(s.contrail_density)},
+                  {"contrail_length", int64_t(s.contrail_length)},
+                  {"vapour_width", int64_t(s.vapour_width)},
+                  {"vapour_density", int64_t(s.vapour_density)},
+                  {"vapour_length", int64_t(s.vapour_length)},
                   {"terrain_mist", s.terrain_mist},
                   {"terrain_mist_strength", s.terrain_mist_strength},
                   {"god_rays", s.god_rays},
                   {"god_rays_strength", s.god_rays_strength},
                   {"smoke_lighting", s.smoke_lighting},
-                  {"particles_3d", s.particles_3d},
                   {"particle_system", s.particle_system},
                   {"particle_quality", s.particle_quality},
                   {"gpu_particles", s.gpu_particles},
@@ -563,12 +641,15 @@ toml::table Table(const Settings& s) {
                   {"tracer_smoke_width", int64_t(s.tracer_smoke_width)},
                   {"particle_environment", s.particle_environment},
                   {"fluid_simulation", s.fluid_simulation},
+                  {"fluid_solver", s.fluid_solver},
                   {"particle_upscale", s.particle_upscale},
                   {"particle_temporal", s.particle_temporal},
-                  {"effekseer_effects", s.effekseer_effects},
+                  {"air_field", s.air_field},
+                  {"async_particles", s.async_particles},
+                  {"physx_debris", s.physx_debris},
+                  {"blast_wreckage", s.blast_wreckage},
                   {"particle_diagnostics", s.particle_diagnostics},
                   {"particle_draw_distance", s.particle_draw_distance},
-                  {"particles_3d_strength", int64_t(s.particles_3d_strength)},
                   {"surface_detail", s.surface_detail},
                   {"surface_detail_strength", s.surface_detail_strength},
                   {"material_maps", s.material_maps},
@@ -602,7 +683,20 @@ toml::table Table(const Settings& s) {
                   {"moss_density", int64_t(s.moss_density)},
                   {"moss_distance", int64_t(s.moss_distance)},
                   {"moss_width", int64_t(s.moss_width)},
-                  {"grass_debug", s.grass_debug},
+                  {"moss_mode", s.moss_mode},
+                  {"grass_species", s.grass_species},
+                  {"vegetation_flowers", s.vegetation_flowers},
+                  {"grass_transmission", s.grass_transmission},
+                  {"grass_propwash", s.grass_propwash},
+                  {"grass_blast", s.grass_blast},
+                  {"vegetation_damage", s.vegetation_damage},
+                  {"vegetation_shadows", s.vegetation_shadows},
+                  {"grass_detail", s.grass_detail},
+                  {"vegetation_wind_rate", int64_t(s.vegetation_wind_rate)},
+                  {"vegetation_budget", s.vegetation_budget},
+                  {"vegetation_season", s.vegetation_season},
+                  {"vegetation_backend", s.vegetation_backend},
+                  {"vegetation_quality", VegetationPreset(s)},
                   {"foliage_sway", int64_t(s.foliage_sway)},
                   {"wind_strength", int64_t(s.wind_strength)},
                   {"wind_variation", int64_t(s.wind_variation)},

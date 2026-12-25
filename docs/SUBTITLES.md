@@ -4,7 +4,7 @@ The runtime draws the game's dialogue as subtitles, placed where each line comes
 
 ## The lines
 
-The text comes from the subtitle pipeline in `I:\whisper-20250625\crimsonskies`:
+The text comes from a separate subtitle pipeline (not in this repository):
 
 1. `cs_extract.py` unpacks the game's sound archives.
 2. `cs_pipeline.py` transcribes them (Whisper, cross-checked).

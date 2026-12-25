@@ -1,9 +1,10 @@
 #pragma once
 // The modern particles' fluid simulation (fluid_simulation selective or full; docs/GUIDE.md, Particles): a local
 // smoke and fire grid round the nearest big explosions and burning wrecks, simulated on the GPU and ray marched over
-// the frame. NVIDIA Flow (vendor\nvflow) has only a Vulkan backend, so this renderer's D3D12 device cannot run it;
-// this solver is the Red Skies own: a stable fluids grid (semi-Lagrangian advection, buoyancy from temperature,
-// vorticity confinement, a Jacobi pressure projection) of velocity and temperature (one texture) and density.
+// the frame. Two solvers fill the grids: NVIDIA Flow (nvidia_flow, gpu/flow_fluid.h: on a Vulkan device beside this
+// renderer, its results read back and unpacked by kFlowInHlsl), else Red Skies' own: a stable fluids grid
+// (semi-Lagrangian advection, buoyancy from temperature, vorticity confinement, a Jacobi pressure projection) of
+// velocity and temperature (one texture) and density. Either way the grids are drawn alike (kDrawHlsl).
 //
 // Each instance: two velocity and temperature grids (RGBA16F: cells a second, temperature 0 to 1), two density grids,
 // two pressure grids and a divergence grid (R16F), N cells a side over a box L units across. A frame: csadvect (the
@@ -140,6 +141,32 @@ void csproject(uint3 id : SV_DispatchThreadID) {
 }
 )";
 
+// NVIDIA Flow's cells (gpu/flow_fluid.h: half2 smoke and temperature, n*n*n a box, x fastest) into a box's grids: the
+// temperature into the velocity grid's w (the march reads only it), the smoke into the density grid.
+// misc.x Flow's temperature scale, misc.y its smoke to density, rp.w the box's first cell
+inline constexpr const char* kFlowInHlsl = R"(
+cbuffer F : register(b0) {
+    float4 grid, origin, src, srcv, wind, misc;
+    float4 vp[4], inv[4], eye, scr, sun, suncol, amb, box, rp;
+};
+Buffer<uint> cells : register(t0);
+RWTexture3D<float4> vOut : register(u0);
+RWTexture3D<float> fOut : register(u1);
+[numthreads(4,4,4)]
+void csflowin(uint3 id : SV_DispatchThreadID) {
+    uint n = (uint)grid.x;
+    if (any(id >= n)) return;
+    uint v = cells[(uint)rp.w + id.x + n*(id.y + n*id.z)];
+    float smoke = f16tof32(v & 0xffffu), temp = f16tof32(v >> 16);
+    // faded to nothing at the box's walls, as Red Skies' own solver's grids (Flow's smoke runs on past them)
+    float3 c = float3(id) + .5;
+    float edge = min(min(min(c.x, n - c.x), min(c.y, n - c.y)), min(c.z, n - c.z));
+    float bf = saturate((edge - .5) / 2.5);
+    vOut[id] = float4(0, 0, 0, (1 - exp(-max(temp, 0) * misc.x)) * bf);
+    fOut[id] = max(smoke, 0) * misc.y * bf;
+}
+)";
+
 inline constexpr const char* kDrawHlsl = R"(
 cbuffer F : register(b0) {
     float4 grid, origin, src, srcv, wind, misc;
@@ -173,6 +200,30 @@ float3 Blackbody(float T) {
     float b = t>=66 ? 1 : t<=19 ? 0 : saturate(.5432067891*log(t-10)-1.19625408914);
     return float3(r,g,b);
 }
+// value noise in the world (a cheap integer hash: lowbias32)
+float H3(int3 c) {
+    uint h = uint(c.x)*0x8da6b343u ^ uint(c.y)*0xd8163841u ^ uint(c.z)*0xcb1ab31fu;
+    h = (h^(h>>16))*0x7feb352du;
+    h = (h^(h>>15))*0x846ca68bu;
+    h ^= h>>16;
+    return float(h&0xffffu)*(1.0/65535.0);
+}
+float N3(float3 p) {
+    float3 i = floor(p), f = frac(p);
+    f = f*f*(3-2*f);
+    int3 c = int3(i);
+    return lerp(lerp(lerp(H3(c),H3(c+int3(1,0,0)),f.x),lerp(H3(c+int3(0,1,0)),H3(c+int3(1,1,0)),f.x),f.y),
+                lerp(lerp(H3(c+int3(0,0,1)),H3(c+int3(1,0,1)),f.x),lerp(H3(c+int3(0,1,1)),H3(c+int3(1,1,1)),f.x),f.y),f.z);
+}
+// the smoke's own detail: the grids (Flow's above all) are coarse and have none, so a blast's core and lobes were
+// drawn as smooth balls with clean round outlines. Warped octaves in the world, rising slowly with the smoke (eye.w:
+// the source's age), eat its thin outer smoke into torn wisps and give its body billows; its dense heart kept
+float Detail(float3 p) {
+    float3 q = p*.25+float3(0,-eye.w*.08,0);
+    float3 w = float3(N3(q*.5+3.1),N3(q*.5+7.7),N3(q*.5+1.9))-.5;
+    q += w*1.6;
+    return N3(q)*.5+N3(q*2.1+5.3)*.3+N3(q*4.4+9.1)*.2;
+}
 float4 ps(VO i) : SV_Target {
     float3 ro = eye.xyz, rd = normalize(i.wp-eye.xyz);
     float3 inv_d = 1/(abs(rd)>1e-6 ? rd : 1e-6);
@@ -194,17 +245,36 @@ float4 ps(VO i) : SV_Target {
     float dt = (tf-tn)/float(steps);
     float tr = 1;
     float3 col = 0;
-    float3 light = amb.rgb+suncol.rgb*.6;
+    // (the sun's light at a step: what the smoke 3 and 9 units toward the sun leaves of it, so billows have a lit and a
+    // shaded side; evenly lit, each lobe was a flat disc)
+    float3 sd = sun.xyz/max(box.w,1.);
+    // each pixel's steps started at its own offset (interleaved gradient noise): at one offset for every pixel, the
+    // steps through a smooth cloud showed as rings (one at each depth a step crossed a level of its density)
+    float jit = frac(52.9829189*frac(dot(i.pos.xy,float2(.06711056,.00583715))));
     [loop] for (uint s=0; s<steps; ++s) {
-        float3 p = ro+rd*(tn+(float(s)+.5)*dt);
+        float3 p = ro+rd*(tn+(float(s)+jit)*dt);
         float3 uvw = (p-box.xyz)/box.w;
         float dn = den.SampleLevel(lin,uvw,0)*rp.y;
         float temp = vel.SampleLevel(lin,uvw,0).w;
-        float a = 1-exp(-dn*dt);
-        // the smoke: a grey lit by the sky, the sun a little more on the side facing it; the fire: its glow
+        float tl = 1;
+        if (dn>1e-4) {
+            float e = Detail(p), m = saturate(dn/.3);
+            dn *= saturate((e-.6*(1-m*m))/.2)*(.35+1.3*e);
+            tl = exp(-(den.SampleLevel(lin,uvw+sd*3,0)*3+den.SampleLevel(lin,uvw+sd*9,0)*6)*rp.y*1.3);
+        }
+        float3 light = amb.rgb*(.85+.15*tl)+suncol.rgb*tl;
+        // what stops the light: the soot, and the burning gas itself where it is hot (a fireball is opaque: its
+        // glowing surface is seen). Its light as much as it absorbs (Kirchhoff: emissivity is absorptivity), so it
+        // never sums past the gas's own glow; hottest (yellow white) in its core, orange, then red at its edge.
+        // Summed unbounded along the ray before, the fire came out a flat white blob with a yellow rim
+        float hotness = smoothstep(.08,.5,temp);
+        float sigma = dn+hotness*2.5;
+        float a = 1-exp(-sigma*dt);
+        float as = sigma>1e-5 ? a*dn/sigma : 0;   // the soot's share: scattered daylight
         float lit = .8+.2*saturate(dot(-rd,sun.xyz)*.5+.5);
-        float3 glow = Blackbody(900+2600*saturate(temp))*smoothstep(.12,.6,temp)*rp.z;
-        col += tr*(a*float3(.32,.31,.3)*light*lit+glow*dt*(.2+dn));
+        float K = 900+1800*saturate(temp);
+        float3 glow = Blackbody(K)*pow(K/2200.,4)*.6*hotness*rp.z;
+        col += tr*(as*float3(.24,.22,.2)*light*lit+a*glow);
         tr *= 1-a;
         if (tr<.01) break;
     }

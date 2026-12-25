@@ -3,7 +3,7 @@
 cmake_minimum_required(VERSION 3.25)
 # the release version: the launcher shows it;
 # tools/make_release.ps1 packs this version
-project(crimsonskies VERSION 1.27.0 LANGUAGES C CXX)
+project(crimsonskies VERSION 1.28.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -53,36 +53,38 @@ set_source_files_properties(res/RedSkies.rc PROPERTIES COMPILE_DEFINITIONS
 # RecompLauncher's achievements (src/common/achievements.cpp): the Recomp Achievements library, events only
 add_subdirectory(vendor/rl_achievements/sdk EXCLUDE_FROM_ALL)
 target_link_libraries(RedSkies PRIVATE rl_achievements)
+# the particle shaders (sdk/runtime/gpu/shaders/particles) made into particle_shaders.gen.h
+include(cmake/ParticleShaders.cmake)
+# the vegetation's (sdk/runtime/gpu/shaders/vegetation) made into vegetation_shaders.gen.h
+include(cmake/VegetationShaders.cmake)
+# NVIDIA Flow (cmake/NvFlow.cmake): optional; nvflow.dll and nvflowext.dll beside the exe, loaded when present
+include(cmake/NvFlow.cmake)
+# NVIDIA PhysX 5 and Blast (cmake/PhysXBlast.cmake): optional; the debris' rigid bodies and their breaking up
+include(cmake/PhysXBlast.cmake)
+if(RS_PHYSX)
+    target_link_libraries(RedSkies PRIVATE rs_physx rs_blast)
+    # only debris_physx.cpp sees PhysX's and Blast's headers and PhysX's defines
+    list(JOIN BLAST_INCLUDES ";" RS_BLAST_INC)
+    list(JOIN PHYSX_DEFINES ";" RS_PHYSX_DEFS)
+    set_source_files_properties(${SDK}/runtime/gpu/debris_physx.cpp PROPERTIES
+        COMPILE_DEFINITIONS "RS_PHYSX=1;${RS_PHYSX_DEFS}"
+        INCLUDE_DIRECTORIES "${PHYSX_DIR}/include;${RS_BLAST_INC}"
+        COMPILE_OPTIONS "-Wno-everything")
+endif()
+if(RS_NVFLOW)
+    add_dependencies(RedSkies nvflow nvflowext nvflow_export_shaders)
+    # only flow_fluid.cpp sees Flow's headers (and its export shader, generated)
+    set_source_files_properties(${SDK}/runtime/gpu/flow_fluid.cpp PROPERTIES
+        COMPILE_DEFINITIONS RS_NVFLOW=1
+        INCLUDE_DIRECTORIES "${NVFLOW_DIR}/shared;${NVFLOW_DIR}/include/nvflow;${NVFLOW_DIR}/include/nvflow/shaders;${NVFLOW_DIR}/include/nvflowext;${NVFLOW_GEN}/nvflow_export;${CMAKE_CURRENT_SOURCE_DIR}/sdk/runtime/gpu/nvflow_export"
+        COMPILE_OPTIONS "-Wno-everything")
+    add_custom_command(TARGET RedSkies POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "$<TARGET_FILE:nvflow>" "$<TARGET_FILE:nvflowext>" "$<TARGET_FILE_DIR:RedSkies>")
+endif()
 # the subtitles (subtitles/subtitles_<language>.txt, read by sdk/runtime/gpu/subtitles.cpp), beside the exe
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/subtitles)
     add_custom_command(TARGET RedSkies POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_CURRENT_SOURCE_DIR}/subtitles" "$<TARGET_FILE_DIR:RedSkies>/subtitles")
-endif()
-# Effekseer 1.8 for the modern particle system's effect files (sdk/runtime/gpu/effekseer_layer.cpp): build.bat fetches
-# and builds it into vendor/effekseer/install (Release, the DLL runtime); without it the GPU particles draw every effect
-set(EFFEKSEER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/vendor/effekseer/install)
-if(EXISTS ${EFFEKSEER_DIR}/lib/Effekseer.lib AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
-    # its headers from its source tree: the installed DX12 renderer's include one another by paths of that tree
-    set(EFFEKSEER_SRC ${CMAKE_CURRENT_SOURCE_DIR}/vendor/effekseer/src/Dev/Cpp)
-    if(EXISTS ${EFFEKSEER_SRC}/Effekseer/Effekseer.h)
-        target_include_directories(RedSkies SYSTEM PRIVATE ${EFFEKSEER_SRC}/Effekseer ${EFFEKSEER_SRC}/EffekseerRendererDX12
-            ${EFFEKSEER_SRC}/EffekseerRendererLLGI ${EFFEKSEER_SRC}/EffekseerRendererCommon)
-    else()
-        target_include_directories(RedSkies SYSTEM PRIVATE ${EFFEKSEER_DIR}/include)
-    endif()
-    target_link_libraries(RedSkies PRIVATE
-        ${EFFEKSEER_DIR}/lib/EffekseerRendererDX12.lib ${EFFEKSEER_DIR}/lib/EffekseerRendererLLGI.lib
-        ${EFFEKSEER_DIR}/lib/LLGI.lib ${EFFEKSEER_DIR}/lib/EffekseerRendererCommon.lib ${EFFEKSEER_DIR}/lib/Effekseer.lib
-        d3d12 dxgi d3dcompiler)
-    target_compile_definitions(RedSkies PRIVATE XBE_HAVE_EFFEKSEER=1)
-    message(STATUS "Effekseer: found in ${EFFEKSEER_DIR}")
-else()
-    message(STATUS "Effekseer: not found (build.bat fetches it): the modern particles play no effect files")
-endif()
-# the modern particle system's effect files (effects/<family>.efkefc), beside the exe
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/effects)
-    add_custom_command(TARGET RedSkies POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/effects" "$<TARGET_FILE_DIR:RedSkies>/effects")
 endif()
 
 # Local refinement scripts only. Never stage generated game assets or model weights.

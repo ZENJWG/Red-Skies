@@ -1,5 +1,5 @@
 #pragma once
-// The wind the grass, the moss and the ground cover's painted blades move in (gpu/grass_blades.h): the level's, varied
+// The wind the grass, the moss and the ground cover's painted blades move in (gpu/vegetation.h): the level's, varied
 // as real wind varies.
 //
 // Crimson Skies has wind of its own: a level may hold a Weather entity (the class at vtable 0x29C7A8, loaded by

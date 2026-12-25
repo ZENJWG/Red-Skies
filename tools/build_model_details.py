@@ -175,44 +175,80 @@ def refine(name, mat, vertices, seq, quality=2):
     npc = name.startswith(('airplaneai_', 'airplaneamb_', 'ai_'))
     if quality and (kind in ('Aircraft','Airships') or re.search('boat|tug|ship|barge|hull|carrier',name)):
         p,n,f,parents,rounded = round_airframe(p,n,f,quality,npc)
-    # Match nearly coincident NPC seam copies for curvature only. Keep
-    # their positions and UV indices independent for animation and paint.
-    points = np.rint(p/max(np.ptp(p,axis=0).max()*2.e-6,1.e-8)) if npc else p
+    # Curved subdivision: every smooth, curved interior edge gets a midpoint on the curve its two end normals
+    # describe (the cubic Hermite midpoint, which follows a circular arc closely), level after level, until the
+    # facets are finer than the quality's tolerance. Creases, open edges, UV seams whose sides disagree and corners
+    # whose normals were averaged over a box (vertex normals far from their faces') stay straight, so outlines,
+    # attachments and buildings keep their shape while rounded parts lose their facets.
+    npc_tol = max(np.ptp(p, axis=0).max()*2.e-6, 1.e-8)
+    span = max(np.ptp(p, axis=0).max(), 1.e-6)
+    # Faceted curves: many of the game's rounded parts (tanks, pipes, columns, domes, wheels, cowlings) are shaded
+    # flat, every face its own normal, so their normals carry no curvature. Where faces meet at a shallow angle the
+    # surface is a curve cut into facets; there each corner takes the normal of the faces round it within that
+    # angle (auto smooth), which both shades it round and lets the subdivision below bulge it to the curve. Steeper
+    # angles are corners and stay sharp. Normals the game already smoothed are kept as they are.
+    if quality:
+        points = np.rint(p/npc_tol)  # (welded within a tolerance: seams that wrap round differ in the last bits)
+        _, weld0 = np.unique(points, axis=0, return_inverse=True)
+        weld0 = weld0.ravel()
+        fnr = face_normals(p, f)
+        fu = unit(fnr)
+        own = np.ones(len(p))
+        np.minimum.at(own, f.ravel(), (n[f]*fu[:, None, :]).sum(2).ravel())
+        flat = own > .995
+        if flat.sum() > .5*len(p):
+            limit = np.cos(np.radians(50. if kind in ('Aircraft', 'Airships', 'Vehicles') else 40.))
+            # the faces round each welded point
+            corner_face = np.repeat(np.arange(len(f)), 3)
+            corner_vert = f.ravel()
+            order = np.argsort(weld0[corner_vert], kind='stable')
+            cw = weld0[corner_vert][order]
+            bounds = np.flatnonzero(np.r_[True, cw[1:] != cw[:-1], True])
+            # each face's angle at each of its corners: normals weighted by it do not lean toward the side of a
+            # quad that was cut into more triangles
+            ang = np.zeros(f.shape)
+            for k in range(3):
+                e1 = unit(p[f[:, (k+1) % 3]]-p[f[:, k]])
+                e2 = unit(p[f[:, (k+2) % 3]]-p[f[:, k]])
+                ang[:, k] = np.arccos(np.clip((e1*e2).sum(1), -1, 1))
+            ang = ang.ravel()
+            smooth_n = n.copy()
+            for s0, s1 in zip(bounds[:-1], bounds[1:]):
+                faces = corner_face[order[s0:s1]]
+                verts = corner_vert[order[s0:s1]]
+                if len(faces) < 2:
+                    continue
+                cos = fu[faces] @ fu[faces].T
+                near = cos > limit
+                acc = near.astype(float) @ (fu[faces]*ang[order[s0:s1]][:, None])  # each corner's smoothing group
+                for v_ in np.unique(verts):
+                    if flat[v_]:
+                        mine = verts == v_
+                        smooth_n[v_] = unit(acc[mine].sum(0, keepdims=True))[0]
+            moved = np.flatnonzero((smooth_n*n).sum(1) < .9995)
+            if len(moved):
+                n = smooth_n
+    levels = (2, 3, 4)[quality]
+    sag = (.0016, .0023, .0007)[quality]
+    tri_cap = min(before*(5, 12, 28)[quality], 120000)
+    if kind == 'Characters':
+        levels = min(levels, 2)
+    added_parents = curved_patches(p, n, f, npc, npc_tol, span, levels, sag, tri_cap, rounded)
+    if added_parents is not None:
+        p, n, f, added = added_parents
+        parents.extend(added)
+    elif quality and kind != 'Characters' and not parents:
+        bevelled = bevel_edges(p, n, f, npc_tol, span, (0, .006, .01)[quality])
+        if bevelled is not None:
+            p, n, f, added = bevelled
+            parents.extend(added)
+    # A small highlight roll at hard corners without rounding off building outlines.
+    points = np.rint(p/npc_tol) if npc else p
     _, weld = np.unique(points, axis=0, return_inverse=True)
     weld = weld.ravel()
     pairs = f[:, [[0, 1], [1, 2], [2, 0]]]
     edges, ids = np.unique(np.sort(pairs.reshape(-1, 2), axis=1), axis=0, return_inverse=True)
-    physical, group = np.unique(np.sort(weld[edges], axis=1), axis=0, return_inverse=True)
-    group = group.ravel()
-    counts = np.bincount(group[ids.ravel()])
-    # Sum corner normals on each side of a UV split. Do not curve across hard seams.
-    a, b = edges.T
-    order = weld[a] < weld[b]
-    left, right = np.where(order, a, b), np.where(order, b, a)
-    sides = np.zeros((len(physical), 2, 3))
-    np.add.at(sides[:, 0], group, n[left])
-    np.add.at(sides[:, 1], group, n[right])
-    sides /= np.bincount(group)[:, None, None]
-    smooth = (np.linalg.norm(sides, axis=2).min(axis=1) > .978) & (counts == 2)
-    delta = p[right]-p[left]
-    length = np.linalg.norm(delta, axis=1)
-    nl, nr = sides[group, 0], sides[group, 1]
-    # Hermite midpoint of the two endpoint tangent planes. Only the highest
-    # curvature edges get a new vertex. Straight runs keep their existing faces.
-    tangent = ((delta*nr).sum(1)[:, None]*nr - (delta*nl).sum(1)[:, None]*nl) / 8.
-    span = max(np.ptp(p, axis=0).max(), 1.e-6)
-    bend = np.linalg.norm(tangent, axis=1)
-    limit = .11 if npc or kind == 'Characters' else .085
-    tangent *= np.minimum(1., np.minimum(limit*length, span*.014)/np.maximum(bend, 1.e-10))[:, None]
-    score = np.zeros(len(physical))
-    np.maximum.at(score, group, bend * (bend > .009*length) * ((nl*nr).sum(1) > -.1))
-    if parents:
-        smooth[group[rounded[a] & rounded[b]]] = False
-    score[~smooth] = 0
-    density = .52 if kind in ('Aircraft', 'Characters', 'Vehicles', 'Airships') else .32
-    density *= ((.35, .8, 1.25) if npc else (.25, .60, 1.))[quality]
-    chosen = (score > span*.00018) & (score >= np.quantile(score, 1.-density))
-    # A small highlight roll at hard corners without rounding off building outlines.
+    length = np.linalg.norm(p[edges[:, 1]]-p[edges[:, 0]], axis=1)
     avg = np.zeros((weld.max()+1, 3))
     np.add.at(avg, weld, n)
     avg = unit(avg)[weld]
@@ -221,23 +257,6 @@ def refine(name, mat, vertices, seq, quality=2):
     if kind == 'Characters':
         amount *= .4
     normals = unit(n + amount[:, None]*avg)
-    start = len(p)
-    if chosen.any():
-        use = chosen[group]
-        p, normals, f, added = split_selected(p, normals, f, edges, ids, use)
-        parents.extend(added)
-        offsets = np.zeros_like(p)
-        offsets[start:] = tangent[use]
-        original = face_normals(p, f)
-        area = (original*original).sum(1)
-        for attempt in range(6):
-            new = face_normals(p+offsets, f)
-            bad = (area > 1.e-20) & ((new*original).sum(1) < .4*area)
-            if not bad.any():
-                break
-            groups = group[use][np.unique(f[bad][f[bad] >= start])-start]
-            offsets[start:][np.isin(group[use], groups)] *= .5 if attempt < 4 else 0.
-        p += offsets
     # Recess isolated rectangular window and door panels. Generate an inner
     # rim at one eighth of the half-width with three successive UV midpoints.
     if before == 2 and base == 4 and not parents and re.search('window|_win|door|_dor_|panel|shutter|_sgn_|neonsign', mat):
@@ -290,6 +309,278 @@ def refine(name, mat, vertices, seq, quality=2):
     blob = (struct.pack('<4sIII', b'RSM1', base, len(p), f.size) + xyz_normal.tobytes() +
             np.asarray(parents, dtype='<u2').tobytes() + f.astype('<u2').tobytes())
     return before, p, normals, f, blob
+
+
+def curved_patches(p, n, f, npc, tol, span, levels, sag, tri_cap, rounded=None):
+    """Curved PN triangles (Vlachos, Peters, Boyd and Mitchell, "Curved PN Triangles", I3D 2001): each triangle of
+    the section becomes the cubic patch its corners' positions and normals describe, and its subdivisions are
+    placed on it. Patches meet along a shared edge exactly (its curve depends on that edge's ends alone). An edge
+    that is a crease, open, a UV seam whose sides disagree, rounded already or between normals averaged over a box
+    corner stays straight, so outlines, attachments and boxes keep their shape. Each level splits only the edges whose point on the patch
+    stands off the edge's midpoint by more than sag of the section's span, so a gentle curve keeps its triangles and
+    a tight one gets what it needs, within the vertex and triangle budget. Returns p, n, f and the new vertices' parents, or None."""
+    base = len(p)
+    points = np.rint(p/tol)
+    _, weld = np.unique(points, axis=0, return_inverse=True)
+    weld = weld.ravel()
+    # corner normals: a welded point's copies share one where they agree (so the copies' patches meet exactly)
+    gsum = np.zeros((weld.max()+1, 3))
+    np.add.at(gsum, weld, n)
+    gavg = unit(gsum)
+    gmin = np.ones(weld.max()+1)
+    np.minimum.at(gmin, weld, (n*gavg[weld]).sum(1))
+    cn = np.where((gmin[weld] > .989)[:, None], gavg[weld], n)
+    fu = unit(face_normals(p, f))
+    vcos = np.ones(len(p))
+    np.minimum.at(vcos, f.ravel(), (cn[f]*fu[:, None, :]).sum(2).ravel())
+    wcos = np.ones(weld.max()+1)
+    np.minimum.at(wcos, weld, vcos)
+    # each original edge: curved or straight
+    pairs = f[:, [[0, 1], [1, 2], [2, 0]]]
+    edges, ids = np.unique(np.sort(pairs.reshape(-1, 2), axis=1), axis=0, return_inverse=True)
+    ids = ids.ravel()
+    physical, group = np.unique(np.sort(weld[edges], axis=1), axis=0, return_inverse=True)
+    group = group.ravel()
+    counts = np.bincount(group[ids], minlength=len(physical))
+    a, b = edges.T
+    sides_ok = np.ones(len(physical), bool)
+    np.logical_and.at(sides_ok, group, (gmin[weld[a]] > .989) & (gmin[weld[b]] > .989))
+    curved_edge = (sides_ok[group] & (counts[group] == 2) & ((cn[a]*cn[b]).sum(1) > .45) &
+                   (wcos[weld[a]] > .72) & (wcos[weld[b]] > .72))
+    if rounded is not None and len(rounded) == len(p):
+        curved_edge &= ~(rounded[a] & rounded[b])
+    straight = ~curved_edge[ids].reshape(-1, 3)  # per face: edges 01, 12, 20
+    if straight.all():
+        return None
+    # control points per face (P1, P2, P3 its corners)
+    P = p[f]
+    N = cn[f]
+    def ctrl(i, j, e):
+        w = ((P[:, j]-P[:, i])*N[:, i]).sum(1)
+        w = np.where(straight[:, e], 0., w)
+        return (2*P[:, i]+P[:, j]-w[:, None]*N[:, i])/3
+    b210, b120 = ctrl(0, 1, 0), ctrl(1, 0, 0)
+    b021, b012 = ctrl(1, 2, 1), ctrl(2, 1, 1)
+    b102, b201 = ctrl(2, 0, 2), ctrl(0, 2, 2)
+    E = (b210+b120+b021+b012+b102+b201)/6
+    V = P.mean(1)
+    b111 = E+(E-V)/2
+    curved_face = ~straight.all(1)
+    def patch(t, bc):
+        w, u, v = bc[:, 0:1], bc[:, 1:2], bc[:, 2:3]
+        return (P[t, 0]*w**3 + P[t, 1]*u**3 + P[t, 2]*v**3 + 3*b210[t]*w*w*u + 3*b120[t]*w*u*u +
+                3*b201[t]*w*w*v + 3*b021[t]*u*u*v + 3*b102[t]*w*v*v + 3*b012[t]*u*v*v + 6*b111[t]*w*u*v)
+    def bary(t, q):
+        A, B, C = P[t, 0], P[t, 1], P[t, 2]
+        v0, v1, v2 = B-A, C-A, q-A
+        d00, d01, d11 = (v0*v0).sum(1), (v0*v1).sum(1), (v1*v1).sum(1)
+        d20, d21 = (v2*v0).sum(1), (v2*v1).sum(1)
+        den = np.maximum(d00*d11-d01*d01, 1.e-30)
+        u = (d11*d20-d01*d21)/den
+        v = (d00*d21-d01*d20)/den
+        return np.column_stack((1-u-v, u, v)).clip(0, 1)
+    lin = p.copy()
+    face_of = np.arange(len(f))  # each face's original triangle
+    nn = cn.copy()
+    out_p, out_f, parents = p.copy(), f.copy(), []
+    for level in range(levels):
+        e2 = out_f[:, [[0, 1], [1, 2], [2, 0]]]
+        ed, ei = np.unique(np.sort(e2.reshape(-1, 2), axis=1), axis=0, return_inverse=True)
+        ei = ei.ravel()
+        cand = np.zeros(len(ed), bool)
+        cand[ei.reshape(-1, 3)[curved_face[face_of]].ravel()] = True
+        # the face each edge's new vertex is placed by: one that holds it
+        holder = np.full(len(ed), -1)
+        holder[ei] = np.repeat(np.arange(len(out_f)), 3)
+        csel = np.flatnonzero(cand)
+        ct = face_of[holder[csel]]
+        cmid = (lin[ed[csel, 0]]+lin[ed[csel, 1]])*.5
+        cbc = bary(ct, cmid)
+        cpos = patch(ct, cbc)
+        cstand = np.linalg.norm(cpos-(out_p[ed[csel, 0]]+out_p[ed[csel, 1]])*.5, axis=1)
+        # only where the facet stands off the curve: a flat or gently curved run keeps its triangles
+        take = np.zeros(len(ed), bool)
+        take[csel[cstand > sag*span]] = True
+        # the same physical edge split on every copy (a split UV keeps both sides together)
+        wl = np.rint(lin/tol)
+        _, lw = np.unique(wl, axis=0, return_inverse=True)
+        lw = lw.ravel()
+        ph, pg = np.unique(np.sort(lw[ed], axis=1), axis=0, return_inverse=True)
+        pg = pg.ravel()
+        tk = np.zeros(len(ph), bool)
+        np.logical_or.at(tk, pg, take)
+        take = tk[pg]
+        if not take.any() or len(out_p)+take.sum() > 65000 or len(out_f)+int(take[ei].sum()) > tri_cap:
+            break
+        sel = np.flatnonzero(take)
+        t = face_of[holder[sel]]
+        mid_lin = (lin[ed[sel, 0]]+lin[ed[sel, 1]])*.5
+        bc = bary(t, mid_lin)
+        pos = patch(t, bc)
+        nrm = unit((N[t]*bc[:, :, None]).sum(1))
+        start = len(out_p)
+        sp, snn, sf, added = split_selected(out_p, nn, out_f, ed, ei, take)
+        # (split_selected keeps its faces' order per source face: the new faces' original triangles)
+        src = np.repeat(np.arange(len(out_f)), 1 + take[ei].reshape(-1, 3).sum(1))
+        if len(src) != len(sf):
+            break
+        sp[start:] = pos
+        snn[start:] = nrm
+        # a level that folds a face over is not taken
+        lin_new = np.vstack((lin, mid_lin))
+        flat_n = face_normals(lin_new, sf)
+        now_n = face_normals(sp, sf)
+        if ((flat_n*now_n).sum(1) < 0).any():
+            break
+        out_p, nn, out_f, lin = sp, snn, sf, lin_new
+        face_of = face_of[src]
+        parents.extend(map(tuple, added))
+    if not parents:
+        return None
+    # the original vertices keep their own normals where their copies disagreed (hard seams)
+    nn[:base] = np.where((gmin[weld] > .989)[:, None], cn, n)
+    return out_p, nn, out_f, parents
+
+
+def bevel_edges(p, n, f, tol, span, width):
+    """Bevelled edges: a boxy section's sharp convex edges (two faces of the section meeting at 40 to 150 degrees)
+    are cut back into a narrow chamfer, shaded round across it, so a building, crate or girder catches a thin
+    highlight along its corners as real ones do instead of ending in a mathematically sharp line. Each triangle
+    touching such an edge is cut into 13: a strip along each edge, a corner piece at each corner, its middle; the
+    new points lie at dyadic fractions along its edges (chains of midpoints, so the runtime's two-parent averaging
+    gives them their texture coordinates exactly). Points on a bevelled edge move into the solid by half the
+    bevel's width along the faces' bisector. Open edges, concave corners and smooth edges are left as they are, so
+    attachments and modular pieces still meet. Returns p, n, f and the new vertices' parents, or None."""
+    if len(f) > 3000 or width <= 0:
+        return None
+    base = len(p)
+    _, weld = np.unique(np.rint(p/tol), axis=0, return_inverse=True)
+    weld = weld.ravel()
+    fn = face_normals(p, f)
+    fu = unit(fn)
+    pairs = np.sort(weld[f[:, [[0, 1], [1, 2], [2, 0]]]].reshape(-1, 2), axis=1)
+    phys, pid = np.unique(pairs, axis=0, return_inverse=True)
+    pid = pid.ravel()
+    count = np.bincount(pid, minlength=len(phys))
+    owner = np.repeat(np.arange(len(f)), 3)
+    # the two faces of each physical edge
+    first = np.full(len(phys), -1)
+    second = np.full(len(phys), -1)
+    for e_, fc in zip(pid, owner):
+        if first[e_] < 0:
+            first[e_] = fc
+        elif second[e_] < 0 and fc != first[e_]:
+            second[e_] = fc
+    hard = np.zeros(len(phys), bool)
+    ok = (count == 2) & (second >= 0)
+    i = np.flatnonzero(ok)
+    c = (fu[first[i]]*fu[second[i]]).sum(1)
+    # convex: the second face's far corner lies under the first face's plane
+    far = p[f[second[i]]].mean(1)
+    below = ((far-p[f[first[i], 0]])*fu[first[i]]).sum(1) < -1.e-6*span
+    hard[i] = (c < np.cos(np.radians(40.))) & (c > np.cos(np.radians(150.))) & below
+    if not hard.any():
+        return None
+    w = max(width*span, 1.e-6)
+    face_hard = hard[pid].reshape(-1, 3)
+    todo = np.flatnonzero(face_hard.any(1))
+    if len(p) + 30*len(todo) > 65000:
+        return None
+    pts = [p[i_] for i_ in range(base)]
+    parents = []
+    chain = {}
+    def mid(a_, b_):
+        key = (min(a_, b_), max(a_, b_))
+        if key in chain:
+            return chain[key]
+        parents.append((a_, b_))
+        pts.append((pts[a_]+pts[b_])*.5)
+        chain[key] = base+len(parents)-1
+        return chain[key]
+    def toward(a_, b_, k):
+        # the point 1/2^k of the way from a_ to b_ (and every point between, a chain of midpoints)
+        x = b_
+        for _ in range(k):
+            x = mid(a_, x)
+        return x
+    def steps(a_, b_):
+        length = np.linalg.norm(p[a_]-p[b_])
+        return int(np.clip(np.round(np.log2(max(length, 1.e-9)/w)), 2, 7))
+    new_faces = []
+    keep = np.ones(len(f), bool)
+    for t in todo:
+        A, B, C = f[t]
+        k_ab, k_bc, k_ca = steps(A, B), steps(B, C), steps(C, A)
+        Pab, Pba = toward(A, B, k_ab), toward(B, A, k_ab)
+        Pbc, Pcb = toward(B, C, k_bc), toward(C, B, k_bc)
+        Pca, Pac = toward(C, A, k_ca), toward(A, C, k_ca)
+        Ia = mid(toward(A, B, k_ab-1), toward(A, C, k_ca-1))
+        Ib = mid(toward(B, C, k_bc-1), toward(B, A, k_ab-1))
+        Ic = mid(toward(C, A, k_ca-1), toward(C, B, k_bc-1))
+        new_faces += [(Ia, Ib, Ic),
+                      (Pab, Pba, Ib), (Pab, Ib, Ia),
+                      (Pbc, Pcb, Ic), (Pbc, Ic, Ib),
+                      (Pca, Pac, Ia), (Pca, Ia, Ic),
+                      (A, Pab, Ia), (A, Ia, Pac),
+                      (B, Pbc, Ib), (B, Ib, Pba),
+                      (C, Pca, Ic), (C, Ic, Pcb)]
+        keep[t] = False
+    P = np.array(pts)
+    F = np.vstack((f[keep], np.array(new_faces, dtype=f.dtype))) if new_faces else f
+    # every vertex on a bevelled edge (original or a chain point along it) moves into the solid
+    wv = np.rint(P/tol)
+    _, wall = np.unique(wv, axis=0, return_inverse=True)
+    wall = wall.ravel()
+    hv = phys[hard]
+    hn = [(fu[first[e_]], fu[second[e_]]) for e_ in np.flatnonzero(hard)]
+    # the bevelled edges as segments in space: a point on one takes both faces' normals
+    pos_by_weld = {}
+    for idx in range(len(P)):
+        pos_by_weld.setdefault(wall[idx], idx)
+    wpos = np.array([P[pos_by_weld[k]] for k in range(wall.max()+1)])
+    ends = []
+    for (u_, v_), (n1, n2) in zip(hv, hn):
+        a_ = p[np.flatnonzero(weld == u_)[0]]
+        b_ = p[np.flatnonzero(weld == v_)[0]]
+        ends.append((a_, b_, n1, n2))
+    disp = np.zeros((wall.max()+1, 3))
+    norms = [[] for _ in range(wall.max()+1)]
+    for a_, b_, n1, n2 in ends:
+        d = b_-a_
+        L2 = max(d @ d, 1.e-20)
+        tt = np.clip(((wpos-a_) @ d)/L2, 0, 1)
+        close = np.linalg.norm(wpos-(a_+tt[:, None]*d), axis=1) < 4*tol
+        for g in np.flatnonzero(close):
+            for nn_ in (n1, n2):
+                if not any(np.dot(nn_, m) > .999 for m in norms[g]):
+                    norms[g].append(nn_)
+    for g, ns in enumerate(norms):
+        if ns:
+            disp[g] = -(w*.5/np.sqrt(2.))*np.sum(ns, axis=0)
+    moved = np.array([bool(norms[g]) for g in range(wall.max()+1)])
+    # where a thin triangle would fold over, its points stay where they were (the rest of the bevel is kept)
+    lin = P.copy()
+    flat_fn = face_normals(lin, F)
+    for attempt in range(6):
+        trial = lin + disp[wall]
+        bad = (flat_fn*face_normals(trial, F)).sum(1) <= 0
+        if not bad.any():
+            break
+        groups = np.unique(wall[F[bad].ravel()])
+        disp[groups] = 0
+        moved[groups] = False
+    P = lin + disp[wall]
+    N = np.vstack((n, np.zeros((len(P)-base, 3))))
+    # new points: their face's normal (the parents' average, both on one face); on the bevel: round across it
+    for idx in range(base, len(P)):
+        a_, b_ = parents[idx-base]
+        N[idx] = unit((N[a_]+N[b_])[None])[0]
+    for idx in range(len(P)):
+        if moved[wall[idx]]:
+            N[idx] = unit(np.sum(norms[wall[idx]], axis=0)[None])[0]
+    if ((flat_fn*face_normals(P, F)).sum(1) < 0).any() or not moved.any():
+        return None
+    return P, N, F, parents
 
 
 def window_trim(v, seq, quality=2):

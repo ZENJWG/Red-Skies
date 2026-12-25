@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "gpu/state.h"
@@ -32,6 +33,32 @@ struct TextureDesc {
 
 // Game-specific bundle reader for loading-screen resource allocation.
 inline std::vector<TextureDesc> (*g_bundle_layouts)(const std::vector<uint8_t>&) = nullptr;
+
+// a texture read from the game's own files (its bundles), not from memory: its key, layout and level 0 as stored
+struct GameTextureData {
+    uint64_t key = 0;
+    TextureDesc desc;
+    std::vector<uint8_t> level0;
+};
+// Game-specific: the game's textures of these keys read from its disc image or folder (the viewers, with no level
+// loaded). False if the game could not be read. Slow (every bundle is read): run off the render thread
+inline bool (*g_game_textures)(const std::vector<uint64_t>& want, std::vector<GameTextureData>& out) = nullptr;
+
+// a model section read from the game's own files: its draw key as the mesh pack names it (<n>_<key>, n its index
+// count), the model files it is part of, its diffuse texture (name, key), its vertices (8 floats each: position,
+// normal, texture coordinates) and triangles
+struct GameModelData {
+    uint64_t key = 0;
+    uint32_t n = 0;
+    std::string model, texture;
+    uint64_t tex_key = 0;
+    std::vector<float> v;
+    std::vector<uint32_t> tri;
+    bool uv = false;
+};
+// Game-specific: every model section of the game's bundles (the model viewer, with no level loaded). Slow: run off the
+// render thread
+inline bool (*g_game_models)(std::vector<GameModelData>& out) = nullptr;
 
 bool Describe(uint32_t header, TextureDesc& out);
 bool DescribeSurface(const Surface& s, TextureDesc& out);

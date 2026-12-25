@@ -9,7 +9,7 @@
 #
 # changelog.txt's first heading and release\README.txt's "New in" must name the same version (not "unreleased").
 #
-# Usage: powershell -ExecutionPolicy Bypass -File tools\make_release.ps1 [-Version 1.27.0] [-NoBuild]
+# Usage: powershell -ExecutionPolicy Bypass -File tools\make_release.ps1 [-Version 1.28.0] [-NoBuild]
 param(
     [string]$Version,
     [switch]$NoBuild
@@ -61,6 +61,11 @@ foreach ($dll in "dxcompiler.dll", "dxil.dll") {
     if (-not (Test-Path $f)) { throw "$dll not found in the Windows SDK's Redist\D3D\x64: install a Windows SDK 10.0.20348 or newer" }
     Copy-Item $f $stage
 }
+# vegetation_backend work_graph needs Shader Model 6.8, DXC 1.8 or newer; without it the game places plants as usual
+$dxcv = (Get-Item (Join-Path $stage "dxcompiler.dll")).VersionInfo
+if ([version]"$($dxcv.FileMajorPart).$($dxcv.FileMinorPart)" -lt [version]"1.8") {
+    Write-Warning "dxcompiler.dll $($dxcv.FileVersion) is older than 1.8: no work graph vegetation; install a Windows SDK 10.0.26100 or newer"
+}
 foreach ($dll in "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll") {
     Copy-Item (Join-Path $crt.FullName $dll) $stage
     Copy-Item (Join-Path $crt.FullName $dll) (Join-Path $stage "compiler")  # xbe_recomp.exe looks beside itself
@@ -68,7 +73,8 @@ foreach ($dll in "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll") {
 # the upscalers and frame generation (DLSS, FSR, XeSS), from the build folder where the build copied them from vendor\
 $vendor_dlls = "sl.interposer", "sl.common", "sl.dlss", "sl.dlss_g", "sl.reflex", "sl.pcl", "nvngx_dlss", "nvngx_dlssg",
     "amd_fidelityfx_loader_dx12", "amd_fidelityfx_upscaler_dx12", "amd_fidelityfx_framegeneration_dx12",
-    "libxess", "libxess_fg", "libxell"
+    "libxess", "libxess_fg", "libxell",
+    "nvflow", "nvflowext"  # NVIDIA Flow, the fluid simulation's (cmake\NvFlow.cmake)
 foreach ($dll in $vendor_dlls) {
     $f = Join-Path $bin "$dll.dll"
     if (Test-Path $f) { Copy-Item $f $stage } else { Write-Warning "$dll.dll not in the build folder: left out" }
@@ -90,20 +96,6 @@ $subs = Join-Path $root "subtitles"
 if (Test-Path $subs) {
     New-Item -ItemType Directory -Force (Join-Path $stage "subtitles") | Out-Null
     Copy-Item (Join-Path $subs "*.txt") (Join-Path $stage "subtitles")
-}
-# the modern particles' Effekseer effects (effects\<family>\<family>.efkefc and the textures it names), read from
-# effects\ beside RedSkies.exe; effects\src, what build.bat makes them from, stays out
-$effects = Join-Path $root "effects"
-if (Test-Path $effects) {
-    $fxStage = Join-Path $stage "effects"
-    New-Item -ItemType Directory -Force $fxStage | Out-Null
-    $readme = Join-Path $effects "README.txt"
-    if (Test-Path $readme) { Copy-Item $readme $fxStage }
-    foreach ($family in "explosion", "fire", "shockwave", "shockwave_ground", "shockwave_water", "electric") {
-        $dir = Join-Path $effects $family
-        if (Test-Path (Join-Path $dir "$family.efkefc")) { Copy-Item $dir (Join-Path $fxStage $family) -Recurse }
-        else { Write-Warning "effects\$family\$family.efkefc not made (build.bat makes it): left out" }
-    }
 }
 # RecompLauncher's setup and settings: read from the release, next to RedSkies.exe
 Copy-Item (Join-Path $root "recomplauncher.json") $stage
@@ -129,11 +121,11 @@ foreach ($v in @(@("vendor\streamline\sdk\license.txt", "nvidia-streamline-dlss.
                  @("vendor\fidelityfx\src\3rdpartynotice.md", "amd-fidelityfx-third-party.md"),
                  @("vendor\xess\sdk\LICENSE.txt", "intel-xess.txt"),
                  @("vendor\antilag2\LICENSE.txt", "amd-antilag2.txt"),
+                 @("vendor\nvflow\LICENSE.md", "nvidia-flow.txt"),
+                 @("vendor\nvflow\physx\LICENSE.md", "nvidia-physx.txt"),
+                 @("vendor\nvflow\blast\PACKAGE-LICENSES\blast-sdk-LICENSE.md", "nvidia-blast.txt"),
+                 @("vendor\miniengine\LICENSE", "microsoft-miniengine.txt"),
                  @("vendor\xess\sdk\third-party-programs.txt", "intel-xess-third-party.txt"),
-                 @("vendor\effekseer\src\LICENSE", "effekseer.txt"),
-                 @("vendor\effekseer\src\LICENSE_RUNTIME_DIRECTX", "effekseer-runtime-directx.txt"),
-                 @("effects\EFFEKSEER_SAMPLES_LICENSE.txt", "effekseer-sample-effects-cc0.txt"),
-            @("vendor\effekseer\src\Dev\Cpp\3rdParty\LLGI\LICENSE", "llgi.txt"),
             @("vendor\rl_achievements\LICENSE", "recomp-achievements.txt"),
                  @("vendor\rl_achievements\sdk\third_party\rcheevos\LICENSE", "rcheevos.txt"),
                  @("vendor\rl_achievements\sdk\third_party\cjson\LICENSE", "cjson.txt"))) {
@@ -149,12 +141,10 @@ foreach ($d in @(@("zydis-src", "zydis.txt"), @("tomlplusplus-src", "tomlplusplu
 
 # guard: nothing from the game, no generated code, no player files
 $bad = Get-ChildItem $stage -Recurse -File | Where-Object {
-    # .mp4/.png: dumped or replacement videos and textures, the game's own pictures, are never shipped (the PNGs of
-    # our own effects, effects\<family>\Texture, drawn by effects\src\make_textures.py, excepted)
+    # .mp4/.png: dumped or replacement videos and textures, the game's own pictures, are never shipped
     ($_.Extension -in '.xbe', '.iso', '.xiso', '.bik', '.xmv', '.zip', '.bin', '.xbx', '.dll', '.mp4', '.png' -and
      $_.Name -notin (@('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'd3dcompiler_47.dll', 'dxcompiler.dll', 'dxil.dll') +
-        ($vendor_dlls | ForEach-Object { "$_.dll" })) -and
-     -not ($_.Extension -eq '.png' -and $_.FullName -like "$stage\effects\*\Texture\*")) -or
+        ($vendor_dlls | ForEach-Object { "$_.dll" }))) -or
     $_.Name -eq 'settings.toml' -or $_.FullName -like '*\work\*' -or $_.FullName -like '*\generated\*' -or
     $_.Name -like 'x86_recomp*'
 }

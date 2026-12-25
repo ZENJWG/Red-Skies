@@ -5,14 +5,23 @@ Red Skies is an unofficial native Windows port of Crimson Skies: High Road to Re
 recompilation with Xbox XBE Recomp. No emulator. This download contains none of the game's data or code: you need
 your own copy of the game, and the game's code is translated on your own PC from your own copy.
 
+New in 1.28.0
+  Grass and moss are rebuilt: each kind of terrain grows its own plants.
+  Choose a quality in the launcher's Vegetation tab.
+  The Red Skies particle system is rebuilt: smoke, fire, dust and spray are
+  3D volumes, and large debris tumbles and breaks.
+  Big explosions and splashes cost far less GPU time.
+  Red Skies particles are now the default. New installs start with Zeneric's
+  own settings; yours are kept. On a slower GPU choose the Performance or
+  Balanced vegetation quality, and Enhanced particles.
+  See changelog.txt for the rest.
+
 New in 1.27.0
   Red Skies is now under the GPLv3 (earlier releases keep their MIT license).
   Tall grass and 3D moss return, in Advanced graphics > Vegetation.
   New Frame pacing and latency page: Reflex, Anti-Lag 2 or XeLL and a precise
   FPS limiter. Each level has its own wind, driving smoke, embers and grass.
   New Skip intro option and HUD texture override. Hitch and crash fixes.
-  Enhanced particles are the default; the GPU particles + Effekseer system is
-  experimental and a work in progress. 3D particles are held back for now.
   See changelog.txt for details.
 
 Optional frame generation
@@ -119,7 +128,7 @@ Controls
                     The mouse works too.
   In game         : the game's own Xbox controls (RT main guns, LT secondary, Y afterburner). Xbox,
                     PlayStation and Switch controllers work through SDL, with the game's rumble.
-                    F2 shows or hides the FPS counter.
+                    F2 shows or hides the FPS counter (off at first).
                     F12 saves a screenshot (PNG) in the screenshots folder next to the program.
                     F5-F10 turn the cheats on and off while you play (see the cheat rows below).
                     Alt+F4 quits the game (in a window, the close button works too). The game's menus have
@@ -138,7 +147,7 @@ Settings (saved to settings.toml next to the program; the launcher writes it)
   Upscaling                   FSR 1 (default): AMD's upscaler for a picture stretched to your screen
                               (render resolution below 100%, or widened to a wide screen); Bilinear is a
                               plain stretch
-  Upscaler sharpness          Advanced graphics > Upscaling: AMD RCAS sharpening, Off (default) to 100%.
+  Upscaler sharpness          Advanced graphics > Upscaling: AMD RCAS sharpening, Off to 100% (10% default).
                               FSR sharpens with it; with DLSS, XeSS or no upscaler it sharpens the final picture.
   Texture filtering           anisotropic filtering, up to 16x
   Texture pack                On (default): images in textures\replacement\ are drawn instead of the

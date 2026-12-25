@@ -31,11 +31,13 @@
 #include "app/app.h"
 #include "free_cam.h"
 #include "gpu/backend.h"
+#include "gpu/fx_viewer.h"
+#include "gpu/model_viewer.h"
 #include "launcher.h"
 
 namespace fps_overlay {
 
-bool g_show = true;
+bool g_show = false;
 
 namespace {
 bool g_compact = false;  // F2's second press: the short panel
@@ -280,6 +282,9 @@ void Draw(double fps) {
     if (g_show && !g_was_shown) g_compact = false;  // turned on in the menu: the full panel
     g_was_shown = g_show;
     if (!g_show) return;
+    // a viewer's own screen (particles, models) is not covered by the frame's figures
+    if (gpu::fx_viewer::g_on.load(std::memory_order_relaxed) || gpu::model_viewer::g_on.load(std::memory_order_relaxed))
+        return;
 
     const app::Settings& st = app::Get();
     gpu::FrameStats gs;

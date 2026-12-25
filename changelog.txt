@@ -1,3 +1,66 @@
+Red Skies 1.28.0
+================
+
+Vegetation
+- Grass and moss rebuilt: each terrain type grows its own mix of grasses,
+  flowers, ferns, shrubs, reeds and ivy.
+- Light passes through blades and leaves, rain darkens plants, and moss is
+  part of the rock's surface.
+- Grass bends to wind, propeller wash and explosions; blasts scorch it.
+- Much lighter on the GPU, with a time budget (vegetation_budget).
+- Moss no longer glows bright green where the sun glints on the rock.
+- Grass no longer floats round the camera and plane when flying close to it,
+  and bends under the plane instead of growing through it.
+- No grass or reeds on shoals under or level with the sea.
+- Pollen, wind-blown leaves and algae in calm shallows.
+- Launcher: quality presets and a row for each part. Existing settings are
+  kept as Custom. grass_debug is gone; work graph placement is optional.
+
+Particles
+- The Red Skies particle system is rebuilt on Microsoft MiniEngine's GPU
+  particle design. It alone draws the game's smoke, fire, dust and spray,
+  in place of the game's sprites.
+- Smoke, fire, dust, mist and spray are true 3D volumes, no flat cards.
+- Fires and land explosions use Red Skies' own fluid solver; NVIDIA Flow
+  can still be chosen (fluid_solver flow).
+- Large debris uses NVIDIA PhysX 5 and Blast: it tumbles, breaks, floats,
+  burns and casts shadows.
+- Impacts throw what they hit: metal, wood, stone, sand, water, glass, grass.
+- Shared air: propeller wash, blasts and wind move smoke, spray and grass.
+- Particles hit the ocean's real waves and leave foam.
+- Big explosions and splashes cost far less GPU time.
+- Fixed: flashing, hard edges, black rims, round ball shapes, dot patterns,
+  double rocket trails and effects that cut off instead of fading.
+- Planes' wing trails are thin vapour, not thick rocket smoke, and cost far
+  less GPU time. New width, density and length settings for contrails and
+  wingtip vapour. Both thicken in clouds, mist and smoke and thin out in
+  fire and explosions (Trails react to the air).
+- Fixed: boosting no longer ripples the plane itself, only the view behind it.
+- Fixed: cloud wisps showed as two effects at once, and turning them off left
+  one of them.
+- Fixed: smoke toward the sun no longer burns out to white patches.
+- Fixed: smoke gives DLSS, FSR, XeSS and frame generation cleaner motion,
+  to reduce tearing and ghosting.
+- New options: Shared air, Async particle simulation, PhysX debris, Blast
+  wreckage. See docs/GUIDE.md.
+- GPU particles and Realistic are now one system, Red Skies particles. It is
+  the default. Existing settings carry over.
+- Enhanced particles always draw 3D particles; the separate option is gone.
+- Rocket flares, muzzle flashes, waterfalls and lamps no longer throw off
+  rocks, explosions or embers.
+- Particle viewer: compare Red Skies and Enhanced, with adjustable wind.
+- Effekseer is removed.
+
+Models
+- Mesh refinement redone: curves are truly smooth and boxy parts get rounded
+  edges. Run Refine game meshes again.
+
+Defaults
+- New installs and Reset settings start with Zeneric's own settings: Red
+  Skies particles at higher quality, tall dense grass, leafy moss, 500% draw
+  distance and longer lasting ray traced shadows. The FPS counter starts off
+  (F2 shows it). Saved settings are kept.
+
 Red Skies 1.27.0
 ================
 

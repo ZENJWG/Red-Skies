@@ -21,15 +21,12 @@ Red Skies
 
 <a href="https://recomplauncher.com/game/red-skies"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-
-
-
 [Changelog](changelog.txt) · [Guide and settings](docs/GUIDE.md) · [Ocean](docs/OCEAN.md) · [Mesh packs](docs/MESH_PACKS.md)
 
 Red Skies is Zeneric's fork of nacholuver1's native PC recompilation of **Crimson Skies: High Road to Revenge**
 (Xbox, 2003), with a modern renderer and many extras. You need your own copy of the game; no game data is included.
 
-Original project: https://github.com/nacholuver1/Crimson-Skies-High-Road-To-Revenge-Repo 
+Original project: https://github.com/nacholuver1/Crimson-Skies-High-Road-To-Revenge-Repo
 
 Support Red Skies on [Patreon](https://www.patreon.com/cw/zeneric09)
 
@@ -38,8 +35,9 @@ Support Red Skies on [Patreon](https://www.patreon.com/cw/zeneric09)
 - Native Windows build up to 240 fps, any resolution and aspect ratio, HDR.
 - Modern renderer: ray traced shadows, AO and bounce light, volumetric clouds, FFT ocean, debris physics.
 - DLSS, FSR and XeSS upscaling and frame generation; NVIDIA Reflex, AMD Anti-Lag 2 and Intel XeLL.
-- Enhanced particles (default): the game's own with soft edges, smoke lighting, debris and shockwaves. The GPU
-  particles + Effekseer system is experimental and a work in progress, not recommended yet.
+- Red Skies particles (default): smoke, fire, dust and spray as 3D volumes on the GPU, moved by wind, propeller wash
+  and explosions, with PhysX debris. Enhanced keeps the game's own with soft edges and lighting.
+- Grass, flowers, ferns, reeds and moss on the terrain, by the kind of ground, bending to wind, planes and blasts.
 - Texture, material and mesh packs, AI refinement of textures, meshes and cutscenes on your own PC.
 - Subtitles and sound captions, keyboard and mouse or controller, split-screen, cheats and mission select.
 
@@ -67,8 +65,9 @@ python tools\extract_xiso.py "path\to\your.iso" assets
 build.bat
 ```
 
-build.bat installs missing tools and fetches Effekseer 1.8 to make the effects from `effects\src`. The result is
-`out\build\release\RedSkies.exe`. `tools\make_release.ps1` packs a release without game data.
+build.bat installs missing tools and downloads NVIDIA Flow, PhysX and Blast (optional: without them the game builds
+with its own fluid and debris). The result is `out\build\release\RedSkies.exe`. `tools\make_release.ps1` packs a
+release without game data.
 
 ## Credits
 

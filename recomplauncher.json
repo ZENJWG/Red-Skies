@@ -307,7 +307,7 @@
         }
       ],
       "defaults": {
-        "render_percent": "100"
+        "render_percent": "75"
       }
     },
     {
@@ -353,7 +353,7 @@
         }
       ],
       "defaults": {
-        "show_fps": "true"
+        "show_fps": "false"
       }
     },
     {
@@ -1012,7 +1012,7 @@
         }
       ],
       "defaults": {
-        "draw_distance": "300"
+        "draw_distance": "500"
       }
     },
     {
@@ -1490,7 +1490,7 @@
         }
       ],
       "defaults": {
-        "rt_shadow_strength": "45"
+        "rt_shadow_strength": "40"
       },
       "advanced": true
     },
@@ -1622,7 +1622,7 @@
         }
       ],
       "defaults": {
-        "rt_shadow_sun_size": "75"
+        "rt_shadow_sun_size": "100"
       },
       "advanced": true
     },
@@ -1790,7 +1790,7 @@
         }
       ],
       "defaults": {
-        "rt_shadow_grace": "15"
+        "rt_shadow_grace": "60"
       },
       "advanced": true
     },
@@ -1844,7 +1844,7 @@
         }
       ],
       "defaults": {
-        "rt_shadow_memory": "30"
+        "rt_shadow_memory": "300"
       },
       "advanced": true
     },
@@ -1916,7 +1916,7 @@
         }
       ],
       "defaults": {
-        "rt_shadow_memory_tris": "4"
+        "rt_shadow_memory_tris": "32"
       },
       "advanced": true
     },
@@ -1952,7 +1952,7 @@
         }
       ],
       "defaults": {
-        "rt_cutout_detail": "128"
+        "rt_cutout_detail": "256"
       },
       "advanced": true
     },
@@ -2654,7 +2654,7 @@
         }
       ],
       "defaults": {
-        "cloud_coverage": "60"
+        "cloud_coverage": "65"
       },
       "advanced": true
     },
@@ -2792,7 +2792,7 @@
         }
       ],
       "defaults": {
-        "cirrus_coverage": "40"
+        "cirrus_coverage": "50"
       },
       "advanced": true
     },
@@ -4028,7 +4028,7 @@
         }
       ],
       "defaults": {
-        "aircraft_water_wake": "100"
+        "aircraft_water_wake": "75"
       },
       "advanced": true
     },
@@ -4082,7 +4082,7 @@
         }
       ],
       "defaults": {
-        "aircraft_wake_height": "25"
+        "aircraft_wake_height": "30"
       },
       "advanced": true
     },
@@ -4196,7 +4196,7 @@
         }
       ],
       "defaults": {
-        "spray_strength": "250"
+        "spray_strength": "100"
       },
       "advanced": true
     },
@@ -4342,12 +4342,12 @@
       "id": "particle_system",
       "label": "Particle system",
       "group": "Particles",
-      "help": "Enhanced (default, recommended): the game's own particles with the Red Skies touches. GPU particles + Effekseer: experimental and a work in progress, not recommended; a GPU particle simulation draws the game's smoke, fire, explosions, dust, spray, sparks and tracers itself and throws off GPU sparks, embers and smoke; Effekseer effects play where an effects\\<family>.efkefc file is present. Vanilla: the game's particles as they were.",
+      "help": "Enhanced: the game's own particles with the Red Skies touches (soft particles, smoke lighting, explosion debris, shockwaves, and smoke, fire, sparks and glows drawn as lit, moving 3D volumes in place of flat cards). Red Skies (MiniEngine GPU, default): the game's effects drawn by a GPU particle system built on Microsoft's MiniEngine design (persistent particle pools compacted on the GPU each frame, emitters and draws counted and dispatched by the GPU itself). It draws the game's smoke, fire, explosions, dust, spray, sparks and tracers as 3D volumes and shapes of its own, in place of the game's pictures, and adds its own: sparks cooling as a blackbody with glowing trails and secondary sparks off hard hits, impacts that throw what the surface is made of (metal sparks, wood splinters, stone chips, sand, water spray, glass, grass clippings), tumbling 3D fragments that bounce, burn and sink, embers, ash and leaves in the wind, smoke that rolls and tears through flipbooks, foam where things strike the sea, and volumetric smoke and flames shadowing themselves from the sun, blended with moment-based transparency or sorted back to front. Vanilla: the game's particles as they were.",
       "choices": [
         {
-          "label": "GPU particles + Effekseer (experimental)",
+          "label": "Red Skies (MiniEngine GPU)",
           "set": {
-            "particle_system": "\"modern\""
+            "particle_system": "\"redskies\""
           }
         },
         {
@@ -4364,7 +4364,7 @@
         }
       ],
       "defaults": {
-        "particle_system": "\"enhanced\""
+        "particle_system": "\"redskies\""
       },
       "advanced": true
     },
@@ -4372,7 +4372,7 @@
       "id": "particle_quality",
       "label": "Particle quality",
       "group": "Particles",
-      "help": "GPU particles: the GPU particles' budget (32k to 512k), how many each effect throws off, and the resolution of the blended smoke.",
+      "help": "Red Skies particles: the GPU particles' budget (32k to 512k), how many each effect throws off, and the resolution of the blended smoke.",
       "choices": [
         {
           "label": "Low",
@@ -4411,10 +4411,208 @@
       "advanced": true
     },
     {
+      "id": "fluid_simulation",
+      "label": "Fluid simulation",
+      "group": "Particles",
+      "help": "Red Skies particles: explosions, burning wrecks and fires near you are simulated as fuel burning into fire and smoke that billows, rises, cools to black smoke and leans with the wind. Selective: the few nearest. Full: all within reach.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "fluid_simulation": "\"off\""
+          }
+        },
+        {
+          "label": "Selective",
+          "set": {
+            "fluid_simulation": "\"selective\""
+          }
+        },
+        {
+          "label": "Full",
+          "set": {
+            "fluid_simulation": "\"full\""
+          }
+        }
+      ],
+      "defaults": {
+        "fluid_simulation": "\"full\""
+      },
+      "advanced": true
+    },
+    {
+      "id": "fluid_solver",
+      "label": "Fluid solver",
+      "group": "Particles",
+      "help": "Red Skies particles, with Fluid simulation on. Red Skies: a sparse solver on the game's own GPU device, lit and shadowed with every other effect. NVIDIA Flow: two local grids on a Vulkan device beside the game, one or two frames behind; without Vulkan or the Flow DLLs Red Skies' own is used.",
+      "choices": [
+        {
+          "label": "Red Skies",
+          "set": {
+            "fluid_solver": "\"native\""
+          }
+        },
+        {
+          "label": "NVIDIA Flow",
+          "set": {
+            "fluid_solver": "\"flow\""
+          }
+        }
+      ],
+      "defaults": {
+        "fluid_solver": "\"native\""
+      },
+      "advanced": true
+    },
+    {
+      "id": "particle_upscale",
+      "label": "Particles and upscaling",
+      "group": "Particles",
+      "help": "Red Skies particles, with DLSS, FSR or XeSS: Before: smoke, fire volumes, heat haze and fluid smoke are drawn before the upscaler, which smooths their noise over frames (a reactive mask keeps them from smearing); sparks, tracers and flashes stay after it, sharp. After: every particle after the upscaler.",
+      "choices": [
+        {
+          "label": "Before (volumes)",
+          "set": {
+            "particle_upscale": "\"before\""
+          }
+        },
+        {
+          "label": "After",
+          "set": {
+            "particle_upscale": "\"after\""
+          }
+        }
+      ],
+      "defaults": {
+        "particle_upscale": "\"before\""
+      },
+      "advanced": true
+    },
+    {
+      "id": "particle_temporal",
+      "label": "Temporal volumes",
+      "group": "Particles",
+      "help": "Red Skies particles: the smoke and fire volumes' noise is shifted each frame and blended with the last frames, smoother at the same cost.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "particle_temporal": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "particle_temporal": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "particle_temporal": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "air_field",
+      "label": "Shared air",
+      "group": "Particles",
+      "help": "Red Skies particles: one GPU air field round the camera carries each aircraft's propeller wash (a swirling slipstream behind it) and each explosion's blast of air, which runs outward and settles. Smoke, dust, embers and spray, NVIDIA Flow's smoke and fire, the grass, and the volumetric clouds and mist all move in it with the wind and the planes' wakes (the clouds not with Async particle simulation on).",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "air_field": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "air_field": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "air_field": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "async_particles",
+      "label": "Async particle simulation",
+      "group": "Particles",
+      "help": "Red Skies particles: the GPU particles are simulated on a separate compute queue while the GPU draws the next frame's world, which saves time when the GPU is the limit. The particles are drawn one frame behind (about 17 ms at 60 fps). Off: they are simulated in line, just before they are drawn.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "async_particles": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "async_particles": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "async_particles": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "physx_debris",
+      "label": "PhysX debris",
+      "group": "Particles",
+      "help": "Red Skies particles: the pieces explosions tear off aircraft and buildings become NVIDIA PhysX rigid bodies (on the CPU, any GPU): shaped like the piece, they tumble, collide with the world and each other, slide, settle, float and sink, and throw sparks, chips and spray where they strike. Off: the swept collision of Debris physics.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "physx_debris": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "physx_debris": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "physx_debris": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "blast_wreckage",
+      "label": "Blast wreckage",
+      "group": "Particles",
+      "help": "Red Skies particles: large explosions throw out plates of scorched, often burning metal that NVIDIA Blast breaks apart along their cracks when they land hard or another blast reaches them.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "blast_wreckage": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "blast_wreckage": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "blast_wreckage": "true"
+      },
+      "advanced": true
+    },
+    {
       "id": "gpu_particles",
       "label": "GPU particle simulation",
       "group": "Particles",
-      "help": "GPU particles: fire, explosions, sparks and the game's particles throw off GPU simulated sparks, embers, smoke, dust and droplets.",
+      "help": "Red Skies particles: fire, explosions, sparks and the game's particles throw off GPU simulated sparks, embers, smoke, dust and droplets.",
       "choices": [
         {
           "label": "Off",
@@ -4438,7 +4636,7 @@
       "id": "particle_budget",
       "label": "Particle budget",
       "group": "Particles",
-      "help": "GPU particles: adaptive eases emission down as the budget fills; fixed lets the newest particles replace the oldest.",
+      "help": "Red Skies particles: adaptive eases emission down as the budget fills; fixed lets the newest particles replace the oldest.",
       "choices": [
         {
           "label": "Adaptive",
@@ -4462,7 +4660,7 @@
       "id": "particle_draw_distance",
       "label": "Particle draw distance",
       "group": "Particles",
-      "help": "GPU particles: how far GPU particles are drawn (game units).",
+      "help": "Red Skies particles: how far GPU particles are drawn (game units).",
       "choices": [
         {
           "label": "500",
@@ -4570,7 +4768,7 @@
       "id": "volumetric_explosions",
       "label": "Volumetric explosions",
       "group": "Particles",
-      "help": "GPU particles: fire and explosions drawn as turbulent, glowing volumes.",
+      "help": "Red Skies particles: fire and explosions drawn as turbulent, glowing volumes.",
       "choices": [
         {
           "label": "Off",
@@ -4604,7 +4802,7 @@
         }
       ],
       "defaults": {
-        "volumetric_explosions": "3"
+        "volumetric_explosions": "4"
       },
       "advanced": true
     },
@@ -4612,7 +4810,7 @@
       "id": "volumetric_smoke",
       "label": "Volumetric smoke",
       "group": "Particles",
-      "help": "GPU particles: smoke, dust and mist marched as volumes that shade themselves toward the sun.",
+      "help": "Red Skies particles: smoke, dust and mist marched as volumes that shade themselves toward the sun.",
       "choices": [
         {
           "label": "Off",
@@ -4646,7 +4844,7 @@
         }
       ],
       "defaults": {
-        "volumetric_smoke": "3"
+        "volumetric_smoke": "4"
       },
       "advanced": true
     },
@@ -4654,7 +4852,7 @@
       "id": "particle_lighting",
       "label": "Particle lighting",
       "group": "Particles",
-      "help": "GPU particles: the sun, the sky and nearby fires and explosions light the particles.",
+      "help": "Red Skies particles: the sun, the sky and nearby fires and explosions light the particles.",
       "choices": [
         {
           "label": "Off",
@@ -4678,7 +4876,7 @@
       "id": "particle_shadows",
       "label": "Particle shadows",
       "group": "Particles",
-      "help": "GPU particles: how strongly smoke shades itself away from the sun.",
+      "help": "Red Skies particles: how strongly smoke shades itself away from the sun.",
       "choices": [
         {
           "label": "Off",
@@ -4712,7 +4910,7 @@
         }
       ],
       "defaults": {
-        "particle_shadows": "2"
+        "particle_shadows": "3"
       },
       "advanced": true
     },
@@ -4720,7 +4918,7 @@
       "id": "heat_distortion",
       "label": "Heat distortion",
       "group": "Particles",
-      "help": "GPU particles: the air shimmers over fire and explosions.",
+      "help": "Red Skies particles: the air shimmers over fire and explosions.",
       "choices": [
         {
           "label": "Off",
@@ -4744,23 +4942,35 @@
       "id": "particle_collision",
       "label": "Particle collision",
       "group": "Particles",
-      "help": "GPU particles: sparks, embers, droplets and dust bounce off what is on screen.",
+      "help": "Red Skies particles: what GPU sparks, embers, droplets and dust bounce off. Depth: what is on screen. World: the ray traced scene, off screen and behind things too (needs ray tracing; else depth). Hybrid: depth where the screen shows it, the world elsewhere.",
       "choices": [
-        {
-          "label": "Off",
-          "set": {
-            "particle_collision": "\"off\""
-          }
-        },
         {
           "label": "Depth buffer",
           "set": {
             "particle_collision": "\"depth\""
           }
+        },
+        {
+          "label": "Hybrid",
+          "set": {
+            "particle_collision": "\"hybrid\""
+          }
+        },
+        {
+          "label": "World",
+          "set": {
+            "particle_collision": "\"world\""
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "particle_collision": "\"off\""
+          }
         }
       ],
       "defaults": {
-        "particle_collision": "\"depth\""
+        "particle_collision": "\"hybrid\""
       },
       "advanced": true
     },
@@ -4768,7 +4978,7 @@
       "id": "particle_turbulence",
       "label": "Aircraft turbulence",
       "group": "Particles",
-      "help": "GPU particles: the planes' wakes stir GPU particles.",
+      "help": "Red Skies particles: the planes' wakes stir GPU particles.",
       "choices": [
         {
           "label": "Off",
@@ -4792,7 +5002,7 @@
       "id": "cloud_wisps",
       "label": "Cloud wisps",
       "group": "Particles",
-      "help": "GPU particles: the cloud puffs the game strews round your plane become wisps of cloud streaking past as you fly through them.",
+      "help": "Red Skies particles: the cloud puffs the game strews round your plane become wisps of cloud streaking past as you fly through them.",
       "choices": [
         {
           "label": "Off",
@@ -4816,7 +5026,7 @@
       "id": "cloud_wisp_amount",
       "label": "Cloud wisp amount",
       "group": "Particles",
-      "help": "GPU particles: how many cloud wisps appear, as a multiplier of the game's own cloud puffs.",
+      "help": "Red Skies particles: how many cloud wisps appear, as a multiplier of the game's own cloud puffs.",
       "choices": [
         {
           "label": "None",
@@ -4922,7 +5132,7 @@
         }
       ],
       "defaults": {
-        "cloud_wisp_amount": "100"
+        "cloud_wisp_amount": "25"
       },
       "advanced": true
     },
@@ -4930,7 +5140,7 @@
       "id": "cloud_wisp_dynamic",
       "label": "Dynamic cloud wisps",
       "group": "Particles",
-      "help": "GPU particles: cloud wisps come more often the faster you fly and while boosting, and thickest inside clouds, mist and smoke; few when slow in clear air.",
+      "help": "Red Skies particles: cloud wisps come more often the faster you fly and while boosting, and thickest inside clouds, mist and smoke; few when slow in clear air.",
       "choices": [
         {
           "label": "Off",
@@ -4954,7 +5164,7 @@
       "id": "cloud_wisp_streaks",
       "label": "Cloud wisp streaks",
       "group": "Particles",
-      "help": "GPU particles: how far the cloud wisps draw out along your flight past them, longer the faster. Off: round puffs.",
+      "help": "Red Skies particles: how far the cloud wisps draw out along your flight past them, longer the faster. Off: round puffs.",
       "choices": [
         {
           "label": "Off",
@@ -5036,7 +5246,7 @@
         }
       ],
       "defaults": {
-        "cloud_wisp_streaks": "100"
+        "cloud_wisp_streaks": "25"
       },
       "advanced": true
     },
@@ -5044,7 +5254,7 @@
       "id": "cloud_wisp_width",
       "label": "Cloud wisp width",
       "group": "Particles",
-      "help": "GPU particles: how wide the cloud wisps' streaks are.",
+      "help": "Red Skies particles: how wide the cloud wisps' streaks are.",
       "choices": [
         {
           "label": "25%",
@@ -5096,7 +5306,7 @@
         }
       ],
       "defaults": {
-        "cloud_wisp_width": "100"
+        "cloud_wisp_width": "50"
       },
       "advanced": true
     },
@@ -5104,7 +5314,7 @@
       "id": "tracer_smoke",
       "label": "Tracer smoke",
       "group": "Particles",
-      "help": "GPU particles: tracers leave a thin trail of smoke in the air along their path, wavering and drifting on the wind as it thins.",
+      "help": "Red Skies particles: tracers leave a thin trail of smoke in the air along their path, wavering and drifting on the wind as it thins.",
       "choices": [
         {
           "label": "Off",
@@ -5128,7 +5338,7 @@
       "id": "tracer_smoke_amount",
       "label": "Tracer smoke amount",
       "group": "Particles",
-      "help": "GPU particles: how thick the tracers' smoke trails are.",
+      "help": "Red Skies particles: how thick the tracers' smoke trails are.",
       "choices": [
         {
           "label": "None",
@@ -5210,7 +5420,7 @@
         }
       ],
       "defaults": {
-        "tracer_smoke_amount": "50"
+        "tracer_smoke_amount": "25"
       },
       "advanced": true
     },
@@ -5218,7 +5428,7 @@
       "id": "tracer_smoke_width",
       "label": "Tracer smoke width",
       "group": "Particles",
-      "help": "GPU particles: how wide the tracers' smoke trails are.",
+      "help": "Red Skies particles: how wide the tracers' smoke trails are.",
       "choices": [
         {
           "label": "25%",
@@ -5294,7 +5504,7 @@
         }
       ],
       "defaults": {
-        "tracer_smoke_width": "50"
+        "tracer_smoke_width": "25"
       },
       "advanced": true
     },
@@ -5302,7 +5512,7 @@
       "id": "particle_environment",
       "label": "Environmental interaction",
       "group": "Particles",
-      "help": "GPU particles: wind, gusts, turbulence and blasts move GPU particles.",
+      "help": "Red Skies particles: wind, gusts, turbulence and blasts move GPU particles.",
       "choices": [
         {
           "label": "Off",
@@ -5319,132 +5529,6 @@
       ],
       "defaults": {
         "particle_environment": "true"
-      },
-      "advanced": true
-    },
-    {
-      "id": "effekseer_effects",
-      "label": "Effekseer effects",
-      "group": "Particles",
-      "help": "GPU particles: an Effekseer effect (effects\\<family>.efkefc beside the game) plays in place of that family's particles.",
-      "choices": [
-        {
-          "label": "Off",
-          "set": {
-            "effekseer_effects": "false"
-          }
-        },
-        {
-          "label": "On",
-          "set": {
-            "effekseer_effects": "true"
-          }
-        }
-      ],
-      "defaults": {
-        "effekseer_effects": "true"
-      },
-      "advanced": true
-    },
-    {
-      "id": "particles_3d",
-      "label": "3D particles",
-      "group": "Particles",
-      "help": "Enhanced: smoke, fire, sparks and glows drawn as lit, moving volumes in place of flat cards.",
-      "choices": [
-        {
-          "label": "Off",
-          "set": {
-            "particles_3d": "false"
-          }
-        },
-        {
-          "label": "On",
-          "set": {
-            "particles_3d": "true"
-          }
-        }
-      ],
-      "defaults": {
-        "particles_3d": "false"
-      },
-      "advanced": true
-    },
-    {
-      "id": "particles_3d_strength",
-      "label": "3D particle strength",
-      "group": "Particles",
-      "help": "Enhanced: how much of the 3D look.",
-      "choices": [
-        {
-          "label": "0%",
-          "set": {
-            "particles_3d_strength": "0"
-          }
-        },
-        {
-          "label": "10%",
-          "set": {
-            "particles_3d_strength": "10"
-          }
-        },
-        {
-          "label": "20%",
-          "set": {
-            "particles_3d_strength": "20"
-          }
-        },
-        {
-          "label": "30%",
-          "set": {
-            "particles_3d_strength": "30"
-          }
-        },
-        {
-          "label": "40%",
-          "set": {
-            "particles_3d_strength": "40"
-          }
-        },
-        {
-          "label": "50%",
-          "set": {
-            "particles_3d_strength": "50"
-          }
-        },
-        {
-          "label": "60%",
-          "set": {
-            "particles_3d_strength": "60"
-          }
-        },
-        {
-          "label": "70%",
-          "set": {
-            "particles_3d_strength": "70"
-          }
-        },
-        {
-          "label": "80%",
-          "set": {
-            "particles_3d_strength": "80"
-          }
-        },
-        {
-          "label": "90%",
-          "set": {
-            "particles_3d_strength": "90"
-          }
-        },
-        {
-          "label": "100%",
-          "set": {
-            "particles_3d_strength": "100"
-          }
-        }
-      ],
-      "defaults": {
-        "particles_3d_strength": "100"
       },
       "advanced": true
     },
@@ -5900,7 +5984,7 @@
         }
       ],
       "defaults": {
-        "debris_lifetime": "10"
+        "debris_lifetime": "7"
       },
       "advanced": true
     },
@@ -6301,7 +6385,7 @@
         }
       ],
       "defaults": {
-        "god_rays_strength": "50"
+        "god_rays_strength": "75"
       },
       "advanced": true
     },
@@ -6708,10 +6792,52 @@
       "advanced": true
     },
     {
+      "id": "vegetation_quality",
+      "label": "Vegetation quality",
+      "group": "Vegetation",
+      "help": "Sets every row below it. Performance: half the grass, moss as a surface only, 0.5 ms of GPU time. Balanced: 75%, 1 ms. High: 100%, 2 ms. Ultra: 150%, moss leaves, finer shade, 3 ms. Custom: a row changed by hand.",
+      "choices": [
+        {
+          "label": "Custom",
+          "set": {
+            "vegetation_quality": "\"custom\""
+          }
+        },
+        {
+          "label": "Performance",
+          "set": {
+            "vegetation_quality": "\"performance\""
+          }
+        },
+        {
+          "label": "Balanced",
+          "set": {
+            "vegetation_quality": "\"balanced\""
+          }
+        },
+        {
+          "label": "High",
+          "set": {
+            "vegetation_quality": "\"high\""
+          }
+        },
+        {
+          "label": "Ultra",
+          "set": {
+            "vegetation_quality": "\"ultra\""
+          }
+        }
+      ],
+      "defaults": {
+        "vegetation_quality": "\"custom\""
+      },
+      "advanced": true
+    },
+    {
       "id": "ground_cover",
       "label": "Grass and moss",
-      "group": "Surfaces and weather",
-      "help": "Add grass and moss on recognized terrain. Grass bends in wind and aircraft wakes.",
+      "group": "Vegetation",
+      "help": "Plants on the terrain, placed by what kind of ground it is: coast, jungle, meadow, desert, cliff or ruin. Off: the game's own bare ground.",
       "choices": [
         {
           "label": "Off",
@@ -6734,8 +6860,8 @@
     {
       "id": "grass_blades",
       "label": "Tall grass",
-      "group": "Surfaces and weather",
-      "help": "With grass and moss: real blades of grass on green terrain, bent by wind, wakes and explosions.",
+      "group": "Vegetation",
+      "help": "Real blades and plants, drawn by mesh shaders. Off: grass painted onto the ground close by.",
       "choices": [
         {
           "label": "Off",
@@ -6756,10 +6882,70 @@
       "advanced": true
     },
     {
+      "id": "grass_coverage",
+      "label": "Vegetation coverage",
+      "group": "Vegetation",
+      "help": "How fully plants fill the ground they can grow on.",
+      "choices": [
+        {
+          "label": "50%",
+          "set": {
+            "grass_coverage": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "grass_coverage": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "grass_coverage": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "grass_coverage": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "grass_coverage": "150"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "grass_coverage": "200"
+          }
+        },
+        {
+          "label": "250%",
+          "set": {
+            "grass_coverage": "250"
+          }
+        },
+        {
+          "label": "300%",
+          "set": {
+            "grass_coverage": "300"
+          }
+        }
+      ],
+      "defaults": {
+        "grass_coverage": "100"
+      },
+      "advanced": true
+    },
+    {
       "id": "grass_height",
       "label": "Grass height",
-      "group": "Surfaces and weather",
-      "help": "100% is about 0.5 to 1.1 m.",
+      "group": "Vegetation",
+      "help": "100% is natural: about 0.5 to 1.1 m, by the species. 600% makes blades as tall as a house's first floor.",
       "choices": [
         {
           "label": "25%",
@@ -6848,8 +7034,8 @@
     {
       "id": "grass_density",
       "label": "Grass density",
-      "group": "Surfaces and weather",
-      "help": "100% is 12 blades a clump; past 200% the clumps grow closer together.",
+      "group": "Vegetation",
+      "help": "100% is about 60 blades a square metre.",
       "choices": [
         {
           "label": "25%",
@@ -6913,15 +7099,99 @@
         }
       ],
       "defaults": {
-        "grass_density": "600"
+        "grass_density": "150"
+      },
+      "advanced": true
+    },
+    {
+      "id": "grass_width",
+      "label": "Grass thickness",
+      "group": "Vegetation",
+      "help": "How wide each blade is. 100% is natural.",
+      "choices": [
+        {
+          "label": "25%",
+          "set": {
+            "grass_width": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "grass_width": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "grass_width": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "grass_width": "100"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "grass_width": "150"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "grass_width": "200"
+          }
+        },
+        {
+          "label": "300%",
+          "set": {
+            "grass_width": "300"
+          }
+        },
+        {
+          "label": "400%",
+          "set": {
+            "grass_width": "400"
+          }
+        },
+        {
+          "label": "500%",
+          "set": {
+            "grass_width": "500"
+          }
+        },
+        {
+          "label": "600%",
+          "set": {
+            "grass_width": "600"
+          }
+        },
+        {
+          "label": "800%",
+          "set": {
+            "grass_width": "800"
+          }
+        },
+        {
+          "label": "1000%",
+          "set": {
+            "grass_width": "1000"
+          }
+        }
+      ],
+      "defaults": {
+        "grass_width": "100"
       },
       "advanced": true
     },
     {
       "id": "grass_distance",
-      "label": "Grass distance",
-      "group": "Surfaces and weather",
-      "help": "The farthest blade drawn, in metres.",
+      "label": "Grass draw distance",
+      "group": "Vegetation",
+      "help": "The farthest blade, in metres. Past it the ground itself carries the grass' colour on.",
       "choices": [
         {
           "label": "40 m",
@@ -7027,99 +7297,105 @@
         }
       ],
       "defaults": {
-        "grass_distance": "5000"
+        "grass_distance": "500"
       },
       "advanced": true
     },
     {
-      "id": "grass_width",
-      "label": "Grass thickness",
-      "group": "Surfaces and weather",
-      "help": "How wide each blade is. 100% is the natural width.",
+      "id": "grass_detail",
+      "label": "Blade detail",
+      "group": "Vegetation",
+      "help": "How large a blade must be on the screen to be drawn with all of its bend. Blades far away are always simpler.",
       "choices": [
         {
-          "label": "25%",
+          "label": "Simple",
           "set": {
-            "grass_width": "25"
+            "grass_detail": "\"simple\""
           }
         },
         {
-          "label": "50%",
+          "label": "Medium",
           "set": {
-            "grass_width": "50"
+            "grass_detail": "\"medium\""
           }
         },
         {
-          "label": "75%",
+          "label": "Detailed",
           "set": {
-            "grass_width": "75"
-          }
-        },
-        {
-          "label": "100%",
-          "set": {
-            "grass_width": "100"
-          }
-        },
-        {
-          "label": "150%",
-          "set": {
-            "grass_width": "150"
-          }
-        },
-        {
-          "label": "200%",
-          "set": {
-            "grass_width": "200"
-          }
-        },
-        {
-          "label": "300%",
-          "set": {
-            "grass_width": "300"
-          }
-        },
-        {
-          "label": "400%",
-          "set": {
-            "grass_width": "400"
-          }
-        },
-        {
-          "label": "500%",
-          "set": {
-            "grass_width": "500"
-          }
-        },
-        {
-          "label": "600%",
-          "set": {
-            "grass_width": "600"
-          }
-        },
-        {
-          "label": "800%",
-          "set": {
-            "grass_width": "800"
-          }
-        },
-        {
-          "label": "1000%",
-          "set": {
-            "grass_width": "1000"
+            "grass_detail": "\"detailed\""
           }
         }
       ],
       "defaults": {
-        "grass_width": "300"
+        "grass_detail": "\"detailed\""
+      },
+      "advanced": true
+    },
+    {
+      "id": "grass_species",
+      "label": "Grass species",
+      "group": "Vegetation",
+      "help": "Several grasses in clumps by the ground they stand on: coastal, meadow, dry, forest floor, cliff. Off: one grass everywhere.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "grass_species": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "grass_species": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "grass_species": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "vegetation_flowers",
+      "label": "Wildflowers and ground cover",
+      "group": "Vegetation",
+      "help": "Flowers, ferns, clover, shrubs, reeds at the water and ivy on walls.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "vegetation_flowers": "\"off\""
+          }
+        },
+        {
+          "label": "Sparse",
+          "set": {
+            "vegetation_flowers": "\"sparse\""
+          }
+        },
+        {
+          "label": "Medium",
+          "set": {
+            "vegetation_flowers": "\"medium\""
+          }
+        },
+        {
+          "label": "High",
+          "set": {
+            "vegetation_flowers": "\"high\""
+          }
+        }
+      ],
+      "defaults": {
+        "vegetation_flowers": "\"high\""
       },
       "advanced": true
     },
     {
       "id": "moss_blades",
-      "label": "3D moss",
-      "group": "Surfaces and weather",
-      "help": "With grass and moss: low, dense cushions of small round leaves on mossy ground and rocks.",
+      "label": "Moss and lichen",
+      "group": "Vegetation",
+      "help": "On rock and damp ground, drawn as Moss rendering says.",
       "choices": [
         {
           "label": "Off",
@@ -7135,14 +7411,44 @@
         }
       ],
       "defaults": {
-        "moss_blades": "false"
+        "moss_blades": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "moss_mode",
+      "label": "Moss rendering",
+      "group": "Vegetation",
+      "help": "Material: the rock's own surface, at every distance. Hybrid: that, with cushions standing out of it close by. Leaves: small leaves too, twice as far.",
+      "choices": [
+        {
+          "label": "Material",
+          "set": {
+            "moss_mode": "\"material\""
+          }
+        },
+        {
+          "label": "Hybrid",
+          "set": {
+            "moss_mode": "\"hybrid\""
+          }
+        },
+        {
+          "label": "Leaves",
+          "set": {
+            "moss_mode": "\"leaves\""
+          }
+        }
+      ],
+      "defaults": {
+        "moss_mode": "\"leaves\""
       },
       "advanced": true
     },
     {
       "id": "moss_height",
       "label": "Moss height",
-      "group": "Surfaces and weather",
+      "group": "Vegetation",
       "help": "100% is about 4 to 10 cm.",
       "choices": [
         {
@@ -7225,15 +7531,15 @@
         }
       ],
       "defaults": {
-        "moss_height": "100"
+        "moss_height": "150"
       },
       "advanced": true
     },
     {
       "id": "moss_density",
       "label": "Moss density",
-      "group": "Surfaces and weather",
-      "help": "100% is 20 leaves a cushion; past 200% the cushions grow closer together.",
+      "group": "Vegetation",
+      "help": "How closely its leaves stand.",
       "choices": [
         {
           "label": "25%",
@@ -7297,15 +7603,15 @@
         }
       ],
       "defaults": {
-        "moss_density": "300"
+        "moss_density": "100"
       },
       "advanced": true
     },
     {
       "id": "moss_distance",
       "label": "Moss distance",
-      "group": "Surfaces and weather",
-      "help": "The farthest cushion drawn, in metres.",
+      "group": "Vegetation",
+      "help": "The farthest cushion with a shape of its own, in metres. Past it moss is the rock's surface.",
       "choices": [
         {
           "label": "10 m",
@@ -7314,15 +7620,33 @@
           }
         },
         {
-          "label": "25 m",
+          "label": "20 m",
           "set": {
-            "moss_distance": "25"
+            "moss_distance": "20"
           }
         },
         {
-          "label": "50 m",
+          "label": "30 m",
           "set": {
-            "moss_distance": "50"
+            "moss_distance": "30"
+          }
+        },
+        {
+          "label": "40 m",
+          "set": {
+            "moss_distance": "40"
+          }
+        },
+        {
+          "label": "60 m",
+          "set": {
+            "moss_distance": "60"
+          }
+        },
+        {
+          "label": "80 m",
+          "set": {
+            "moss_distance": "80"
           }
         },
         {
@@ -7411,15 +7735,15 @@
         }
       ],
       "defaults": {
-        "moss_distance": "400"
+        "moss_distance": "5000"
       },
       "advanced": true
     },
     {
       "id": "moss_width",
       "label": "Moss thickness",
-      "group": "Surfaces and weather",
-      "help": "How wide each leaf is. 100% is the natural width.",
+      "group": "Vegetation",
+      "help": "How wide each leaf is. 100% is natural.",
       "choices": [
         {
           "label": "25%",
@@ -7495,7 +7819,307 @@
         }
       ],
       "defaults": {
-        "moss_width": "150"
+        "moss_width": "100"
+      },
+      "advanced": true
+    },
+    {
+      "id": "grass_transmission",
+      "label": "Light through leaves",
+      "group": "Vegetation",
+      "help": "Blades and tree leaves glow when the sun is behind them. Approximate: weaker.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "grass_transmission": "\"off\""
+          }
+        },
+        {
+          "label": "Approximate",
+          "set": {
+            "grass_transmission": "\"approximate\""
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "grass_transmission": "\"on\""
+          }
+        }
+      ],
+      "defaults": {
+        "grass_transmission": "\"on\""
+      },
+      "advanced": true
+    },
+    {
+      "id": "vegetation_shadows",
+      "label": "Grass shade",
+      "group": "Vegetation",
+      "help": "Analytical: darker toward the roots. Cached: how much sun the grass around lets through, too. Detailed: also the clumps' own shade.",
+      "choices": [
+        {
+          "label": "Analytical",
+          "set": {
+            "vegetation_shadows": "\"analytical\""
+          }
+        },
+        {
+          "label": "Cached",
+          "set": {
+            "vegetation_shadows": "\"cached\""
+          }
+        },
+        {
+          "label": "Detailed",
+          "set": {
+            "vegetation_shadows": "\"detailed\""
+          }
+        }
+      ],
+      "defaults": {
+        "vegetation_shadows": "\"detailed\""
+      },
+      "advanced": true
+    },
+    {
+      "id": "grass_propwash",
+      "label": "Propeller wash",
+      "group": "Vegetation",
+      "help": "Aircraft and airships flying low press and stir the grass. Follows Wake through effects.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "grass_propwash": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "grass_propwash": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "grass_propwash": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "grass_blast",
+      "label": "Explosion interaction",
+      "group": "Vegetation",
+      "help": "Explosions push the grass outward in a ring.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "grass_blast": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "grass_blast": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "grass_blast": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "vegetation_damage",
+      "label": "Lasting damage",
+      "group": "Vegetation",
+      "help": "Blasts and crashes flatten and scorch the grass. It rises again in under a minute; burnt ground takes minutes.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "vegetation_damage": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "vegetation_damage": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "vegetation_damage": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "vegetation_budget",
+      "label": "Vegetation GPU budget",
+      "group": "Vegetation",
+      "help": "The GPU time a frame the vegetation keeps to, by drawing fewer blades when it takes longer. Off: every blade asked for.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "vegetation_budget": "0.0"
+          }
+        },
+        {
+          "label": "0.5 ms",
+          "set": {
+            "vegetation_budget": "0.5"
+          }
+        },
+        {
+          "label": "1.0 ms",
+          "set": {
+            "vegetation_budget": "1.0"
+          }
+        },
+        {
+          "label": "1.5 ms",
+          "set": {
+            "vegetation_budget": "1.5"
+          }
+        },
+        {
+          "label": "2.0 ms",
+          "set": {
+            "vegetation_budget": "2.0"
+          }
+        },
+        {
+          "label": "3.0 ms",
+          "set": {
+            "vegetation_budget": "3.0"
+          }
+        },
+        {
+          "label": "4.0 ms",
+          "set": {
+            "vegetation_budget": "4.0"
+          }
+        },
+        {
+          "label": "6.0 ms",
+          "set": {
+            "vegetation_budget": "6.0"
+          }
+        },
+        {
+          "label": "8.0 ms",
+          "set": {
+            "vegetation_budget": "8.0"
+          }
+        }
+      ],
+      "defaults": {
+        "vegetation_budget": "3.0"
+      },
+      "advanced": true
+    },
+    {
+      "id": "vegetation_wind_rate",
+      "label": "Bending rate",
+      "group": "Vegetation",
+      "help": "Steps a second of the grass' bending; the blades move smoothly between them.",
+      "choices": [
+        {
+          "label": "15 Hz",
+          "set": {
+            "vegetation_wind_rate": "15"
+          }
+        },
+        {
+          "label": "20 Hz",
+          "set": {
+            "vegetation_wind_rate": "20"
+          }
+        },
+        {
+          "label": "30 Hz",
+          "set": {
+            "vegetation_wind_rate": "30"
+          }
+        },
+        {
+          "label": "60 Hz",
+          "set": {
+            "vegetation_wind_rate": "60"
+          }
+        }
+      ],
+      "defaults": {
+        "vegetation_wind_rate": "30"
+      },
+      "advanced": true
+    },
+    {
+      "id": "vegetation_season",
+      "label": "Season",
+      "group": "Vegetation",
+      "help": "The plants' colours and flowers.",
+      "choices": [
+        {
+          "label": "Summer",
+          "set": {
+            "vegetation_season": "\"summer\""
+          }
+        },
+        {
+          "label": "Spring",
+          "set": {
+            "vegetation_season": "\"spring\""
+          }
+        },
+        {
+          "label": "Autumn",
+          "set": {
+            "vegetation_season": "\"autumn\""
+          }
+        },
+        {
+          "label": "Winter",
+          "set": {
+            "vegetation_season": "\"winter\""
+          }
+        }
+      ],
+      "defaults": {
+        "vegetation_season": "\"summer\""
+      },
+      "advanced": true
+    },
+    {
+      "id": "vegetation_backend",
+      "label": "Vegetation backend",
+      "group": "Vegetation",
+      "help": "Mesh shaders: compute culling and indirect mesh dispatch, on every supported GPU. Work graph: the GPU schedules the same work itself (D3D12 Work Graphs), on GPUs that have them; else as Mesh shaders. The picture is the same.",
+      "choices": [
+        {
+          "label": "Auto (mesh shaders)",
+          "set": {
+            "vegetation_backend": "\"auto\""
+          }
+        },
+        {
+          "label": "Mesh shaders",
+          "set": {
+            "vegetation_backend": "\"mesh\""
+          }
+        },
+        {
+          "label": "Work graph (experimental)",
+          "set": {
+            "vegetation_backend": "\"work_graph\""
+          }
+        }
+      ],
+      "defaults": {
+        "vegetation_backend": "\"auto\""
       },
       "advanced": true
     },
@@ -7914,6 +8538,336 @@
       "advanced": true
     },
     {
+      "id": "contrail_width",
+      "label": "Contrail width",
+      "group": "Surfaces and weather",
+      "help": "How wide the contrails are.",
+      "choices": [
+        {
+          "label": "25%",
+          "set": {
+            "contrail_width": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "contrail_width": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "contrail_width": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "contrail_width": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "contrail_width": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "contrail_width": "150"
+          }
+        },
+        {
+          "label": "175%",
+          "set": {
+            "contrail_width": "175"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "contrail_width": "200"
+          }
+        },
+        {
+          "label": "225%",
+          "set": {
+            "contrail_width": "225"
+          }
+        },
+        {
+          "label": "250%",
+          "set": {
+            "contrail_width": "250"
+          }
+        },
+        {
+          "label": "275%",
+          "set": {
+            "contrail_width": "275"
+          }
+        },
+        {
+          "label": "300%",
+          "set": {
+            "contrail_width": "300"
+          }
+        },
+        {
+          "label": "325%",
+          "set": {
+            "contrail_width": "325"
+          }
+        },
+        {
+          "label": "350%",
+          "set": {
+            "contrail_width": "350"
+          }
+        },
+        {
+          "label": "375%",
+          "set": {
+            "contrail_width": "375"
+          }
+        },
+        {
+          "label": "400%",
+          "set": {
+            "contrail_width": "400"
+          }
+        }
+      ],
+      "defaults": {
+        "contrail_width": "100"
+      },
+      "advanced": true
+    },
+    {
+      "id": "contrail_density",
+      "label": "Contrail density",
+      "group": "Surfaces and weather",
+      "help": "How thick and visible the contrails are.",
+      "choices": [
+        {
+          "label": "None",
+          "set": {
+            "contrail_density": "0"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "contrail_density": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "contrail_density": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "contrail_density": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "contrail_density": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "contrail_density": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "contrail_density": "150"
+          }
+        },
+        {
+          "label": "175%",
+          "set": {
+            "contrail_density": "175"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "contrail_density": "200"
+          }
+        },
+        {
+          "label": "225%",
+          "set": {
+            "contrail_density": "225"
+          }
+        },
+        {
+          "label": "250%",
+          "set": {
+            "contrail_density": "250"
+          }
+        },
+        {
+          "label": "275%",
+          "set": {
+            "contrail_density": "275"
+          }
+        },
+        {
+          "label": "300%",
+          "set": {
+            "contrail_density": "300"
+          }
+        },
+        {
+          "label": "325%",
+          "set": {
+            "contrail_density": "325"
+          }
+        },
+        {
+          "label": "350%",
+          "set": {
+            "contrail_density": "350"
+          }
+        },
+        {
+          "label": "375%",
+          "set": {
+            "contrail_density": "375"
+          }
+        },
+        {
+          "label": "400%",
+          "set": {
+            "contrail_density": "400"
+          }
+        }
+      ],
+      "defaults": {
+        "contrail_density": "100"
+      },
+      "advanced": true
+    },
+    {
+      "id": "contrail_length",
+      "label": "Contrail length",
+      "group": "Surfaces and weather",
+      "help": "How long the contrails stay in the air.",
+      "choices": [
+        {
+          "label": "25%",
+          "set": {
+            "contrail_length": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "contrail_length": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "contrail_length": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "contrail_length": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "contrail_length": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "contrail_length": "150"
+          }
+        },
+        {
+          "label": "175%",
+          "set": {
+            "contrail_length": "175"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "contrail_length": "200"
+          }
+        },
+        {
+          "label": "225%",
+          "set": {
+            "contrail_length": "225"
+          }
+        },
+        {
+          "label": "250%",
+          "set": {
+            "contrail_length": "250"
+          }
+        },
+        {
+          "label": "275%",
+          "set": {
+            "contrail_length": "275"
+          }
+        },
+        {
+          "label": "300%",
+          "set": {
+            "contrail_length": "300"
+          }
+        },
+        {
+          "label": "325%",
+          "set": {
+            "contrail_length": "325"
+          }
+        },
+        {
+          "label": "350%",
+          "set": {
+            "contrail_length": "350"
+          }
+        },
+        {
+          "label": "375%",
+          "set": {
+            "contrail_length": "375"
+          }
+        },
+        {
+          "label": "400%",
+          "set": {
+            "contrail_length": "400"
+          }
+        }
+      ],
+      "defaults": {
+        "contrail_length": "100"
+      },
+      "advanced": true
+    },
+    {
       "id": "vapour_trails",
       "label": "Wingtip vapour",
       "group": "Surfaces and weather",
@@ -7934,6 +8888,360 @@
       ],
       "defaults": {
         "vapour_trails": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "vapour_width",
+      "label": "Vapour width",
+      "group": "Surfaces and weather",
+      "help": "How wide the wingtip vapour is.",
+      "choices": [
+        {
+          "label": "25%",
+          "set": {
+            "vapour_width": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "vapour_width": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "vapour_width": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "vapour_width": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "vapour_width": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "vapour_width": "150"
+          }
+        },
+        {
+          "label": "175%",
+          "set": {
+            "vapour_width": "175"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "vapour_width": "200"
+          }
+        },
+        {
+          "label": "225%",
+          "set": {
+            "vapour_width": "225"
+          }
+        },
+        {
+          "label": "250%",
+          "set": {
+            "vapour_width": "250"
+          }
+        },
+        {
+          "label": "275%",
+          "set": {
+            "vapour_width": "275"
+          }
+        },
+        {
+          "label": "300%",
+          "set": {
+            "vapour_width": "300"
+          }
+        },
+        {
+          "label": "325%",
+          "set": {
+            "vapour_width": "325"
+          }
+        },
+        {
+          "label": "350%",
+          "set": {
+            "vapour_width": "350"
+          }
+        },
+        {
+          "label": "375%",
+          "set": {
+            "vapour_width": "375"
+          }
+        },
+        {
+          "label": "400%",
+          "set": {
+            "vapour_width": "400"
+          }
+        }
+      ],
+      "defaults": {
+        "vapour_width": "100"
+      },
+      "advanced": true
+    },
+    {
+      "id": "vapour_density",
+      "label": "Vapour density",
+      "group": "Surfaces and weather",
+      "help": "How thick and visible the wingtip vapour is.",
+      "choices": [
+        {
+          "label": "None",
+          "set": {
+            "vapour_density": "0"
+          }
+        },
+        {
+          "label": "25%",
+          "set": {
+            "vapour_density": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "vapour_density": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "vapour_density": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "vapour_density": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "vapour_density": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "vapour_density": "150"
+          }
+        },
+        {
+          "label": "175%",
+          "set": {
+            "vapour_density": "175"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "vapour_density": "200"
+          }
+        },
+        {
+          "label": "225%",
+          "set": {
+            "vapour_density": "225"
+          }
+        },
+        {
+          "label": "250%",
+          "set": {
+            "vapour_density": "250"
+          }
+        },
+        {
+          "label": "275%",
+          "set": {
+            "vapour_density": "275"
+          }
+        },
+        {
+          "label": "300%",
+          "set": {
+            "vapour_density": "300"
+          }
+        },
+        {
+          "label": "325%",
+          "set": {
+            "vapour_density": "325"
+          }
+        },
+        {
+          "label": "350%",
+          "set": {
+            "vapour_density": "350"
+          }
+        },
+        {
+          "label": "375%",
+          "set": {
+            "vapour_density": "375"
+          }
+        },
+        {
+          "label": "400%",
+          "set": {
+            "vapour_density": "400"
+          }
+        }
+      ],
+      "defaults": {
+        "vapour_density": "100"
+      },
+      "advanced": true
+    },
+    {
+      "id": "vapour_length",
+      "label": "Vapour length",
+      "group": "Surfaces and weather",
+      "help": "How long the wingtip vapour stays in the air.",
+      "choices": [
+        {
+          "label": "25%",
+          "set": {
+            "vapour_length": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "vapour_length": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "vapour_length": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "vapour_length": "100"
+          }
+        },
+        {
+          "label": "125%",
+          "set": {
+            "vapour_length": "125"
+          }
+        },
+        {
+          "label": "150%",
+          "set": {
+            "vapour_length": "150"
+          }
+        },
+        {
+          "label": "175%",
+          "set": {
+            "vapour_length": "175"
+          }
+        },
+        {
+          "label": "200%",
+          "set": {
+            "vapour_length": "200"
+          }
+        },
+        {
+          "label": "225%",
+          "set": {
+            "vapour_length": "225"
+          }
+        },
+        {
+          "label": "250%",
+          "set": {
+            "vapour_length": "250"
+          }
+        },
+        {
+          "label": "275%",
+          "set": {
+            "vapour_length": "275"
+          }
+        },
+        {
+          "label": "300%",
+          "set": {
+            "vapour_length": "300"
+          }
+        },
+        {
+          "label": "325%",
+          "set": {
+            "vapour_length": "325"
+          }
+        },
+        {
+          "label": "350%",
+          "set": {
+            "vapour_length": "350"
+          }
+        },
+        {
+          "label": "375%",
+          "set": {
+            "vapour_length": "375"
+          }
+        },
+        {
+          "label": "400%",
+          "set": {
+            "vapour_length": "400"
+          }
+        }
+      ],
+      "defaults": {
+        "vapour_length": "100"
+      },
+      "advanced": true
+    },
+    {
+      "id": "trail_dynamic",
+      "label": "Trails react to the air",
+      "group": "Surfaces and weather",
+      "help": "Contrails and wingtip vapour grow denser, wider and longer inside clouds, mist and smoke, and the hot air of fires and explosions thins them out and cuts them short. Off: only the sizes above.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "trail_dynamic": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "trail_dynamic": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "trail_dynamic": "true"
       },
       "advanced": true
     },
@@ -8000,66 +9308,6 @@
       ],
       "defaults": {
         "foliage_sway": "100"
-      },
-      "advanced": true
-    },
-    {
-      "id": "grass_coverage",
-      "label": "Grass coverage",
-      "group": "Surfaces and weather",
-      "help": "How fully grass and moss fill the ground the terrain marks as grassy.",
-      "choices": [
-        {
-          "label": "50%",
-          "set": {
-            "grass_coverage": "50"
-          }
-        },
-        {
-          "label": "75%",
-          "set": {
-            "grass_coverage": "75"
-          }
-        },
-        {
-          "label": "100%",
-          "set": {
-            "grass_coverage": "100"
-          }
-        },
-        {
-          "label": "125%",
-          "set": {
-            "grass_coverage": "125"
-          }
-        },
-        {
-          "label": "150%",
-          "set": {
-            "grass_coverage": "150"
-          }
-        },
-        {
-          "label": "200%",
-          "set": {
-            "grass_coverage": "200"
-          }
-        },
-        {
-          "label": "250%",
-          "set": {
-            "grass_coverage": "250"
-          }
-        },
-        {
-          "label": "300%",
-          "set": {
-            "grass_coverage": "300"
-          }
-        }
-      ],
-      "defaults": {
-        "grass_coverage": "150"
       },
       "advanced": true
     },
@@ -8191,7 +9439,7 @@
         }
       ],
       "defaults": {
-        "wind_variation": "100"
+        "wind_variation": "150"
       },
       "advanced": true
     },
@@ -8257,7 +9505,7 @@
         }
       ],
       "defaults": {
-        "wind_gusts": "100"
+        "wind_gusts": "50"
       },
       "advanced": true
     },
@@ -8323,7 +9571,7 @@
         }
       ],
       "defaults": {
-        "effect_wake": "100"
+        "effect_wake": "50"
       },
       "advanced": true
     },
@@ -10126,7 +11374,7 @@
         }
       ],
       "defaults": {
-        "aircraft_wake_budget": "12"
+        "aircraft_wake_budget": "16"
       },
       "advanced": true
     },
@@ -10618,68 +11866,62 @@
       "help": "Movement speed in game units per second.",
       "choices": [
         {
-          "label": "5",
+          "label": "2 m/s",
+          "set": {
+            "free_cam_speed": "2"
+          }
+        },
+        {
+          "label": "5 m/s",
           "set": {
             "free_cam_speed": "5"
           }
         },
         {
-          "label": "10",
+          "label": "10 m/s",
           "set": {
             "free_cam_speed": "10"
           }
         },
         {
-          "label": "20",
+          "label": "20 m/s",
           "set": {
             "free_cam_speed": "20"
           }
         },
         {
-          "label": "31",
-          "set": {
-            "free_cam_speed": "31"
-          }
-        },
-        {
-          "label": "40",
+          "label": "40 m/s",
           "set": {
             "free_cam_speed": "40"
           }
         },
         {
-          "label": "79",
-          "set": {
-            "free_cam_speed": "79"
-          }
-        },
-        {
-          "label": "80",
+          "label": "80 m/s",
           "set": {
             "free_cam_speed": "80"
           }
         },
         {
-          "label": "150",
+          "label": "150 m/s",
           "set": {
             "free_cam_speed": "150"
           }
         },
         {
-          "label": "300",
+          "label": "300 m/s",
           "set": {
             "free_cam_speed": "300"
           }
         },
         {
-          "label": "500",
+          "label": "500 m/s",
           "set": {
             "free_cam_speed": "500"
           }
         }
       ],
       "defaults": {
-        "free_cam_speed": "31"
+        "free_cam_speed": "2"
       },
       "advanced": true
     },

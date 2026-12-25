@@ -239,6 +239,67 @@ def relief(p, name, scale, slopes):
     return field + .23*chip + .16*noise(q*5.1, seed+5)
 
 
+def rock_height(points, normals, name, scale, span, cave):
+    """The sculpt's displacement along the normal at points: its depth set by the formation's own scale (its
+    original edges), never by how finely it has been split, so the relief is as deep however many triangles carry it"""
+    amplitude = np.full(len(points), min(scale*.31, span*.032))
+    slopes = np.sqrt(np.maximum(0, 1 - normals[:, 1]**2))
+    small = 'small' in name or '_d_rock' in name
+    if cave:
+        amplitude = np.minimum(amplitude*.43, 3.5)
+    elif not small:
+        amplitude *= .22 + .78*slopes
+        if name.startswith('sh_'):
+            amplitude *= np.clip((points[:, 1]-1.5)/9., 0., 1.)
+    field = relief(points, name, scale, slopes)
+    # A broad, low-frequency break in the outline survives at flight distance.
+    macro = noise(points / (scale * 1.91), zlib.crc32(name.encode()))
+    return amplitude*np.clip(field + .45*macro, -1., 1.)
+
+
+def adaptive_split(p, n, f, name, scale, span, cave, levels, tri_cap):
+    """Split the edges along which the sculpt's relief strays from a straight line by more than a fifth of its
+    depth (sampled at a quarter, half and three quarters), level by level: ridges, joints and ledges get triangles,
+    smooth slopes and flat tops keep few. Each physical edge splits on all its copies. Returns p, n, f and the
+    parents of each level"""
+    parents = []
+    depth = min(scale*.31, span*.032)
+    for level in range(levels):
+        pairs = np.stack([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]], axis=1)
+        edges, ids = np.unique(np.sort(pairs.reshape(-1, 2), axis=1), axis=0, return_inverse=True)
+        ids = ids.ravel()
+        _, weld = np.unique(p.round(4), axis=0, return_inverse=True)
+        weld = weld.ravel()
+        _, group = np.unique(np.sort(weld[edges], axis=1), axis=0, return_inverse=True)
+        group = group.ravel()
+        a, b = edges.T
+        length = np.linalg.norm(p[a]-p[b], axis=1)
+        da = rock_height(p[a], n[a], name, scale, span, cave)
+        db = rock_height(p[b], n[b], name, scale, span, cave)
+        err = np.zeros(len(edges))
+        for t in (.25, .5, .75):
+            q = p[a]*(1-t)+p[b]*t
+            m = unit(n[a]*(1-t)+n[b]*t)
+            err = np.maximum(err, np.abs(rock_height(q, m, name, scale, span, cave)-(da*(1-t)+db*t)))
+        need = (err > max(depth*.2, span*1.2e-3)) & (length > scale*.07)
+        score = np.zeros(group.max()+1)
+        np.maximum.at(score, group, np.where(need, err, 0.))
+        room = tri_cap - len(f)
+        if room <= 0 or not (score > 0).any():
+            break
+        chosen_groups = np.flatnonzero(score > 0)
+        if 3*len(chosen_groups) > room:
+            chosen_groups = chosen_groups[np.argsort(-score[chosen_groups])[:max(1, room//3)]]
+        pick = np.zeros(len(score), bool)
+        pick[chosen_groups] = True
+        chosen = pick[group]
+        if len(p) + chosen.sum() > 65000:
+            break
+        p, n, f, added = split_selected(p, n, f, edges, ids, chosen)
+        parents.append(added)
+    return p, n, f, parents
+
+
 def sculpt(p, n, f, name, scale, cave):
     # Weld only for sculpting. Pin every open border, including transitions to
     # other materials and other sections of the volcano, to avoid visible cracks.
@@ -256,24 +317,10 @@ def sculpt(p, n, f, name, scale, cave):
     a, b = edges.T
     lengths = np.linalg.norm(points[a] - points[b], axis=1)
     span = np.ptp(points, axis=0).max()
-    local = np.bincount(edges.ravel(), np.repeat(lengths, 2), minlength=len(points))
-    local /= np.maximum(1, np.bincount(edges.ravel(), minlength=len(points)))
-    # Keep broad features independent of the final tessellation density.
-    # Shorter edges constrain the displacement on tightly tessellated patches.
-    amplitude = np.minimum(np.minimum(local*1.65, scale*.31), span*.032)
-    slopes = np.sqrt(np.maximum(0, 1 - normals[:, 1]**2))
-    small = 'small' in name or '_d_rock' in name
-    if cave:
-        amplitude = np.minimum(amplitude*.43, 3.5)
-    elif not small:
-        amplitude *= .22 + .78*slopes
-        if name.startswith('sh_'):
-            amplitude *= np.clip((points[:, 1]-1.5)/9., 0., 1.)
-    amplitude[fixed] = 0.
-    field = relief(points, name, scale, slopes)
-    # A broad, low-frequency break in the outline survives at flight distance.
-    macro = noise(points / (scale * 1.91), zlib.crc32(name.encode()))
-    delta = normals * (amplitude*np.clip(field + .45*macro, -1., 1.))[:, None]
+    # the depth from the formation's own scale (rock_height): a finely split patch is as deep as a coarse one
+    height = rock_height(points, normals, name, scale, span, cave)
+    height[fixed] = 0.
+    delta = normals * height[:, None]
     # Reduce relief locally on sliver triangles before it can reverse their winding.
     old = face_normals(p, f)
     area2 = np.einsum('ij,ij->i', old, old)
@@ -368,17 +415,12 @@ def generate(name, v, seq, *, cave=False, quality=2):
     scale = np.median(lengths[lengths > 1.e-5]) * 1.24
     if name == 'sh_volcano_b.x':
         scale = 100.
-    # Spend the last pass on longer edges and silhouette breaks. Limit extra
-    # detail in enclosed tunnels and on large multipart surfaces.
-    fractions = (.72, .48) if cave else (.86, .69, .30 if before > 1000 else .48)
-    if not cave and (before < 180 or name == 'sh_volcano_b.x'):
-        fractions += (.28,)
-    parents = []
-    if quality < 2:
-        fractions = tuple(x * (.6 if quality == 0 else .85) for x in fractions[:quality+1])
-    for fraction in fractions:
-        p, n, f, edges = split(p, n, f, fraction)
-        parents.append(edges)
+    # Split only where the relief needs it (adaptive_split): its ridges, joints and ledges, within a budget per
+    # quality. Enclosed tunnels get less.
+    span = max(np.ptp(p, axis=0).max(), 1.e-6)
+    levels = (3, 3, 4)[quality] - (1 if cave else 0)
+    tri_cap = min(before*((3, 5, 9) if cave else (8, 6, 14))[quality], before + 50000)
+    p, n, f, parents = adaptive_split(p, n, f, name, scale, span, cave, levels, tri_cap)
     p = p.astype('<f4').astype(float)
     f = clean_faces(p, f)
     p, n = sculpt(p, n, f, name, scale, cave)
@@ -391,7 +433,8 @@ def generate(name, v, seq, *, cave=False, quality=2):
         raise ValueError(f'Invalid vertex in {name}')
     xyz_normal = np.column_stack((p.astype('<f4').view('<u4'), pack(n)))
     blob = (struct.pack('<4sIII', b'RSM1', len(v), len(p), f.size) + xyz_normal.tobytes() +
-            np.vstack(parents).astype('<u2').tobytes() + f.astype('<u2').tobytes())
+            (np.vstack(parents) if parents else np.zeros((0, 2))).astype('<u2').tobytes() +
+            f.astype('<u2').tobytes())
     return before, p, n, f, blob
 
 

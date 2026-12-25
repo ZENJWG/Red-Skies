@@ -1,9 +1,12 @@
 // The game owns orientation, emitter rates, lifetimes and cleanup.
 // Sweep native position changes against the last completed world snapshot.
+#include "gpu/debris_physx.h"
 #include "gpu/debris_world.h"
 #include "common/particle_bridge.h"
 #include "app/app.h"
 #include "cpu/x86_context.h"
+#include "gpu/state.h"
+#include "xdk/d3d8.h"
 
 #include <cstring>
 #include <mutex>
@@ -24,7 +27,14 @@ void Extend(uint8_t* address, uint32_t scale) {
 
 // 17BA2D stores the random MinLifetime..MaxLifetime. The update at 17B40E
 // counts it down. Preserve the original final fade interval at +0x0C.
+// the game's fragments as PhysX bodies: Red Skies particles with PhysX debris on (and PhysX built)
+static bool PhysxFragments() {
+    static const bool built = gpu::physx_debris::Built();
+    return built && app::Get().physx_debris && app::Get().particle_system == "redskies";
+}
+
 void Debris_Fragment(X86Context& ctx, uint8_t* base) {
+    if (PhysxFragments()) gpu::physx_debris::FragmentSpawned(ctx.ebp);
     const auto scale = app::Get().debris_lifetime;
     if (scale > 1) Extend(base + ctx.ebp + 8, scale);
 }
@@ -65,11 +75,9 @@ void Debris_Particle(X86Context& ctx, uint8_t* base) {
     const auto scale = app::Get().debris_lifetime;
     {
         // every particle's birth to the modern particle system (its emitter's family decides what it throws off)
-        float bp[3], bv[3], life;
-        std::memcpy(bp, base + ctx.edi, 12);
-        std::memcpy(bv, base + ctx.edi + 12, 12);
-        std::memcpy(&life, base + ctx.edi + 0x3C, 4);
-        particle_bridge::Born(ctx.esi, ctx.edi, bp, bv, life);
+        uint8_t record[particle_bridge::kRecord];
+        std::memcpy(record, base + ctx.edi, sizeof record);
+        particle_bridge::Born(ctx.esi, ctx.edi, record);
     }
     {
         std::lock_guard lock(emitter_mutex);
@@ -86,6 +94,14 @@ void Debris_Particle(X86Context& ctx, uint8_t* base) {
     if (app::Get().debris_physics) v=Eject(p,v);
     std::memcpy(base+ctx.edi+12,&v,12);
 }
+
+// 186020 draws an emitter's particles (ECX the emitter), all its draws made before its one end at 186BD7: marked in the
+// renderer's state in between
+void Debris_DrawBegin(X86Context& ctx, uint8_t* base) {
+    d3d::State().game_particles = uint32_t(particle_bridge::Drawn(ctx.ecx, base)) + 1;
+}
+
+void Debris_DrawEnd(X86Context&, uint8_t*) { d3d::State().game_particles = 0; }
 
 void Debris_MoveParticle(X86Context& ctx, uint8_t* base) {
     using namespace gpu::shards;
@@ -110,7 +126,8 @@ void Debris_MoveParticle(X86Context& ctx, uint8_t* base) {
 
 void Debris_MoveFragment(X86Context& ctx, uint8_t* base) {
     using namespace gpu::shards;
-    if (!app::Get().debris_physics) return;
+    const bool physx=PhysxFragments();
+    if (!app::Get().debris_physics && !physx) return;
     auto* body=base+ctx.ebp;
     auto* stack=base+ctx.esp;
     float dt;
@@ -120,7 +137,17 @@ void Debris_MoveFragment(X86Context& ctx, uint8_t* base) {
     std::memcpy(&from,body+0x68,12);
     std::memcpy(&to,body+0x5c,12);
     Vec velocity=(to-from)*(1/dt);
-    if (Step(from,to,velocity,dt,Kind::Fragment,ctx.ebp)) {
+    bool moved=false;
+    if (physx) {
+        // PhysX places it once it is a body (its spin at +0x44, the game's degrees scaled by 0x28EC70, about +0x78)
+        float spin[3],pivot[3],k;
+        std::memcpy(spin,body+0x44,12);
+        std::memcpy(pivot,body+0x78,12);
+        std::memcpy(&k,base+0x28EC70,4);
+        moved=gpu::physx_debris::FragmentStep(ctx.ebp,spin,pivot,from,to,velocity,dt,k);
+    }
+    if (!moved && app::Get().debris_physics) moved=Step(from,to,velocity,dt,Kind::Fragment,ctx.ebp);
+    if (moved) {
         // Restart native damping in the new direction after contact. Mark
         // this segment consumed so native collision cannot bounce it twice.
         float speed=std::sqrt(Dot(velocity,velocity));
@@ -133,4 +160,14 @@ void Debris_MoveFragment(X86Context& ctx, uint8_t* base) {
     }
     std::memcpy(body+0x5c,&to,12);
     std::memcpy(stack+0xa8,&to,12);
+}
+
+// 17B7A3: the fragment's transform (esp+0x84, 3 axes then its place) about to be copied into its scene node: PhysX's
+// turn in place of the game's spin once the fragment is a body (FragmentPose leaves it alone otherwise)
+void Debris_FragmentPose(X86Context& ctx, uint8_t* base) {
+    if (!PhysxFragments()) return;
+    float m[12],place[3];
+    std::memcpy(m,base+ctx.esp+0x84,48);
+    std::memcpy(place,base+ctx.ebp+0x5c,12);
+    if (gpu::physx_debris::FragmentPose(ctx.ebp,m,place)) std::memcpy(base+ctx.esp+0x84,m,48);
 }

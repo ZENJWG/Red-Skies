@@ -398,6 +398,15 @@ call = "Debris_Release"
 at = 0x1850B1
 call = "Debris_Particle"
 
+# An emitter's draw (186020), from its start to its one end: its draws marked as that emitter's particles.
+[[hook]]
+at = 0x186020
+call = "Debris_DrawBegin"
+
+[[hook]]
+at = 0x186BD7
+call = "Debris_DrawEnd"
+
 # An emitter's ranges: its live particles never freed whole by the camera's distance.
 [[hook]]
 at = 0x1842A7
@@ -408,6 +417,11 @@ call = "Debris_EmitterRange"
 [[hook]]
 at = 0x17B77A
 call = "Debris_MoveFragment"
+
+# a fragment's transform about to be stored in its scene node (esp+0x84): PhysX's turn (gpu/debris_physx.h)
+[[hook]]
+at = 0x17B7A3
+call = "Debris_FragmentPose"
 
 [[hook]]
 at = 0x183976

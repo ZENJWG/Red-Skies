@@ -1,0 +1,5 @@
+includeDir("../../../include/nvflow");
+includeDir("../../../include/nvflow/shaders");
+includeDir("../../../include/nvflow/nanovdb");
+includeDir("../../../../../../sdk/runtime/gpu/nvflow_export/shaders");
+computeShader("shaders/FlowExportCS.hlsl");

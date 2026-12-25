@@ -88,6 +88,9 @@ public:
     bool AddDraw(const Assembled& a, const float world[12], std::shared_ptr<const CutoutMask> mask = nullptr,
                  const UvMap* uv = nullptr, bool static_only = false,
                  const std::vector<float>* moved = nullptr);
+    // world space triangles of the renderer's own this frame (the PhysX wreckage), stride floats a vertex, the place
+    // first: a moving caster, replaced by the next call; never in the collision snapshot (its own bodies)
+    void AddTriangles(const float* v, uint32_t verts, uint32_t stride);
     // triangles drawn this frame, the kept ones not yet counted
     size_t Triangles() const { return frame_tris_; }
     bool ShadowDrawn() const { return shadow_drawn_; }
@@ -111,6 +114,9 @@ public:
         float vp[16];      // View x Projection, row major, acting on column vectors: what is on screen
         // soft shadows: the sun's angular radius (radians), rays a pixel, reserved, 1 on
         float soft[4] = {0, 0, 0, 0};
+        // how much the modern sky leaves its distant clouds to the painted dome (a mission: 1 - the storm), so only
+        // the clouds it draws as volumes shadow the world
+        float dome_clouds = 0;
     };
     // builds the scene and draws the shadow over rtv (w x h). depth_srv: 3 views in the bound shader visible heap, the
     // depth target's R32 view then the modern sky's 2 noise volumes (ModernSky::WriteNoiseViews; null views when
@@ -204,7 +210,9 @@ private:
         uint32_t last_outside = 0;  // do not extend the absolute lifetime from last
         uint64_t serial = 0;
         uint64_t lod_family = 0; // same replacement source + world transform across revisions
+        bool own = false;        // AddTriangles': not the game's
     };
+    uint64_t own_key_ = 0, own_serial_ = 0;
     // an entry seen in this frame, or static, off screen and not too old
     bool Keep(Entry& e, const float vp[16]);
     void Gather(const float vp[16]);

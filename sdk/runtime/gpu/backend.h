@@ -125,11 +125,13 @@ struct RenderedEffects {
     bool water = false, reflections = false, raster = false, ao = false, gi = false, hiz = false;
     bool haze = false, blur = false, focus = false, bloom = false, rays = false;
     bool flare = false, exposure = false, film = false, boost = false, shockwave = false;
-    bool grass = false;  // tall grass blades drawn
+    bool grass = false;  // grass and moss drawn
+    uint32_t blades = 0, plants = 0;  // how many, a few frames ago (gpu/vegetation.h), and how full of what was asked
+    float veg_share = 1;
     uint32_t debris = 0;
     // the modern particle system (gpu_particles.h): GPU particles alive, the game's particle draws it drew in their
-    // place, Effekseer effects playing
-    uint32_t modern_particles = 0, modern_replaced = 0, effekseer = 0;
+    // place
+    uint32_t modern_particles = 0, modern_replaced = 0;
     uint32_t water_wakes = 0, air_wakes = 0, trails = 0, lights = 0;
     uint32_t meshes = 0, mapped = 0, fallback = 0, relief = 0, parallax = 0, particles = 0;
 };
@@ -152,7 +154,7 @@ struct FrameStats {
     float mesh_cpu_ms=0, rt_collect_cpu_ms=0, post_cpu_ms=0, light_gpu_ms=0, water_reflect_gpu_ms=0;
     float rt_gpu_ms = 0, gi_gpu_ms = 0, sky_gpu_ms = 0, water_gpu_ms = 0, fog_gpu_ms = 0;
     // the frame's own GPU work, the GPU's whole frame (one frame's start to the next: what runs between is the frame
-    // generator's in-between frames and the present), the grass and moss, the modern particles with Effekseer
+    // generator's in-between frames and the present), the grass and moss, the modern particles
     float frame_gpu_ms = 0, gpu_frame_ms = 0, grass_gpu_ms = 0, particles_gpu_ms = 0;
     uint32_t draws = 0;                     // the game's draws in the last frame
     uint32_t generated = 0;                 // frame generation's frames made per rendered one (0 off)

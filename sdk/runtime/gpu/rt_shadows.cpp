@@ -47,7 +47,8 @@ cbuffer P : register(b0) {
     float4 size;  // target width, height, 1 / width, 1 / height
     uint4 cut_at;
     float4 soft;  // sun angular radius (radians), rays per pixel, z 1: the front end (shadows from the depth), 1 on
-    float4 tune;  // the settings: ray bias scale (rt_shadow_bias), edge filter scale (rt_shadow_filter)
+    float4 tune;  // the settings: ray bias scale (rt_shadow_bias), edge filter scale (rt_shadow_filter); z how much
+                  // the sky leaves distant clouds to its painted dome (Params::dome_clouds)
 };
 // soft shadows: pstrace's visibility, mean blocker distance, cloud transmittance and kind, for psresolve
 Texture2D<float4> traced : register(t5);
@@ -276,11 +277,41 @@ bool Blocked(float3 p, float3 n, float dist, float footprint, float3 dir, bool n
 float CloudLight(float3 p) {
     float tc = 1;
     if (cloud2.w > 0 && cloud2.z > 0) {
-        float2 seg = CloudSegment(p, sun.xyz, 20000.0);
+        // as a cloud shadow map reads it (Unreal's, Frostbite's): the clouds' density along the sun's direction
+        // through the layer above the point, nothing else in the way. Not CloudSegment: its sea level sphere, round
+        // under the game's flat world, met a low sun's ray from some points and not from others a little higher:
+        // straight cut edges on the sea and bands at one height across rocks
+        float R = cloud2.x, alt = Altitude(p), thick = cloud0.y - cloud0.x;
+        float2 sb = RaySphere(p, sun.xyz, R + cloud0.x), sk = RaySphere(p, sun.xyz, R + cloud0.y);
+        float2 seg = alt < cloud0.x ? float2(sb.y, sk.y)
+                   : alt < cloud0.y ? float2(0, sb.x > 0 && sb.y > sb.x ? sb.x : sk.y) : float2(1, -1);
+        // at most four layers' thickness through it (Frostbite's Beer shadow map keeps a maximum optical depth): a
+        // low sun's long grazing path shades as a thick cloud, not a black slab
+        seg.y = min(seg.y, seg.x + 4.0 * thick);
         if (seg.y > seg.x) {
+            // soft edges as PCSS gives them: each sample taken off the ray across the sun's disc, as far as the sun's
+            // radius at its distance (a fixed pattern about the ray, nothing that moves frame to frame), so the
+            // penumbra widens with the cloud's height above the ground
+            float3 ax = normalize(cross(abs(sun.y) < 0.98 ? float3(0, 1, 0) : float3(1, 0, 0), sun.xyz));
+            float3 ay = cross(sun.xyz, ax);
+            float radius = max(soft.x, 0.0046513);
+            static const float2 kDisc[10] = {float2(0.0, 0.0), float2(0.71, 0.0), float2(-0.36, 0.62),
+                float2(-0.36, -0.62), float2(0.31, 0.95), float2(-1.0, 0.0), float2(0.31, -0.95),
+                float2(0.81, 0.59), float2(-0.81, 0.59), float2(0.0, -1.0)};
             float st = (seg.y - seg.x) / 10.0, od = 0;
-            [loop] for (int k = 0; k < 10; k++) od += CloudDensity(p + sun.xyz * (seg.x + (k + 0.5) * st), false);
-            tc = exp(-od * st * cloud0.w);
+            [loop] for (int k = 0; k < 10; k++) {
+                float at = seg.x + (k + 0.5) * st;
+                float3 q = p + sun.xyz * at + (ax * kDisc[k].x + ay * kDisc[k].y) * (at * radius);
+                // only the clouds the sky draws as volumes: in a mission it leaves those past a few km from the
+                // camera to its painted dome (MarchClouds' caller, the same fade), and a shadow of a cloud not drawn
+                // reads as one from nowhere
+                float drawn = 1.0 - tune.z * smoothstep(1000.0, 6000.0, length(q - eye.xyz));
+                od += CloudDensity(q, false) * drawn;
+            }
+            // absorbed, a little scattered on through (Wrenninge's multiple scattering, as Nubis uses): a middling
+            // cloud's shadow lighter than its dense core's
+            float tau = od * st * cloud0.w;
+            tc = max(exp(-tau), 0.25 * exp(-0.1 * tau));
         }
     }
     return tc;
@@ -953,11 +984,39 @@ bool RtShadows::AddDraw(const Assembled& a, const float world[12], std::shared_p
     return true;
 }
 
+void RtShadows::AddTriangles(const float* v, uint32_t verts, uint32_t stride) {
+    if (own_key_) cache_.erase(own_key_);
+    own_key_ = 0;
+    verts -= verts % 3;
+    if (verts < 3 || stride < 3) return;
+    auto e = std::make_shared<Entry>();
+    e->own = true;
+    e->first = e->last = frame_;
+    e->frames = 1;
+    e->serial = ++entry_serial_;
+    for (int k = 0; k < 3; k++) e->lo[k] = 3.4e38f, e->hi[k] = -3.4e38f;
+    e->pos.resize(size_t(verts) * 3);
+    e->idx.resize(verts);
+    for (uint32_t i = 0; i < verts; i++) {
+        for (int k = 0; k < 3; k++) {
+            const float w = v[size_t(i) * stride + k];
+            e->pos[size_t(i) * 3 + k] = w;
+            e->lo[k] = std::min(e->lo[k], w);
+            e->hi[k] = std::max(e->hi[k], w);
+        }
+        e->idx[i] = i;
+    }
+    own_key_ = Mix(0x5EB1A57C0FFEEull, ++own_serial_);
+    cache_[own_key_] = std::move(e);
+    frame_tris_ += verts / 3;
+    draws_++;
+}
+
 void RtShadows::CollisionScene(shards::Scene& out, const float eye[3], float distance) {
     out.meshes.reserve(cache_.size());
     for (auto& [_,ptr] : cache_) {
         auto& e=*ptr;
-        if (e.mask || e.idx.empty() || (e.last!=frame_ && (e.frames<kStaticFrames || frame_-e.last>2))) continue;
+        if (e.own || e.mask || e.idx.empty() || (e.last!=frame_ && (e.frames<kStaticFrames || frame_-e.last>2))) continue;
         float d2=0;
         for (int i=0;i<3;++i) {
             float d=std::max({e.lo[i]-eye[i],eye[i]-e.hi[i],0.f});
@@ -1544,7 +1603,8 @@ void RtShadows::Apply(ID3D12GraphicsCommandList* cl, uint32_t slot, D3D12_CPU_DE
     static_assert(sizeof(c) == 40 * 4);
     c.tune[0] = float(std::clamp(app::Get().rt_shadow_bias, 10u, 400u)) / 100.0f;
     c.tune[1] = float(std::min(app::Get().rt_shadow_filter, 200u)) / 100.0f;
-    c.tune[2] = c.tune[3] = 0;
+    c.tune[2] = std::clamp(p.dome_clouds, 0.0f, 1.0f);
+    c.tune[3] = 0;
     std::memcpy(c.inv_vp, p.inv_shadow_vp, sizeof(c.inv_vp));
     float len = std::sqrt(p.sun[0] * p.sun[0] + p.sun[1] * p.sun[1] + p.sun[2] * p.sun[2]);
     failure_ = "invalid sun direction";

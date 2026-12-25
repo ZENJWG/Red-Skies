@@ -32,8 +32,10 @@
 #include <cstring>
 #include <atomic>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <mutex>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -53,6 +55,8 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM,
 #include "feedback.h"
 #include "fps_overlay.h"
 #include "gpu/backend.h"
+#include "gpu/fx_viewer.h"
+#include "gpu/model_viewer.h"
 #include "frame_rate.h"
 #include "free_cam.h"
 #include "alive_cam.h"
@@ -507,7 +511,7 @@ const char* Label(int row) {
         case kVsync: return "VSync";
         case kFov: return "Field of view";
         case kHud: return "HUD shape";
-        case kTargetMarkers: return "High quality HUD";
+        case kTargetMarkers: return "HD 2D";
         case kHudOverride: return "HUD texture override";
         case kHudScale: return "HUD size";
         case kFpsScale: return "FPS counter size";
@@ -689,7 +693,7 @@ const char* Note(int row) {
         case kPacksPage: return "Configure meshes, texture processing, materials, normals and parallax.";
         case kMeshes: return "Load matching OBJ and RSM files from meshes\\replacement beside RedSkies.exe.";
         case kDumpMeshes: return "Automatically save original 3D meshes as OBJ files in meshes\\dumps during play. Works with Mesh pack off.";
-        case kTextures: return "Use replacement textures, the high quality HUD and fonts. Restart to reload fonts. Save also captures original textures.";
+        case kTextures: return "Use replacement textures, HD 2D and fonts. Restart to reload fonts. Save also captures original textures.";
         case kVideoUpscale: return "Cutscenes and stills: bicubic upscaling and deinterlacing instead of a plain stretch.";
         case kDumpSort:
             return "On: dumped textures go into four folders in textures\\dumps by what the game draws with them: "
@@ -730,8 +734,8 @@ const char* Note(int row) {
         case kAliveShake: return "How hard your guns, rockets, hits, crashes and the afterburner shake the camera.";
         case kFov: return "How much of the world you see. Wider can help with motion sickness.";
         case kHud: return "On wide screens: Fit keeps the HUD and menus in shape, centered. Stretch fills the width.";
-        case kTargetMarkers: return "Draws the HUD with shaders at your screen's resolution, in the originals' colours: target brackets, pointers and gunsights, the dials and gauges, radar and map frames, map symbols, numerals, weapon icons, the boss meter, the threat arrow and the pause panel. Text and the level maps are drawn sharp from their own textures. Off uses the original sprites or your texture pack.";
-        case kHudOverride: return "With the high quality HUD on: On lets a texture pack's (upscaled or PBR) HUD images replace the shader-drawn HUD where the pack has them. Off keeps the shader-drawn HUD.";
+        case kTargetMarkers: return "Draws the HUD with shaders at your screen's resolution, in the originals' colours: target brackets, pointers and gunsights, the dials and gauges, radar and map frames, map symbols, numerals, weapon icons, the boss meter, the threat arrow and the pause panel. Text, the level maps and the menus' pictures (the title screen's logo, rating and start prompt, panels and icons) are drawn sharp from their own textures. Off uses the original sprites or your texture pack.";
+        case kHudOverride: return "With HD 2D on: On lets a texture pack's (upscaled or PBR) HUD images replace the shader-drawn HUD where the pack has them. Off keeps the shader-drawn HUD.";
         case kShowHud: return "The game's HUD in missions: the radar, gauges, markers and messages. Off hides them for a clean view; the game's menus still show.";
         case kFpsCounter: return "Frame rate in the corner. F2 in game steps it through full, compact and off, and turns this setting on or off with it.";
         case kHudScale:
@@ -1295,12 +1299,13 @@ std::string LiveValue(Live which) {
         case Live::Particles:
             count(e.modern_replaced, "game particle draws replaced");
             count(e.modern_particles, "GPU particles");
-            count(e.effekseer, "Effekseer effects");
             count(e.debris, "debris particles");
             ms = f.particles_gpu_ms;
             break;
         case Live::Vegetation:
-            add(e.grass, "grass and moss blades");
+            count(e.blades, "blades");
+            count(e.plants, "plants");
+            if (e.grass && e.veg_share < 0.995f) add(true, std::to_string(int(e.veg_share * 100 + 0.5f)) + "% of those asked for");
             ms = e.grass ? f.grass_gpu_ms : 0;
             break;
         case Live::Lens:
@@ -1480,44 +1485,47 @@ std::vector<PageOpt> ModernOptions() {
     o.push_back(Steps(nullptr, "Debris amount", "How many sparks, embers and smoke puffs each explosion and fire gives.", s.debris_amount, Range(25, 200, 25), "%u%%", {}));
     // the particle system (docs/GUIDE.md, Particles): vanilla, enhanced (the Red Skies touches over the game's own),
     // modern (the GPU particle system drawing the game's effects itself)
-    o.push_back(Pick("Particles", "Particle system", "Enhanced (default, recommended): the game's own particles with the Red Skies touches (soft particles, smoke lighting, explosion debris, shockwaves, 3D particles). GPU particles + Effekseer: experimental and a work in progress, not recommended; a GPU particle simulation draws the game's smoke, fire, explosions, dust, spray, sparks and tracers itself (lit, soft, volumetric, blended without sorting errors) and throws off GPU sparks, embers and smoke; Effekseer effects play where an effects\\<family>.efkefc file is present. Vanilla: the game's particles as they were.", s.particle_system,
-                     {{"modern", "GPU particles + Effekseer (experimental)"}, {"enhanced", "Enhanced"}, {"vanilla", "Vanilla"}}));
+    o.push_back(Pick("Particles", "Particle system", "Enhanced: the game's own particles with the Red Skies touches (soft particles, smoke lighting, explosion debris, shockwaves, and smoke, fire, sparks and glows drawn as lit, moving 3D volumes in place of flat cards). Red Skies (MiniEngine GPU, default): the game's effects drawn by a GPU particle system built on Microsoft's MiniEngine design (persistent particle pools compacted on the GPU each frame, emitters and draws counted and dispatched by the GPU itself). It draws the game's smoke, fire, explosions, dust, spray, sparks and tracers as 3D volumes and shapes of its own, in place of the game's pictures, and adds its own: sparks cooling as a blackbody with glowing trails and secondary sparks off hard hits, impacts that throw what the surface is made of (metal sparks, wood splinters, stone chips, sand, water spray, glass, grass clippings), tumbling 3D fragments that bounce, burn and sink, embers, ash and leaves in the wind, smoke that rolls and tears through flipbooks, foam where things strike the sea, and volumetric smoke and flames shadowing themselves from the sun, blended with moment-based transparency or sorted back to front. Vanilla: the game's particles as they were.", s.particle_system,
+                     {{"redskies", "Red Skies (MiniEngine GPU)"}, {"enhanced", "Enhanced"}, {"vanilla", "Vanilla"}}));
     o.push_back(LiveRow(Live::Particles, "Active particles",
-        "Game particle draws drawn by the GPU particle system, GPU particles alive, Effekseer effects playing and debris particles this frame."));
-    o.push_back(Pick(nullptr, "Particle quality", "GPU particles: the GPU particles' budget (32k to 512k), how many each effect throws off, and the resolution of the blended smoke.", s.particle_quality,
+        "Game particle draws drawn by the GPU particle system, GPU particles alive and debris particles this frame."));
+    o.push_back(Pick(nullptr, "Particle quality", "Red Skies particles: the GPU particle preset. Low: 32k particles, no spark trails, fragments as flat cards, half-resolution smoke, 0.75 ms GPU budget. Medium: 64k, some trails, 1.5 ms. High: 128k, trails, 3D mesh fragments, full-resolution smoke, 2.5 ms. Ultra: 256k, 4 ms. Cinematic: 512k, twice the trails, full-resolution smoke, 6 ms. Also how many particles each effect throws off. With Particle budget adaptive, effects step down when over the GPU budget.", s.particle_quality,
                      {{"low", "Low"}, {"medium", "Medium"}, {"high", "High"}, {"ultra", "Ultra"}, {"cinematic", "Cinematic"}}));
-    o.push_back(Toggle(nullptr, "GPU particle simulation", "GPU particles: fire, explosions, sparks and the game's particles throw off GPU simulated sparks, embers, smoke, dust and droplets. Off: only the game's own particles, drawn by the modern system.", s.gpu_particles));
-    o.push_back(Pick(nullptr, "Particle budget", "GPU particles: adaptive eases emission down as the budget fills; fixed lets the newest particles replace the oldest.", s.particle_budget,
+    o.push_back(Toggle(nullptr, "GPU particle simulation", "Red Skies particles: fire, explosions, sparks and the game's particles throw off GPU simulated sparks, embers, smoke, dust and droplets. Off: only the game's own particles, drawn by the modern system.", s.gpu_particles));
+    o.push_back(Pick(nullptr, "Particle budget", "Red Skies particles: adaptive eases emission down as the budget fills; fixed lets the newest particles replace the oldest.", s.particle_budget,
                      {{"adaptive", "Adaptive"}, {"fixed", "Fixed"}}));
-    o.push_back(Steps(nullptr, "Particle draw distance", "GPU particles: how far GPU particles are drawn. The game's own particles keep their own distance.", s.particle_draw_distance, Range(500, 8000, 500), "%u units"));
-    o.push_back(Steps(nullptr, "Volumetric explosions", "GPU particles: fire and explosions drawn as turbulent, glowing volumes; more steps, more detail.", s.volumetric_explosions, Range(0, 4, 1), "%u",
+    o.push_back(Steps(nullptr, "Particle draw distance", "Red Skies particles: how far GPU particles are drawn. The game's own particles keep their own distance.", s.particle_draw_distance, Range(500, 8000, 500), "%u units"));
+    o.push_back(Steps(nullptr, "Volumetric explosions", "Red Skies particles: fire and explosions drawn as turbulent, glowing volumes; more steps, more detail.", s.volumetric_explosions, Range(0, 4, 1), "%u",
                       {{0, "Off"}, {1, "Low"}, {2, "Medium"}, {3, "High"}, {4, "Ultra"}}));
-    o.push_back(Steps(nullptr, "Volumetric smoke", "GPU particles: smoke, dust and mist marched as volumes that shade themselves toward the sun.", s.volumetric_smoke, Range(0, 4, 1), "%u",
+    o.push_back(Steps(nullptr, "Volumetric smoke", "Red Skies particles: smoke, dust and mist marched as volumes that shade themselves toward the sun.", s.volumetric_smoke, Range(0, 4, 1), "%u",
                       {{0, "Off"}, {1, "Low"}, {2, "Medium"}, {3, "High"}, {4, "Ultra"}}));
-    o.push_back(Toggle(nullptr, "Particle lighting", "GPU particles: the sun, the sky and nearby fires and explosions light the particles.", s.particle_lighting));
-    o.push_back(Steps(nullptr, "Particle shadows", "GPU particles: how strongly smoke shades itself away from the sun.", s.particle_shadows, Range(0, 4, 1), "%u",
+    o.push_back(Toggle(nullptr, "Particle lighting", "Red Skies particles: the sun, the sky and nearby fires and explosions light the particles.", s.particle_lighting));
+    o.push_back(Steps(nullptr, "Particle shadows", "Red Skies particles: how strongly smoke shades itself away from the sun.", s.particle_shadows, Range(0, 4, 1), "%u",
                       {{0, "Off"}, {1, "Low"}, {2, "Medium"}, {3, "High"}, {4, "Ultra"}}));
-    o.push_back(Toggle(nullptr, "Heat distortion", "GPU particles: the air shimmers over fire and explosions.", s.heat_distortion));
-    o.push_back(Pick(nullptr, "Particle collision", "GPU particles: what GPU sparks, embers, droplets and dust bounce off. Depth: what is on screen. World: the ray traced scene, off screen and behind things too (needs ray tracing; else depth). Hybrid: depth where the screen shows it, the world elsewhere.", s.particle_collision,
+    o.push_back(Toggle(nullptr, "Heat distortion", "Red Skies particles: the air shimmers over fire and explosions.", s.heat_distortion));
+    o.push_back(Pick(nullptr, "Particle collision", "Red Skies particles: what GPU sparks, embers, droplets and dust bounce off. Depth: what is on screen. World: the ray traced scene, off screen and behind things too (needs ray tracing; else depth). Hybrid: depth where the screen shows it, the world elsewhere.", s.particle_collision,
                      {{"depth", "Depth buffer"}, {"hybrid", "Hybrid"}, {"world", "World"}, {"off", "Off"}}));
-    o.push_back(Toggle(nullptr, "Aircraft turbulence", "GPU particles: the planes' wakes stir GPU particles (needs Water and wakes' airflow).", s.particle_turbulence));
-    o.push_back(Toggle(nullptr, "Cloud wisps", "GPU particles: the cloud puffs the game strews round your plane become wisps of cloud streaking past as you fly through them.", s.cloud_wisps));
-    o.push_back(Steps(nullptr, "Cloud wisp amount", "GPU particles: how many cloud wisps appear, as a multiplier of the game's own cloud puffs.", s.cloud_wisp_amount, Range(0, 400, 25), "%u%%", {{0, "None"}}));
-    o.push_back(Toggle(nullptr, "Dynamic cloud wisps", "GPU particles: cloud wisps come more often the faster you fly and while boosting, and thickest inside clouds, mist and smoke; few when slow in clear air. Off: only the amount above.", s.cloud_wisp_dynamic));
-    o.push_back(Steps(nullptr, "Cloud wisp streaks", "GPU particles: how far the cloud wisps draw out along your flight past them (left, right, up, down or straight on), longer the faster. Off: round puffs.", s.cloud_wisp_streaks, Range(0, 300, 25), "%u%%", {{0, "Off"}}));
-    o.push_back(Toggle(nullptr, "Tracer smoke", "GPU particles: tracers leave a thin trail of smoke in the air along their path, wavering and drifting on the wind as it thins.", s.tracer_smoke));
-    o.push_back(Steps(nullptr, "Tracer smoke amount", "GPU particles: how thick the tracers' smoke trails are.", s.tracer_smoke_amount, Range(0, 300, 25), "%u%%", {{0, "None"}}));
-    o.push_back(Steps(nullptr, "Tracer smoke width", "GPU particles: how wide the tracers' smoke trails are.", s.tracer_smoke_width, Range(25, 300, 25), "%u%%"));
-    o.push_back(Steps(nullptr, "Cloud wisp width", "GPU particles: how wide the cloud wisps' streaks are.", s.cloud_wisp_width, Range(25, 200, 25), "%u%%"));
-    o.push_back(Toggle(nullptr, "Environmental interaction", "GPU particles: the level's wind and gusts carry GPU particles, curling turbulence breaks them up and blasts push them away.", s.particle_environment));
-    o.push_back(Pick(nullptr, "Fluid simulation", "GPU particles: big explosions and burning wrecks near you also become a simulated 3D grid of smoke and fire that billows, rises, swirls and drifts with the wind. Selective: one at a time. Full: two, finer. Costs GPU time.", s.fluid_simulation,
+    o.push_back(Toggle(nullptr, "Aircraft turbulence", "Red Skies particles: the planes' wakes stir GPU particles (needs Water and wakes' airflow).", s.particle_turbulence));
+    o.push_back(Toggle(nullptr, "Cloud wisps", "Red Skies particles: the cloud puffs the game strews round your plane become wisps of cloud streaking past as you fly through them. Off: neither wisps nor puffs.", s.cloud_wisps));
+    o.push_back(Steps(nullptr, "Cloud wisp amount", "Red Skies particles: how many cloud wisps appear, as a multiplier of the game's own cloud puffs.", s.cloud_wisp_amount, Range(0, 400, 25), "%u%%", {{0, "None"}}));
+    o.push_back(Toggle(nullptr, "Dynamic cloud wisps", "Red Skies particles: cloud wisps come more often the faster you fly and while boosting, and thickest inside clouds, mist and smoke; few when slow in clear air. Off: only the amount above.", s.cloud_wisp_dynamic));
+    o.push_back(Steps(nullptr, "Cloud wisp streaks", "Red Skies particles: how far the cloud wisps draw out along your flight past them (left, right, up, down or straight on), longer the faster. Off: round puffs.", s.cloud_wisp_streaks, Range(0, 300, 25), "%u%%", {{0, "Off"}}));
+    o.push_back(Toggle(nullptr, "Tracer smoke", "Red Skies particles: tracers leave a thin trail of smoke in the air along their path, wavering and drifting on the wind as it thins.", s.tracer_smoke));
+    o.push_back(Steps(nullptr, "Tracer smoke amount", "Red Skies particles: how thick the tracers' smoke trails are.", s.tracer_smoke_amount, Range(0, 300, 25), "%u%%", {{0, "None"}}));
+    o.push_back(Steps(nullptr, "Tracer smoke width", "Red Skies particles: how wide the tracers' smoke trails are.", s.tracer_smoke_width, Range(25, 300, 25), "%u%%"));
+    o.push_back(Steps(nullptr, "Cloud wisp width", "Red Skies particles: how wide the cloud wisps' streaks are.", s.cloud_wisp_width, Range(25, 200, 25), "%u%%"));
+    o.push_back(Toggle(nullptr, "Environmental interaction", "Red Skies particles: the level's wind and gusts carry GPU particles, curling turbulence breaks them up and blasts push them away.", s.particle_environment));
+    o.push_back(Pick(nullptr, "Fluid simulation", "Red Skies particles: explosions, burning wrecks and fires near you are simulated as fuel burning into fire and smoke that billows, rises, cools to black smoke and leans with the wind. Selective: the few nearest. Full: all within reach.", s.fluid_simulation,
                      {{"off", "Off"}, {"selective", "Selective"}, {"full", "Full"}}));
-    o.push_back(Pick(nullptr, "Particles and upscaling", "GPU particles, with DLSS, FSR or XeSS: Before: smoke, fire volumes, heat haze and fluid smoke are drawn before the upscaler, which smooths their noise over frames (a reactive mask keeps them from smearing); sparks, tracers and flashes stay after it, sharp. After: every particle after the upscaler.", s.particle_upscale,
+    o.push_back(Pick(nullptr, "Fluid solver", "Red Skies particles, with Fluid simulation on. Red Skies: a sparse solver on the game's own GPU device, lit and shadowed with every other effect. NVIDIA Flow: two local grids on a Vulkan device beside the game, one or two frames behind; without Vulkan or the Flow DLLs Red Skies' own is used.", s.fluid_solver,
+                     {{"native", "Red Skies"}, {"flow", "NVIDIA Flow"}}));
+    o.push_back(Pick(nullptr, "Particles and upscaling", "Red Skies particles, with DLSS, FSR or XeSS: Before: smoke, fire volumes, heat haze and fluid smoke are drawn before the upscaler, which smooths their noise over frames (a reactive mask keeps them from smearing); sparks, tracers and flashes stay after it, sharp. After: every particle after the upscaler.", s.particle_upscale,
                      {{"before", "Before (volumes)"}, {"after", "After"}}));
-    o.push_back(Toggle(nullptr, "Temporal volumes", "GPU particles: the smoke and fire volumes' noise is shifted each frame and blended with the last frames, smoother at the same cost.", s.particle_temporal));
-    o.push_back(Toggle(nullptr, "Effekseer effects", "GPU particles: an Effekseer effect (effects\\<family>.efkefc beside the game: smoke, fire, explosion, dust, mist, water, spark, tracer...) plays in place of that family's particles. Needs the build with Effekseer.", s.effekseer_effects));
-    o.push_back(Toggle(nullptr, "3D particles", "Enhanced: smoke, fire, sparks and glows drawn as lit, moving volumes in place of flat cards.", s.particles_3d));
-    o.push_back(Steps(nullptr, "3D particle strength", "Enhanced: how much of the 3D look.", s.particles_3d_strength, Range(0, 100, 10), "%u%%"));
+    o.push_back(Toggle(nullptr, "Temporal volumes", "Red Skies particles: the smoke and fire volumes' noise is shifted each frame and blended with the last frames, smoother at the same cost.", s.particle_temporal));
+    o.push_back(Toggle(nullptr, "Shared air", "Red Skies particles: one GPU air field round the camera carries each aircraft's propeller wash (a swirling slipstream behind it) and each explosion's blast of air, which runs outward and settles. Smoke, dust, embers and spray, NVIDIA Flow's smoke and fire, the grass, and the volumetric clouds and mist all move in it with the wind and the planes' wakes (the clouds not with Async particle simulation on).", s.air_field));
+    o.push_back(Toggle(nullptr, "Async particle simulation", "Red Skies particles: the GPU particles are simulated on a separate compute queue while the GPU draws the next frame's world, which saves time when the GPU is the limit. The particles are drawn one frame behind (about 17 ms at 60 fps). Off: they are simulated in line, just before they are drawn.", s.async_particles));
+    o.push_back(Toggle(nullptr, "PhysX debris", "Red Skies particles: the pieces explosions tear off aircraft and buildings become NVIDIA PhysX rigid bodies (on the CPU, any GPU): shaped like the piece, they tumble, collide with the world and each other, slide, settle, float and sink, and throw sparks, chips and spray where they strike. Off: the swept collision of Debris physics.", s.physx_debris));
+    o.push_back(Toggle(nullptr, "Blast wreckage", "Red Skies particles: large explosions throw out plates of scorched, often burning metal that NVIDIA Blast breaks apart along their cracks when they land hard or another blast reaches them.", s.blast_wreckage));
     o.push_back(Toggle(nullptr, "Particle diagnostics", "Particle counts in the log every five seconds.", s.particle_diagnostics));
     o.push_back(Toggle("Lens", "Motion blur", "The world blurs with the camera's speed and turns. The plane you follow stays sharp.", s.motion_blur));
     o.push_back(Steps(nullptr, "Motion blur strength", "", s.motion_blur_strength, Range(0, 200, 25), "%u%%"));
@@ -1538,31 +1546,77 @@ std::vector<PageOpt> ModernOptions() {
     o.push_back(Steps(nullptr, "Lens softness", "The picture's edges a little soft, like an old lens; the middle stays sharp.", s.lens_softness, Range(0, 100, 10), "%u%%", {{0, "Off"}}));
     o.push_back(Toggle(nullptr, "Region colour grade", "Each region its own mood: warm tropical Sea Haven, dusty amber Arixo, cool smoggy Chicago, humid green Lost City. Grey weather mutes it.", s.region_grade));
     o.push_back(Steps(nullptr, "Region grade strength", "", s.region_grade_strength, Range(0, 100, 10), "%u%%"));
-    o.push_back(Toggle(nullptr, "Smoke lighting", "Smoke and dust lit by the sun: bright edges on its side, darker cores, glowing when you look toward the sun. With 3D particles on, those light their smoke themselves.", s.smoke_lighting));
+    o.push_back(Toggle(nullptr, "Smoke lighting", "Smoke and dust lit by the sun: bright edges on its side, darker cores, glowing when you look toward the sun. With Enhanced particles, the 3D smoke lights itself.", s.smoke_lighting));
     o.push_back(Pick("Sky", "Rain", "Wet, shiny ground and falling rain, and water on the lens. Auto: in stormy, overcast skies.", s.rain,
                      {{"auto", "Auto (stormy skies)"}, {"on", "Always"}, {"off", "Off"}}));
     o.push_back(Toggle("Flight", "Exhaust heat haze", "The air shimmers behind the planes' engines.", s.exhaust_haze));
     o.push_back(LiveRow(Live::Flight, "Active effects",
         "Heat haze, rendered trail segments and airflow segments tracked this frame. Trails depend on flight and weather."));
-    o.push_back(Toggle(nullptr, "Contrails", "Vapour trails from the wingtips of planes flying through clouds (needs the Nubis clouds).", s.contrails));
-    o.push_back(Toggle(nullptr, "Wingtip vapour", "With contrails: subtle wingtip condensation inside smoke and visible terrain mist as well as clouds. No vapour in clear air or merely because a plane is low over water.", s.vapour_trails));
-    o.push_back(Toggle("Vegetation", "Grass and moss", "Grow grass on green terrain and moss on rock. Follows normal and LOD model quality, weather, foliage sway and aircraft wakes. No mesh rebuild needed.", s.ground_cover));
-    o.push_back(Toggle(nullptr, "Tall grass", "With grass and moss: real blades of grass on green terrain, bent by the level's wind and gusts, the planes' wakes and explosions, coloured from the ground they grow from.", s.grass_blades));
-    o.push_back(LiveRow(Live::Vegetation, "Active vegetation", "Tall grass and 3D moss blades drawn this frame and their GPU time."));
-    o.push_back(Steps(nullptr, "Grass height", "100% is about 0.5 to 1.1 m.", s.grass_height, {25, 50, 75, 100, 150, 200, 300, 400, 600, 800, 1000, 1200, 1500}, "%u%%"));
-    o.push_back(Steps(nullptr, "Grass density", "100% is 12 blades a clump; past 200% the clumps grow closer together.", s.grass_density, {25, 50, 75, 100, 150, 200, 300, 400, 600, 800}, "%u%%"));
-    o.push_back(Steps(nullptr, "Grass distance", "The farthest blade drawn, in metres.", s.grass_distance, {40, 80, 120, 160, 240, 320, 500, 750, 1000, 1500, 2000, 3000, 4000, 5000, 6000, 8000, 10000}, "%u m"));
-    o.push_back(Steps(nullptr, "Grass coverage", "How fully grass and moss fill the ground the terrain marks as grassy: higher leaves fewer bare gaps, lower only the greenest ground.", s.grass_coverage, {50, 75, 100, 125, 150, 200, 250, 300}, "%u%%"));
-    o.push_back(Steps(nullptr, "Grass thickness", "How wide each blade is. 100% is the natural width; higher fills the ground more, at the same number of blades.", s.grass_width, {25, 50, 75, 100, 150, 200, 300, 400, 500, 600, 800, 1000}, "%u%%"));
-    o.push_back(Toggle(nullptr, "3D moss", "With grass and moss: low, dense cushions of small round leaves on mossy ground and rocks, some in flower, moved by the same wind, wakes and explosions.", s.moss_blades));
+    o.push_back(Toggle(nullptr, "Contrails", "The trails planes leave from their wingtips, and condensation there inside clouds. Red Skies particles: the game's own wing trails are drawn this way, as thin vapour. Off: none of them.", s.contrails));
+    o.push_back(Steps(nullptr, "Contrail width", "How wide the contrails are.", s.contrail_width, Range(25, 400, 25), "%u%%"));
+    o.push_back(Steps(nullptr, "Contrail density", "How thick and visible the contrails are.", s.contrail_density, Range(0, 400, 25), "%u%%", {{0, "None"}}));
+    o.push_back(Steps(nullptr, "Contrail length", "How long the contrails stay in the air.", s.contrail_length, Range(25, 400, 25), "%u%%"));
+    o.push_back(Toggle(nullptr, "Wingtip vapour", "Condensation from the wingtips inside smoke and visible terrain mist, stronger the faster and harder a plane turns. It joins the contrail where there is one.", s.vapour_trails));
+    o.push_back(Steps(nullptr, "Vapour width", "How wide the wingtip vapour is.", s.vapour_width, Range(25, 400, 25), "%u%%"));
+    o.push_back(Steps(nullptr, "Vapour density", "How thick and visible the wingtip vapour is.", s.vapour_density, Range(0, 400, 25), "%u%%", {{0, "None"}}));
+    o.push_back(Steps(nullptr, "Vapour length", "How long the wingtip vapour stays in the air.", s.vapour_length, Range(25, 400, 25), "%u%%"));
+    o.push_back(Toggle(nullptr, "Trails react to the air", "Contrails and wingtip vapour grow denser, wider and longer inside clouds, mist and smoke, and the hot air of fires and explosions thins them out and cuts them short. Off: only the sizes above.", s.trail_dynamic));
+    o.push_back({"Vegetation", "Vegetation quality", "Sets every row below it. Performance: half the grass, moss as a surface only, 0.5 ms of GPU time. Balanced: 75%, 1 ms. High: 100%, 2 ms. Ultra: 150%, moss leaves, finer shade, 3 ms. Custom: a row changed by hand.",
+                 [&s] {
+                     const std::string q = app::VegetationPreset(s);
+                     return std::string(q == "performance" ? "Performance" : q == "balanced" ? "Balanced" : q == "high" ? "High" : q == "ultra" ? "Ultra" : "Custom");
+                 },
+                 [&s](int d) {
+                     static constexpr const char* kNames[] = {"performance", "balanced", "high", "ultra"};
+                     const std::string q = app::VegetationPreset(s);
+                     int i = d > 0 ? -1 : 0;
+                     for (int k = 0; k < 4; k++) if (q == kNames[k]) i = k;
+                     app::ApplyVegetationPreset(s, kNames[(i + d + 4) % 4]);
+                 }});
+    o.back().choice = true;
+    o.push_back(Toggle(nullptr, "Grass and moss", "Plants on the terrain, placed by what kind of ground it is: coast, jungle, meadow, desert, cliff or ruin. Off: the game's own bare ground.", s.ground_cover));
+    o.push_back(Toggle(nullptr, "Tall grass", "Real blades and plants, drawn by mesh shaders. Off: grass painted onto the ground close by.", s.grass_blades));
+    o.push_back(LiveRow(Live::Vegetation, "Active vegetation", "Blades and plants drawn this frame, how many of the ones asked for the GPU budget lets through, and their GPU time."));
+    o.push_back(Steps(nullptr, "Grass density", "100% is about 60 blades a square metre.", s.grass_density, {25, 50, 75, 100, 150, 200, 300, 400, 600, 800}, "%u%%"));
+    o.push_back(Steps(nullptr, "Grass draw distance", "The farthest blade, in metres. Past it the ground itself carries the grass' colour on.", s.grass_distance, {40, 80, 120, 160, 240, 320, 500, 750, 1000, 1500, 2000, 3000, 4000, 5000, 6000, 8000, 10000}, "%u m"));
+    o.push_back(Steps(nullptr, "Grass height", "100% is natural: about 0.5 to 1.1 m, by the species. 600% makes blades as tall as a house's first floor.", s.grass_height, {25, 50, 75, 100, 150, 200, 300, 400, 600, 800, 1000, 1200, 1500}, "%u%%"));
+    o.push_back(Steps(nullptr, "Grass thickness", "How wide each blade is. 100% is natural.", s.grass_width, {25, 50, 75, 100, 150, 200, 300, 400, 500, 600, 800, 1000}, "%u%%"));
+    o.push_back(Steps(nullptr, "Vegetation coverage", "How fully plants fill the ground they can grow on.", s.grass_coverage, {50, 75, 100, 125, 150, 200, 250, 300}, "%u%%"));
+    o.push_back(Pick(nullptr, "Blade detail", "How large a blade must be on the screen to be drawn with all of its bend. Blades far away are always simpler.", s.grass_detail, {{"simple", "Simple"}, {"medium", "Medium"}, {"detailed", "Detailed"}}));
+    o.push_back(Toggle(nullptr, "Grass species", "Several grasses in clumps by the ground they stand on: coastal, meadow, dry, forest floor, cliff. Off: one grass everywhere.", s.grass_species));
+    o.push_back(Pick(nullptr, "Wildflowers and ground cover", "Flowers, ferns, clover, shrubs, reeds at the water and ivy on walls.", s.vegetation_flowers, {{"off", "Off"}, {"sparse", "Sparse"}, {"medium", "Medium"}, {"high", "High"}}));
+    o.push_back(Toggle(nullptr, "Moss and lichen", "On rock and damp ground, drawn as Moss rendering says.", s.moss_blades));
+    o.push_back(Pick(nullptr, "Moss rendering", "Material: the rock's own surface, at every distance. Hybrid: that, with cushions standing out of it close by. Leaves: small leaves too, twice as far.", s.moss_mode, {{"material", "Material"}, {"hybrid", "Hybrid"}, {"leaves", "Leaves"}}));
     o.push_back(Steps(nullptr, "Moss height", "100% is about 4 to 10 cm.", s.moss_height, {25, 50, 75, 100, 150, 200, 300, 400, 600, 800, 1000, 1200, 1500}, "%u%%"));
-    o.push_back(Steps(nullptr, "Moss density", "100% is 20 leaves a cushion; past 200% the cushions grow closer together.", s.moss_density, {25, 50, 75, 100, 150, 200, 300, 400, 600, 800}, "%u%%"));
-    o.push_back(Steps(nullptr, "Moss distance", "The farthest cushion drawn, in metres.", s.moss_distance, {10, 25, 50, 100, 150, 200, 300, 400, 500, 750, 1000, 1500, 2000, 3000, 5000, 7500, 10000}, "%u m"));
-    o.push_back(Steps(nullptr, "Moss thickness", "How wide each leaf is. 100% is the natural width.", s.moss_width, {25, 50, 75, 100, 150, 200, 300, 400, 500, 600, 800, 1000}, "%u%%"));
-    o.push_back(Steps(nullptr, "Foliage sway", "Animates grass and cutout vegetation in the wind. 0% is off; 200% doubles the amplitude, subject to a near-camera safety limit.", s.foliage_sway, Range(0, 200, 25), "%u%%", {{0, "Off"}}));
+    o.push_back(Steps(nullptr, "Moss density", "How closely its leaves stand.", s.moss_density, {25, 50, 75, 100, 150, 200, 300, 400, 600, 800}, "%u%%"));
+    o.push_back(Steps(nullptr, "Moss distance", "The farthest cushion with a shape of its own, in metres. Past it moss is the rock's surface.", s.moss_distance, {10, 20, 30, 40, 60, 80, 100, 150, 200, 300, 400, 500, 750, 1000, 1500, 2000, 3000, 5000, 7500, 10000}, "%u m"));
+    o.push_back(Steps(nullptr, "Moss thickness", "How wide each leaf is. 100% is natural.", s.moss_width, {25, 50, 75, 100, 150, 200, 300, 400, 500, 600, 800, 1000}, "%u%%"));
+    o.push_back(Pick(nullptr, "Light through leaves", "Blades and tree leaves glow when the sun is behind them. Approximate: weaker.", s.grass_transmission, {{"off", "Off"}, {"approximate", "Approximate"}, {"on", "On"}}));
+    o.push_back(Pick(nullptr, "Grass shade", "Analytical: darker toward the roots. Cached: how much sun the grass around lets through, too. Detailed: also the clumps' own shade.", s.vegetation_shadows, {{"analytical", "Analytical"}, {"cached", "Cached"}, {"detailed", "Detailed"}}));
+    o.push_back(Toggle(nullptr, "Propeller wash", "Aircraft and airships flying low press and stir the grass. Follows Wake through effects.", s.grass_propwash));
+    o.push_back(Toggle(nullptr, "Explosion interaction", "Explosions push the grass outward in a ring.", s.grass_blast));
+    o.push_back(Toggle(nullptr, "Lasting damage", "Blasts and crashes flatten and scorch the grass. It rises again in under a minute; burnt ground takes minutes.", s.vegetation_damage));
+    o.push_back({nullptr, "Vegetation GPU budget", "The GPU time a frame the vegetation keeps to, by drawing fewer blades when it takes longer. Off: every blade asked for.",
+                 [&s] {
+                     if (s.vegetation_budget <= 0) return std::string("Off");
+                     char b[32];
+                     std::snprintf(b, sizeof b, "%.1f ms", s.vegetation_budget);
+                     return std::string(b);
+                 },
+                 [&s](int d) {
+                     static constexpr float kMs[] = {0, 0.5f, 1, 1.5f, 2, 3, 4, 6, 8};
+                     int i = 0, n = int(std::size(kMs));
+                     for (int k = 0; k < n; k++) if (s.vegetation_budget >= kMs[k]) i = k;
+                     s.vegetation_budget = kMs[std::clamp(i + d, 0, n - 1)];
+                 }});
+    o.push_back(Steps(nullptr, "Bending rate", "Steps a second of the grass' bending; the blades move smoothly between them.", s.vegetation_wind_rate, {15, 20, 30, 60}, "%u Hz"));
+    o.push_back(Pick(nullptr, "Season", "The plants' colours and flowers.", s.vegetation_season, {{"summer", "Summer"}, {"spring", "Spring"}, {"autumn", "Autumn"}, {"winter", "Winter"}}));
+    o.push_back(Pick(nullptr, "Vegetation backend", "Mesh shaders: compute culling and indirect mesh dispatch, on every supported GPU. Work graph: the GPU schedules the same work itself (D3D12 Work Graphs), on GPUs that have them; else as Mesh shaders. The picture is the same.", s.vegetation_backend, {{"auto", "Auto (mesh shaders)"}, {"mesh", "Mesh shaders"}, {"work_graph", "Work graph (experimental)"}}));
+    o.push_back(Steps(nullptr, "Foliage sway", "Wind response of the grass, plants and trees. 0% is off; 200% doubles it, subject to a near-camera safety limit.", s.foliage_sway, Range(0, 200, 25), "%u%%", {{0, "Off"}}));
     o.push_back(Steps(nullptr, "Wind strength", "How hard the wind blows on everything it moves: grass, moss, trees, the sea, smoke, particles and clouds. 100% is the level's own.", s.wind_strength, Range(0, 200, 25), "%u%%", {{0, "Calm"}}));
     o.push_back(Steps(nullptr, "Wind variation", "How far the wind's direction swings over time and swirls across the ground: one hillside's grass leans another way than the next, and waves sweep through it. 0% is one steady direction.", s.wind_variation, Range(0, 200, 25), "%u%%", {{0, "Steady"}}));
-    o.push_back(Steps(nullptr, "Wind gusts", "How strong and how often gusts sweep through, each from a direction of its own. 0% is no gusts.", s.wind_gusts, Range(0, 200, 25), "%u%%", {{0, "Off"}}));    o.push_back({nullptr, "Foliage status", "Count of animated vegetation draws in the last frame. Zero is normal when no identified foliage is visible or sway is off.",
+    o.push_back(Steps(nullptr, "Wind gusts", "How strong and how often gusts sweep through, each from a direction of its own. 0% is no gusts.", s.wind_gusts, Range(0, 200, 25), "%u%%", {{0, "Off"}}));
+    o.push_back({nullptr, "Foliage status", "Count of animated vegetation draws in the last frame. Zero is normal when no identified foliage is visible or sway is off.",
                  [] {
                      if (!g_in_game) return std::string("Shown in game");
                      if (!app::Get().foliage_sway) return std::string("Off");
@@ -1673,6 +1727,48 @@ void ClosePage() {
 }
 
 bool g_minimized = false;  // in game: the menu folded into its button in the corner, the game in view
+// in game: the particle viewer (Cheats tab; gpu/fx_viewer.h), the menu's panel put away for its own, the free camera
+// flying round the effect it plays
+bool g_viewer = false;
+bool g_viewer_hidden = false;  // its panel hidden (Y, H): the effect alone on screen
+int g_viewer_row = 0;          // its settings' selected row
+bool g_viewer_over_panel = false;
+int g_viewer_scroll = 0;        // the effects' list's first line shown  // the mouse over its panels last frame: a drag there is no orbit
+void OpenViewer() {
+    g_viewer = true;
+    g_viewer_hidden = false;
+    g_wait_release = true;
+    gpu::fx_viewer::g_place++;  // in front of the camera as it is now
+    // the Red Skies side's system: the one set (Enhanced for Vanilla), the viewer's choice from then on (the setting
+    // left as it is)
+    if (app::g_particles_view.load() == 0) {
+        const std::string& ps = app::Get().particle_system;
+        app::g_particles_view = ps == "redskies" ? 1 : 2;
+    }
+    gpu::fx_viewer::g_on = true;
+}
+void CloseViewer() {
+    g_viewer = false;
+    g_wait_release = true;
+    gpu::fx_viewer::g_on = false;
+    app::g_particles_view = 0;  // the game's own setting again
+}
+// the model viewer (gpu/model_viewer.h): its own screen, as the particle viewer's
+bool g_models = false;
+bool g_models_hidden = false;
+int g_models_row = 0, g_models_scroll = 0;
+void OpenModels() {
+    if (g_viewer) CloseViewer();
+    g_models = true;
+    g_models_hidden = false;
+    g_wait_release = true;
+    gpu::model_viewer::g_on = true;
+}
+void CloseModels() {
+    g_models = false;
+    g_wait_release = true;
+    gpu::model_viewer::g_on = false;
+}
 ImVec2 g_panel0, g_panel1;  // page bounds for the minimize button
 
 // Frame pacing and latency: the fps cap and who holds it, the GPU maker's low latency driver technology, and the
@@ -1787,15 +1883,220 @@ void BrowseModel(std::string& name) {
     g_input_cooldown = 15;
 }
 
+// ---- what the packs hold beside the game's own: the mesh presets and how many of the game's sections each refines,
+// the processed textures, material maps and cutscenes against the game's totals (written by tools/refine.py as
+// .redskies-sources), and the hand-made texture replacements. Scanned on a worker every few seconds while the page reads it
+namespace packstat {
+struct Preset {
+    bool built = false, current = false;
+    uint32_t sections = 0, detailed = 0, surface = 0, vanilla = 0;
+    uint64_t tris_before = 0, tris_after = 0;
+};
+struct Snapshot {
+    bool ready = false;
+    Preset mesh[3];
+    uint32_t tex = 0, mats = 0, videos = 0, manual = 0;
+    int tex_total = -1, mats_total = -1, videos_total = -1;
+};
+std::mutex g_lock;
+Snapshot g_snap;
+std::atomic<bool> g_busy{false};
+double g_scanned = -1e9;
+
+uint32_t Lines(const std::filesystem::path& p) {
+    std::ifstream in(p);
+    std::string line;
+    uint32_t n = 0;
+    while (std::getline(in, line)) n += !line.empty() && line != "\r";
+    return n;
+}
+int Sources(const std::filesystem::path& dir) {
+    std::ifstream in(dir / ".redskies-sources");
+    int n = -1;
+    return in >> n ? n : -1;
+}
+bool Image(const std::filesystem::path& p) {
+    std::string e = p.extension().string();
+    for (char& c : e) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return e == ".dds" || e == ".png";
+}
+
+Snapshot Scan() {
+    namespace fs = std::filesystem;
+    Snapshot s;
+    std::error_code ec;
+    const fs::path root = app::ExeDir();
+    static constexpr const char* kDirs[] = {"low", "medium", "high"};
+    for (int q = 0; q < 3; q++) {
+        Preset& p = s.mesh[q];
+        const fs::path dir = root / "meshes/replacement/_local" / kDirs[q];
+        p.built = fs::is_regular_file(dir / "local.rsp", ec) && fs::is_regular_file(dir / "ModelDetails.csv", ec);
+        if (!p.built) continue;
+        std::string marker;
+        if (std::ifstream in(dir / ".redskies-generated"); in) std::getline(in, marker);
+        while (!marker.empty() && (marker.back() == '\r' || marker.back() == ' ')) marker.pop_back();
+        p.current = marker == "meshes 2";
+        // each refined section: Category, Draw key, Original triangles, New triangles, ..., Method, ...
+        std::ifstream in(dir / "ModelDetails.csv");
+        std::string line;
+        std::getline(in, line);
+        while (std::getline(in, line)) {
+            if (line.empty() || line == "\r") continue;
+            size_t c1 = line.find(','), c2 = c1 == std::string::npos ? c1 : line.find(',', c1 + 1);
+            size_t c3 = c2 == std::string::npos ? c2 : line.find(',', c2 + 1);
+            if (c3 == std::string::npos) continue;
+            const uint32_t before = uint32_t(std::strtoul(line.c_str() + c2 + 1, nullptr, 10));
+            const uint32_t after = uint32_t(std::strtoul(line.c_str() + c3 + 1, nullptr, 10));
+            const bool relief = line.find(",texture,") != std::string::npos;
+            p.sections++;
+            p.tris_before += before, p.tris_after += std::max(after, before);
+            if (after > before) p.detailed++;
+            else if (relief) p.surface++;
+            else p.vanilla++;
+        }
+        // the sections left as the game made them (props, animals, effects)
+        const uint32_t kept = Lines(dir / "OriginalModels.csv");
+        if (kept) p.sections += kept - 1, p.vanilla += kept - 1;
+    }
+    const fs::path tex = root / "textures/replacement";
+    for (const auto& f : fs::directory_iterator(tex / "_local", ec))
+        if (f.is_regular_file(ec) && Image(f.path())) s.tex++;
+    s.tex_total = Sources(tex / "_local");
+    for (const auto& f : fs::directory_iterator(tex / "_materials", ec))
+        if (f.is_regular_file(ec) && Image(f.path())) s.mats++;
+    s.mats_total = Sources(tex / "_materials");
+    // the hand-made ones: every image in the replacement folders but the generated packs
+    for (auto it = fs::recursive_directory_iterator(tex, fs::directory_options::skip_permission_denied, ec);
+         it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        if (ec) break;
+        const std::string name = it->path().filename().string();
+        if (it.depth() == 0 && it->is_directory(ec) && (name == "_local" || name == "_materials")) {
+            it.disable_recursion_pending();
+            continue;
+        }
+        if (it->is_regular_file(ec) && Image(it->path())) s.manual++;
+    }
+    const fs::path mov = root / "movies/replacement/_local";
+    for (const auto& f : fs::directory_iterator(mov, ec))
+        if (f.is_regular_file(ec) && f.path().extension() == ".mp4") s.videos++;
+    s.videos_total = Sources(mov);
+    s.ready = true;
+    return s;
+}
+
+// the last scan (a new one started when it is a few seconds old, or a build has just finished)
+Snapshot Get() {
+    static bool was_busy = false;
+    const bool busy = asset_packs::Busy();
+    const double now = ImGui::GetTime();
+    if (!g_busy.load() && (now - g_scanned > 4.0 || (was_busy && !busy))) {
+        g_scanned = now;
+        g_busy = true;
+        std::thread([] {
+            Snapshot s = Scan();
+            std::lock_guard<std::mutex> l(g_lock);
+            g_snap = std::move(s);
+            g_busy = false;
+        }).detach();
+    }
+    was_busy = busy;
+    std::lock_guard<std::mutex> l(g_lock);
+    return g_snap;
+}
+
+std::string Count(uint64_t n) {
+    std::string s = std::to_string(n);
+    for (int i = int(s.size()) - 3; i > 0; i -= 3) s.insert(size_t(i), ",");
+    return s;
+}
+std::string OfTotal(uint32_t n, int total, const char* what) {
+    if (!n && total < 0) return std::string("None built");
+    if (total <= 0) return Count(n) + " " + what;
+    return Count(n) + " of " + Count(uint32_t(total)) + " " + what + " (" + std::to_string(int(100.0 * n / total + 0.5)) + "%)";
+}
+}  // namespace packstat
+
 std::vector<PageOpt> PackOptions() {
     auto& s = app::Get();
     std::vector<PageOpt> o;
+    o.push_back({"Status", "Mesh presets",
+                 "Which refined mesh presets are built. Old: made by an earlier generator; Refine game meshes rebuilds it. "
+                 "Missing presets draw the game's own meshes.",
+                 [] {
+                     const auto st = packstat::Get();
+                     if (!st.ready) return std::string("Checking...");
+                     static constexpr const char* names[] = {"Low", "Medium", "High"};
+                     std::string v;
+                     for (int q = 0; q < 3; q++) {
+                         const auto& p = st.mesh[q];
+                         if (q) v += "  \xC2\xB7  ";
+                         v += names[q];
+                         v += !p.built ? " missing" : p.current ? " ready" : " old";
+                     }
+                     return v;
+                 }, {}, false, true});
+    auto refined = [&o](const char* label, bool lod) {
+        o.push_back({nullptr, label,
+                     "The game's mesh sections in this preset: given more detail (more triangles, rounder curves, bevels), "
+                     "given surface relief from their texture only, or left as the game made them (flat panels too simple to "
+                     "reshape, props, animals and effects). Triangles: the game's total against the preset's.",
+                     [lod] {
+                         const auto st = packstat::Get();
+                         const auto& s = app::Get();
+                         const uint32_t q = lod ? s.mesh_lod_quality : s.mesh_quality;
+                         if (!st.ready) return std::string("Checking...");
+                         if (q > 2) return std::string(lod ? "LOD models off" : "Vanilla: the game's own meshes");
+                         const auto& p = st.mesh[q];
+                         if (!p.built) return std::string("Not built: the game's own meshes");
+                         char b[64];
+                         std::snprintf(b, sizeof b, "  \xC2\xB7  triangles x%.1f",
+                                       p.tris_before ? double(p.tris_after) / double(p.tris_before) : 1.0);
+                         return packstat::Count(p.detailed) + " more detail  \xC2\xB7  " + packstat::Count(p.surface) +
+                                " relief only  \xC2\xB7  " + packstat::Count(p.vanilla) + " vanilla  (of " +
+                                packstat::Count(p.sections) + ")" + b;
+                     }, {}, false, true});
+    };
+    refined("Refined meshes (normal)", false);
+    refined("Refined meshes (LOD)", true);
+    o.push_back({nullptr, "Processed textures",
+                 "Game textures run through the cleaning and upscaling models (textures\\replacement\\_local), against the "
+                 "game's total from the last build. The rest draw the game's own, or a hand-made replacement.",
+                 [] {
+                     const auto st = packstat::Get();
+                     return st.ready ? packstat::OfTotal(st.tex, st.tex_total, "textures") : std::string("Checking...");
+                 }, {}, false, true});
+    o.push_back({nullptr, "Replacement textures",
+                 "Every image in textures\\replacement the game can draw in place of its own: the processed ones "
+                 "(_local) and those you add yourself (any other folder, such as generated). Yours win over processed "
+                 "ones with the same key. Processed ones are used while Use processed textures is on.",
+                 [] {
+                     const auto st = packstat::Get();
+                     if (!st.ready) return std::string("Checking...");
+                     if (!st.tex && !st.manual) return std::string("None");
+                     return packstat::Count(st.tex + st.manual) + " images  \xC2\xB7  " + packstat::Count(st.tex) +
+                            " processed  \xC2\xB7  " + packstat::Count(st.manual) + " added by you";
+                 }, {}, false, true});
+    o.push_back({nullptr, "Material maps",
+                 "Textures with built normal, roughness and metal maps (textures\\replacement\\_materials), against the game's "
+                 "total from the last build. The rest derive their lighting from the colour texture.",
+                 [] {
+                     const auto st = packstat::Get();
+                     return st.ready ? packstat::OfTotal(st.mats, st.mats_total, "textures") : std::string("Checking...");
+                 }, {}, false, true});
+    o.push_back({nullptr, "Upscaled cutscenes",
+                 "Cutscenes processed into movies\\replacement\\_local, against the game's total from the last build. The rest "
+                 "play the game's own Bink video.",
+                 [] {
+                     const auto st = packstat::Get();
+                     return st.ready ? packstat::OfTotal(st.videos, st.videos_total, "cutscenes") : std::string("Checking...");
+                 }, {}, false, true});
     o.push_back(Toggle("Meshes", "Use refined meshes", "Apply presets to player and AI aircraft, airships, boats, buildings and terrain. Props and animals retain their original meshes. Enable Mesh pack under Packs. Loose OBJ edits win.", s.local_meshes));
     o.push_back(LiveRow(Live::Meshes, "Active meshes",
         "Replacement draws in the last frame and GPU memory reserved for cached meshes."));
     const std::vector<std::pair<uint32_t, const char*>> names = {{0,"Low"}, {1,"Medium"}, {2,"High"}, {3,"Off"}};
-    auto normal = Steps(nullptr, "Normal models", "Detail used nearby, or everywhere with LOD models off. Built presets switch without rebuilding.",
-                        s.mesh_quality, {0, 1, 2}, "%u", names);
+    const std::vector<std::pair<uint32_t, const char*>> normal_names = {{0,"Low"}, {1,"Medium"}, {2,"High"}, {3,"Vanilla"}};
+    auto normal = Steps(nullptr, "Normal models", "Detail used nearby, or everywhere with LOD models off. Vanilla draws the game's own meshes. Built presets switch without rebuilding.",
+                        s.mesh_quality, {0, 1, 2, 3}, "%u", normal_names);
     normal.change = [&s, change = normal.change](int d) {
         change(d);
         if (s.mesh_lod_quality >= s.mesh_quality) s.mesh_lod_quality = 3;
@@ -1803,7 +2104,7 @@ std::vector<PageOpt> PackOptions() {
     };
     o.push_back(std::move(normal));
     std::vector<uint32_t> lod{3};
-    for (uint32_t q = 0; q < s.mesh_quality; ++q) lod.push_back(q);
+    for (uint32_t q = 0; q < s.mesh_quality && q < 3; ++q) lod.push_back(q);
     o.push_back(Steps(nullptr, "LOD models", "Choose a lower preset for distant models. Low normal models have no lower preset. Missing LOD sections keep normal detail.",
                       s.mesh_lod_quality, lod, "%u", names));
     auto distances = Range(50, 2000, 50);
@@ -1812,13 +2113,18 @@ std::vector<PageOpt> PackOptions() {
                       s.mesh_lod_distance, distances, "%u"));
     o.push_back({nullptr, "Refine game meshes", "Scan original textures and refine all supported models. Builds missing or older presets first. Otherwise rebuilds normal detail. Keep this menu open.",
                  [&s] {
+                     if (s.mesh_quality > 2) return std::string("Choose Low, Medium or High");
                      auto ready = [](uint32_t q) {
                          static constexpr const char* dirs[] = {"low", "medium", "high"};
                          std::error_code ec;
                          const auto path = app::ExeDir() / "meshes/replacement/_local" / dirs[q];
+                         // made by the current generator (tools/refine.py MESH_GENERATOR): an older preset is rebuilt
+                         std::string marker;
+                         if (std::ifstream in(path / ".redskies-generated"); in) std::getline(in, marker);
+                         while (!marker.empty() && (marker.back() == '\r' || marker.back() == ' ')) marker.pop_back();
                          return std::filesystem::is_regular_file(path / "local.rsp", ec) &&
                                 std::filesystem::is_regular_file(path / "ModelDetails.csv", ec) &&
-                                std::filesystem::is_regular_file(path / "OriginalModels.csv", ec);
+                                std::filesystem::is_regular_file(path / "OriginalModels.csv", ec) && marker == "meshes 2";
                      };
                      const bool have = ready(s.mesh_quality) && (s.mesh_lod_quality >= s.mesh_quality || ready(s.mesh_lod_quality));
                      return std::string(have ? "Rebuild normal" : "Build / update");
@@ -1934,6 +2240,16 @@ std::vector<PageOpt> GameOptions() {
                              "The title on the right is queued for Resume. Choose this row to cancel the jump.",
                              [] { return std::string(g_destination ? g_destination->title : "None"); },
                              [](int) { g_destination = nullptr; }, false, true});
+                o.push_back({nullptr, "Particle viewer",
+                             "Plays one effect after another in front of the free camera, again and again: browse "
+                             "them, slow them down, pause, change their size and take screenshots. The game stays "
+                             "paused. Controller: D-pad, Start, L3, R3, View, Y and B; keyboard and mouse too.",
+                             [] { return std::string(">"); }, [](int) { OpenViewer(); }});
+                o.push_back({nullptr, "Model viewer",
+                             "Every mesh the game has drawn this session, every dumped mesh and every replacement in "
+                             "the mesh pack, each alone on a black screen with its texture: turn it, zoom, browse. "
+                             "A mesh with a Red Skies version (a replacement mesh or texture) shows Vanilla beside it.",
+                             [] { return std::string(">"); }, [](int) { OpenModels(); }});
             }
         }
     }
@@ -2909,6 +3225,564 @@ bool DrawMinimized(float scale) {
            ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadStart, false);
 }
 
+// the particle viewer's screen (gpu/fx_viewer.h): its settings and readout in a panel at the bottom left, the effects'
+// list at the right, the hints along the bottom, over the renderer's own black screen where the effect plays alone,
+// seen by an orbiting camera (right stick, LT RT; arrows, PageUp PageDown; a mouse drag and the wheel)
+// the device the viewers were last used with: only its hints are shown (a controller's, or the keyboard and mouse's)
+bool g_viewer_pad = false;
+void ViewerDevice() {
+    ImGuiIO& io = ImGui::GetIO();
+    for (int k = ImGuiKey_GamepadStart; k <= ImGuiKey_GamepadRStickDown; k++)
+        if (io.KeysData[k - ImGuiKey_KeysData_OFFSET].AnalogValue > 0.35f || ImGui::IsKeyDown(ImGuiKey(k))) {
+            g_viewer_pad = true;
+            return;
+        }
+    if (io.MouseDelta.x != 0 || io.MouseDelta.y != 0 || io.MouseWheel != 0) {
+        g_viewer_pad = false;
+        return;
+    }
+    for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_GamepadStart; k++)
+        if (ImGui::IsKeyDown(ImGuiKey(k))) {
+            g_viewer_pad = false;
+            return;
+        }
+}
+
+// a viewer's one line of hints along the bottom, small
+void ViewerHints(ImDrawList* dl, float fs, const char* pad, const char* keys) {
+    ImGuiIO& io = ImGui::GetIO();
+    const char* h = g_viewer_pad ? pad : keys;
+    const float sz = fs * 0.8f;
+    // (centred under the panel)
+    const float hw = ImGui::GetFont()->CalcTextSizeA(sz, FLT_MAX, 0, h).x;
+    const ImVec2 at(std::max(fs * 1.0f, (io.DisplaySize.x - hw) * 0.5f), io.DisplaySize.y - fs * 1.5f);
+    dl->AddText(ImGui::GetFont(), sz, ImVec2(at.x + 1, at.y + 1), kShadow, h);
+    dl->AddText(ImGui::GetFont(), sz, at, kGoldDim, h);
+}
+
+void DrawViewer(float scale) {
+    namespace fv = gpu::fx_viewer;
+    ImGuiIO& io = ImGui::GetIO();
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    const float fs = ImGui::GetFontSize();
+    bool input = !g_wait_release;
+    if (g_wait_release && !AnyKeyDown()) g_wait_release = false;
+    auto once = [&](std::initializer_list<ImGuiKey> keys) {
+        if (!input) return false;
+        for (ImGuiKey k : keys)
+            if (ImGui::IsKeyPressed(k, false)) return true;
+        return false;
+    };
+    auto rep = [&](std::initializer_list<ImGuiKey> keys) {
+        if (!input) return false;
+        for (ImGuiKey k : keys)
+            if (ImGui::IsKeyPressed(k, true)) return true;
+        return false;
+    };
+    // the settings: each row's value and a step either way
+    auto step_effect = [](int dir) { fv::g_effect = (fv::g_effect.load() + dir + fv::Total()) % fv::Total(); };
+    // an entry's group and name: the modern composites, then the game's textures by family
+    auto entry_group = [](int i) -> std::string {
+        if (const gpu::particles::ParticleKind* k = fv::KindAt(i))
+            return std::string("Game: ") + gpu::particles::FamilyName(k->family);
+        return fv::kEffects[i].group;
+    };
+    auto entry_name = [](int i) -> const char* {
+        if (const gpu::particles::ParticleKind* k = fv::KindAt(i)) return k->name;
+        return fv::kEffects[i].name;
+    };
+    struct Row {
+        const char* label;
+        std::string value;
+        void (*change)(int);
+    };
+    char buf[96];
+    std::vector<Row> rows;
+    const int cur_entry = std::clamp(fv::g_effect.load(), 0, fv::Total() - 1);
+    const gpu::particles::ParticleKind* cur_kind = fv::KindAt(cur_entry);
+    const fv::Effect& fx = fv::kEffects[cur_kind ? 0 : cur_entry];
+    std::snprintf(buf, sizeof buf, "%d / %d  %s", cur_entry + 1, fv::Total(), entry_name(cur_entry));
+    rows.push_back({"Effect", buf, [](int dir) { fv::g_effect = (fv::g_effect.load() + dir + fv::Total()) % fv::Total(); }});
+    if (fv::g_has_custom.load()) {
+        static const char* const kCompare[3] = {"Vanilla | Red Skies", "Red Skies only", "Vanilla only"};
+        rows.push_back({"Compare", kCompare[std::clamp(fv::g_compare.load(), 0, 2)],
+                        [](int dir) { fv::g_compare = (fv::g_compare.load() + dir + 3) % 3; }});
+    }
+    std::snprintf(buf, sizeof buf, "%.0f%%", fv::g_scale.load() * 100.0f);
+    rows.push_back({"Size", buf, [](int dir) {
+        int i = 0;
+        for (int k = 1; k < int(std::size(fv::kScales)); k++)
+            if (std::fabs(fv::kScales[k] - fv::g_scale.load()) < std::fabs(fv::kScales[i] - fv::g_scale.load())) i = k;
+        fv::g_scale = fv::kScales[std::clamp(i + dir, 0, int(std::size(fv::kScales)) - 1)];
+        fv::g_replay++;
+    }});
+    std::snprintf(buf, sizeof buf, fv::g_speed.load() >= 1.0f ? "Real time" : "%.2gx (slow motion)", fv::g_speed.load());
+    rows.push_back({"Speed", buf, [](int dir) {
+        int i = 0;
+        for (int k = 1; k < int(std::size(fv::kSpeeds)); k++)
+            if (std::fabs(fv::kSpeeds[k] - fv::g_speed.load()) < std::fabs(fv::kSpeeds[i] - fv::g_speed.load())) i = k;
+        fv::g_speed = fv::kSpeeds[std::clamp(i - dir, 0, int(std::size(fv::kSpeeds)) - 1)];  // right: faster
+    }});
+    std::snprintf(buf, sizeof buf, !cur_kind && fx.kind != fv::Kind::Burst ? "every %.0f s (bursts only)" : "every %.0f s",
+                  fv::g_loop.load());
+    rows.push_back({"Replay", buf, [](int dir) {
+        static const float v[] = {2, 3, 4, 6, 8, 12, 20};
+        int i = 0;
+        for (int k = 1; k < 7; k++)
+            if (std::fabs(v[k] - fv::g_loop.load()) < std::fabs(v[i] - fv::g_loop.load())) i = k;
+        fv::g_loop = v[std::clamp(i + dir, 0, 6)];
+    }});
+    std::snprintf(buf, sizeof buf, "%.0f%%", 100.0f / std::max(fv::g_zoom.load(), 0.01f));
+    rows.push_back({"Zoom", buf, [](int dir) {
+        fv::g_zoom = std::clamp(fv::g_zoom.load() * (dir > 0 ? 1.0f / 1.25f : 1.25f), 0.15f, 6.0f);  // right: closer
+    }});
+    {
+        static const char* const kSystems[2] = {"Red Skies", "Enhanced"};
+        const int sv = std::clamp(app::g_particles_view.load(), 1, 2);
+        rows.push_back({"Red Skies system", kSystems[sv - 1], [](int) {
+            app::g_particles_view = std::clamp(app::g_particles_view.load(), 1, 2) == 1 ? 2 : 1;
+            fv::g_replay++;
+        }});
+    }
+    {
+        // the wind: the level's, or one set here to see how it carries the particles (fx_viewer::g_wind_*)
+        const fv::Stats ws = fv::ReadStats();
+        // (and what the Red Skies particles feel of it: 1.5 times it aloft, 0.6 of that at the ground; gpu_particles.h
+        // WindAt, measured up from the viewer's stage)
+        std::snprintf(buf, sizeof buf, "%s, %.1f m/s now (particles %.1f low, %.1f aloft)",
+                      fv::g_wind_custom.load() ? "Custom" : "Level's", double(ws.wind_speed), double(ws.wind_speed * 0.9f),
+                      double(ws.wind_speed * 1.5f));
+        rows.push_back({"Wind", buf, [](int) {
+            fv::g_wind_custom = !fv::g_wind_custom.load();
+            fv::g_replay++;
+        }});
+        if (fv::g_wind_custom.load()) {
+            // which way it blows as the camera looks now: right or left, away or toward
+            const float rgt = ws.wind_right, away = ws.wind_away;
+            const float ang = std::atan2(rgt, away) * 57.29578f;  // 0 away, 90 right
+            static const char* const kWay[8] = {"away", "away, right", "right", "toward you, right",
+                                                "toward you", "toward you, left", "left", "away, left"};
+            const int oct = int(std::floor((ang < 0 ? ang + 360.0f : ang) / 45.0f + 0.5f)) % 8;
+            std::snprintf(buf, sizeof buf, "%d\xC2\xB0 (%s)", fv::g_wind_dir.load(), kWay[oct]);
+            rows.push_back({"Wind direction", buf, [](int dir) {
+                fv::g_wind_dir = ((fv::g_wind_dir.load() + (dir < 0 ? -15 : 15)) % 360 + 360) % 360;
+            }});
+            std::snprintf(buf, sizeof buf, "%.0f m/s", double(fv::g_wind_speed.load()));
+            rows.push_back({"Wind speed", buf, [](int dir) {
+                fv::g_wind_speed = std::clamp(fv::g_wind_speed.load() + (dir < 0 ? -1.0f : 1.0f), 0.0f, 35.0f);
+            }});
+            std::snprintf(buf, sizeof buf, "%d%%", fv::g_wind_gusts.load());
+            rows.push_back({"Gusts", buf, [](int dir) {
+                fv::g_wind_gusts = std::clamp(fv::g_wind_gusts.load() + (dir < 0 ? -25 : 25), 0, 200);
+            }});
+            std::snprintf(buf, sizeof buf, "%d%%", fv::g_wind_variation.load());
+            rows.push_back({"Wind variation", buf, [](int dir) {
+                fv::g_wind_variation = std::clamp(fv::g_wind_variation.load() + (dir < 0 ? -25 : 25), 0, 200);
+            }});
+        }
+    }
+    rows.push_back({"Turntable", fv::g_turntable.load() ? "On" : "Off", [](int) { fv::g_turntable = !fv::g_turntable.load(); }});
+    rows.push_back({"Time", fv::g_paused.load() ? "Paused" : "Running", [](int) { fv::g_paused = !fv::g_paused.load(); }});
+    const int nrows = int(rows.size());
+    g_viewer_row = std::clamp(g_viewer_row, 0, nrows - 1);
+
+    // ---- input: the controller, the keyboard
+    if (once({ImGuiKey_GamepadFaceRight, ImGuiKey_Escape, ImGuiKey_Backspace})) {
+        CloseViewer();
+        return;
+    }
+    if (once({ImGuiKey_GamepadFaceUp, ImGuiKey_H})) g_viewer_hidden = !g_viewer_hidden;
+    if (rep({ImGuiKey_GamepadDpadUp, ImGuiKey_I})) g_viewer_row = (g_viewer_row + nrows - 1) % nrows;
+    if (rep({ImGuiKey_GamepadDpadDown, ImGuiKey_K})) g_viewer_row = (g_viewer_row + 1) % nrows;
+    if (rep({ImGuiKey_GamepadDpadLeft, ImGuiKey_J})) rows[size_t(g_viewer_row)].change(-1);
+    if (rep({ImGuiKey_GamepadDpadRight, ImGuiKey_L})) rows[size_t(g_viewer_row)].change(1);
+    if (rep({ImGuiKey_LeftBracket})) step_effect(-1);
+    if (rep({ImGuiKey_RightBracket})) step_effect(1);
+    if (once({ImGuiKey_GamepadStart, ImGuiKey_Enter, ImGuiKey_KeypadEnter})) fv::g_replay++;
+    if (once({ImGuiKey_GamepadL3, ImGuiKey_P})) fv::g_paused = !fv::g_paused.load();
+    if (once({ImGuiKey_GamepadR3, ImGuiKey_F})) fv::ResetView();
+    if (once({ImGuiKey_T})) fv::g_turntable = !fv::g_turntable.load();
+    // the camera: the right stick or the arrow keys orbit, a drag of the mouse (away from the panels) too; the
+    // triggers, the wheel or PageUp PageDown zoom
+    if (input) {
+        auto analog = [&](ImGuiKey k) { return io.KeysData[k - ImGuiKey_KeysData_OFFSET].AnalogValue; };
+        const float dt = std::min(io.DeltaTime, 0.1f);
+        float turn = analog(ImGuiKey_GamepadRStickRight) - analog(ImGuiKey_GamepadRStickLeft);
+        float tilt = analog(ImGuiKey_GamepadRStickUp) - analog(ImGuiKey_GamepadRStickDown);
+        float zoom = analog(ImGuiKey_GamepadR2) - analog(ImGuiKey_GamepadL2);
+        if (ImGui::IsKeyDown(ImGuiKey_RightArrow)) turn += 1;
+        if (ImGui::IsKeyDown(ImGuiKey_LeftArrow)) turn -= 1;
+        if (ImGui::IsKeyDown(ImGuiKey_UpArrow)) tilt += 1;
+        if (ImGui::IsKeyDown(ImGuiKey_DownArrow)) tilt -= 1;
+        if (ImGui::IsKeyDown(ImGuiKey_PageUp)) zoom += 1;
+        if (ImGui::IsKeyDown(ImGuiKey_PageDown)) zoom -= 1;
+        float yaw = fv::g_yaw.load() - turn * 2.0f * dt, pitch = fv::g_pitch.load() + tilt * 1.5f * dt;
+        float z = fv::g_zoom.load() * std::exp(-zoom * 1.5f * dt);
+        if (!ImGui::IsAnyItemHovered() && !g_viewer_over_panel) {
+            if (ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2.0f) || ImGui::IsMouseDragging(ImGuiMouseButton_Right, 2.0f)) {
+                yaw -= io.MouseDelta.x * 0.008f;
+                pitch += io.MouseDelta.y * 0.006f;
+            }
+            if (io.MouseWheel != 0) z *= std::pow(0.85f, io.MouseWheel);
+        }
+        fv::g_yaw = std::remainder(yaw, 6.2831853f);
+        fv::g_pitch = std::clamp(pitch, -1.4f, 1.4f);
+        fv::g_zoom = std::clamp(z, 0.15f, 6.0f);
+    }
+    g_viewer_over_panel = false;
+    if (once({ImGuiKey_GamepadBack})) gpu::g_screenshot = true;  // (F12 and Print Screen: the window's own)
+    if (g_viewer_hidden) {
+        // a small reminder that the panel is only hidden
+        const char* note = "PARTICLE VIEWER  -  Y / H: show the panel";
+        ImVec2 ts = ImGui::CalcTextSize(note);
+        ImVec2 at((io.DisplaySize.x - ts.x) * 0.5f, io.DisplaySize.y - ts.y - fs * 1.0f);
+        dl->AddText(ImVec2(at.x + 1, at.y + 1), kShadow, note);
+        dl->AddText(at, kGoldDim, note);
+        return;
+    }
+
+    ViewerDevice();
+    const double now = ImGui::GetTime();
+    const float tsz = fs * 0.85f;  // the panels' text
+    ImFont* font = ImGui::GetFont();
+    const fv::Stats st = fv::ReadStats();
+    auto jump_group = [&](int dir) {
+        std::string g = entry_group(cur_entry);
+        int i = cur_entry;
+        do i = (i + dir + fv::Total()) % fv::Total();
+        while (entry_group(i) == g && i != cur_entry);
+        if (dir < 0) {  // to the first of that group
+            std::string h = entry_group(i);
+            while (i > 0 && entry_group(i - 1) == h) i--;
+        }
+        fv::g_effect = i;
+    };
+    if (once({ImGuiKey_GamepadL1})) jump_group(-1);
+    if (once({ImGuiKey_GamepadR1})) jump_group(1);
+    const bool look = ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2.0f) && !g_viewer_over_panel;
+    float y = 0;
+    // the split screen's two sides named at the top, and a line between them
+    if (fv::g_split.load()) {
+        const float mx = io.DisplaySize.x * 0.5f;
+        dl->AddLine(ImVec2(mx, 0), ImVec2(mx, io.DisplaySize.y), kGoldDim, std::max(1.0f, scale));
+        const char* lv = "Vanilla";
+        const char* lo = "Red Skies";
+        dl->AddText(ImVec2(mx * 0.5f - ImGui::CalcTextSize(lv).x * 0.5f, fs * 0.8f), kGold, lv);
+        dl->AddText(ImVec2(mx * 1.5f - ImGui::CalcTextSize(lo).x * 0.5f, fs * 0.8f), kGold, lo);
+        if (!fv::g_tex_found.load()) {
+            const int disc = fv::g_disc.load();
+            const char* miss = disc == 1 ? "reading the game's textures..."
+                             : disc == 3 ? "the game's files could not be read"
+                                         : "not in the game's files";
+            const ImVec2 ms = font->CalcTextSizeA(tsz, FLT_MAX, 0, miss);
+            dl->AddText(font, tsz, ImVec2(mx * 0.5f - ms.x * 0.5f, fs * 2.0f), kGrey, miss);
+        }
+    }
+
+    // ---- the panel at the bottom left, small: the effect, its settings, one line of what the renderer measured
+    char about[256];
+    if (cur_kind)
+        std::snprintf(about, sizeof about, "The game's own %s texture, played as sprites.%s",
+                      gpu::particles::FamilyName(cur_kind->family),
+                      fv::g_has_custom.load() ? "" : " No Red Skies version.");
+    else
+        std::snprintf(about, sizeof about, "%s", fx.about);
+    const bool gpu_sys = app::ParticlesModern();
+    char readout[192];
+    if (!gpu_sys)
+        std::snprintf(readout, sizeof readout, "Particle system is not Red Skies (Graphics > Advanced graphics).");
+    else {
+        const bool over = st.budget_ms > 0 && st.gpu_ms > st.budget_ms;
+        std::snprintf(readout, sizeof readout, "%s %u, %.1f s  \xC2\xB7  %u particles  \xC2\xB7  GPU %.2f ms%s",
+                      cur_kind || fx.kind == fv::Kind::Burst ? "Play" : "Playing", st.plays, double(st.clock), st.alive,
+                      double(st.gpu_ms), over ? " (over budget)" : "");
+    }
+    const float pw = std::min(io.DisplaySize.x * 0.3f, fs * 21.0f);
+    const float rh = fs * 1.1f;
+    const float about_h = font->CalcTextSizeA(tsz * 0.95f, FLT_MAX, pw - fs * 1.6f, about).y;
+    const float ph = fs * 0.6f + fs * 1.2f + about_h + fs * 0.45f + nrows * rh + fs * 0.4f + fs * 1.0f + fs * 0.5f;
+    // (centred at the bottom, the hints under it)
+    ImVec2 p0((io.DisplaySize.x - pw) * 0.5f, io.DisplaySize.y - ph - fs * 2.0f), p1(p0.x + pw, p0.y + ph);
+    DrawPanel(dl, p0, p1, fs * 0.8f, scale);
+    if (ImGui::IsMouseHoveringRect(p0, p1, false)) g_viewer_over_panel = true;
+    const float x = p0.x + fs * 0.8f;
+    y = p0.y + fs * 0.6f;
+    ImFont* title = g_title_font ? g_title_font : font;
+    dl->AddText(title, fs * 0.95f, ImVec2(x, y), kGold, "PARTICLES");
+    const float tw = title->CalcTextSizeA(fs * 0.95f, FLT_MAX, 0, "PARTICLES").x;
+    std::snprintf(buf, sizeof buf, "%s / %s", entry_group(cur_entry).c_str(), entry_name(cur_entry));
+    dl->PushClipRect(p0, p1, true);
+    dl->AddText(font, tsz, ImVec2(x + tw + fs * 0.7f, y + fs * 0.08f), kWhite, buf);
+    dl->PopClipRect();
+    y += fs * 1.2f;
+    dl->AddText(font, tsz * 0.95f, ImVec2(x, y), kHint, about, nullptr, pw - fs * 1.6f);
+    y += about_h + fs * 0.45f;
+    for (int i = 0; i < nrows; i++) {
+        ImVec2 a(p0.x + fs * 0.4f, y), b(p1.x - fs * 0.4f, y + rh);
+        const bool sel = i == g_viewer_row;
+        const bool hover = !look && ImGui::IsMouseHoveringRect(a, b, false);
+        DrawRowBack(dl, a, b, sel, hover, i, fs * 0.8f, scale);
+        const float cy = y + (rh - tsz) * 0.5f;
+        dl->AddText(font, tsz, ImVec2(x, cy), sel ? kWhite : kGrey, rows[size_t(i)].label);
+        const std::string& v = rows[size_t(i)].value;
+        const float vw = font->CalcTextSizeA(tsz, FLT_MAX, 0, v.c_str()).x;
+        const float right = b.x - fs * 1.1f;
+        dl->AddText(font, tsz, ImVec2(right - vw, cy), sel ? kWhite : kGrey, v.c_str());
+        // the arrows either side of the value: a click steps it
+        ImVec2 la(right - vw - fs * 0.7f, y + rh * 0.5f), ra(right + fs * 0.5f, y + rh * 0.5f);
+        DrawArrow(dl, la, fs * 0.25f, -1, sel ? kGold : kGoldDim);
+        DrawArrow(dl, ra, fs * 0.25f, 1, sel ? kGold : kGoldDim);
+        if (hover) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                g_viewer_row = i;
+                rows[size_t(i)].change(io.MousePos.x < (a.x + b.x) * 0.5f + pw * 0.15f ? -1 : 1);
+            }
+        }
+        y += rh;
+    }
+    y += fs * 0.4f;
+    dl->PushClipRect(p0, p1, true);
+    dl->AddText(font, tsz * 0.95f, ImVec2(x, y), !gpu_sys ? kAccent : kGrey, readout);
+    dl->PopClipRect();
+
+    ViewerHints(dl, fs,
+                "D-pad: choose  \xC2\xB7  LB RB: group  \xC2\xB7  R stick: orbit  \xC2\xB7  LT RT: zoom  \xC2\xB7  Start: replay  "
+                "\xC2\xB7  L3: pause  \xC2\xB7  R3: reset  \xC2\xB7  View: screenshot  \xC2\xB7  Y: hide  \xC2\xB7  B: back",
+                "I K J L: choose  \xC2\xB7  [ ]: effect  \xC2\xB7  Drag, arrows: orbit  \xC2\xB7  Wheel: zoom  \xC2\xB7  Enter: replay  "
+                "\xC2\xB7  P: pause  \xC2\xB7  F: reset  \xC2\xB7  T: turntable  \xC2\xB7  F12: screenshot  \xC2\xB7  H: hide  \xC2\xB7  Esc: back");
+}
+
+
+// the model viewer's screen: the meshes' list at the right (filtered), its settings and readout at the bottom left,
+// Vanilla and Red Skies named over the split; the controller (D-pad, LB RB, right stick, LT RT, R3, View, Y, B), the
+// keyboard (I K J L, [ ], arrows, PageUp PageDown, F, T, H, Esc) and the mouse (drag, wheel, its rows and list)
+void DrawModels(float scale) {
+    namespace mv = gpu::model_viewer;
+    ImGuiIO& io = ImGui::GetIO();
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    const float fs = ImGui::GetFontSize();
+    bool input = !g_wait_release;
+    if (g_wait_release && !AnyKeyDown()) g_wait_release = false;
+    auto once = [&](std::initializer_list<ImGuiKey> keys) {
+        if (!input) return false;
+        for (ImGuiKey k : keys)
+            if (ImGui::IsKeyPressed(k, false)) return true;
+        return false;
+    };
+    auto rep = [&](std::initializer_list<ImGuiKey> keys) {
+        if (!input) return false;
+        for (ImGuiKey k : keys)
+            if (ImGui::IsKeyPressed(k, true)) return true;
+        return false;
+    };
+    static std::vector<mv::Item> items;
+    static uint32_t seen_version = ~0u;
+    if (mv::g_version.load() != seen_version) seen_version = mv::g_version.load(), items = mv::Items();
+    // the list as filtered: every mesh, those with a Red Skies version, those drawn this session
+    std::vector<int> shown;
+    const int filter = mv::g_filter.load();
+    for (int i = 0; i < int(items.size()); i++)
+        if (filter == 0 || (filter == 1 && items[size_t(i)].custom) || (filter == 2 && items[size_t(i)].seen)) shown.push_back(i);
+    int pos = 0;
+    for (int k = 0; k < int(shown.size()); k++)
+        if (shown[size_t(k)] == mv::g_entry.load()) pos = k;
+    auto go = [&](int to) {
+        if (shown.empty()) return;
+        pos = std::clamp(to, 0, int(shown.size()) - 1);
+        mv::g_entry = shown[size_t(pos)];
+    };
+    if (!shown.empty() && std::find(shown.begin(), shown.end(), mv::g_entry.load()) == shown.end()) go(0);
+    char buf[160];
+    struct Row {
+        const char* label;
+        std::string value;
+        std::function<void(int)> change;
+    };
+    std::vector<Row> rows;
+    std::snprintf(buf, sizeof buf, "%d / %d  %s", shown.empty() ? 0 : pos + 1, int(shown.size()),
+                  shown.empty() ? "none yet" : items[size_t(shown[size_t(pos)])].name.c_str());
+    rows.push_back({"Mesh", buf, [&](int dir) { go(pos + dir); }});
+    static const char* const kFilters[3] = {"Every mesh", "With a Red Skies version", "Drawn this session"};
+    rows.push_back({"Show", kFilters[std::clamp(filter, 0, 2)], [](int dir) { mv::g_filter = (mv::g_filter.load() + dir + 3) % 3; }});
+    const bool custom = !shown.empty() && items[size_t(shown[size_t(pos)])].custom;
+    if (custom) {
+        static const char* const kCompare[3] = {"Vanilla | Red Skies", "Red Skies only", "Vanilla only"};
+        rows.push_back({"Compare", kCompare[std::clamp(mv::g_compare.load(), 0, 2)],
+                        [](int dir) { mv::g_compare = (mv::g_compare.load() + dir + 3) % 3; }});
+    }
+    rows.push_back({"Texture", mv::g_textured.load() ? "On" : "Off (shape only)", [](int) { mv::g_textured = !mv::g_textured.load(); }});
+    rows.push_back({"Material (PBR)",
+                    !mv::g_pbr.load() ? "Off"
+                    : mv::g_pbr_kind.load() == 1 ? "On (material map)"
+                    : mv::g_pbr_kind.load() == 2 ? "On (automatic, from the texture)"
+                                                 : "On (none: local materials off)",
+                    [](int) { mv::g_pbr = !mv::g_pbr.load(); }});
+    static const char* const kWire[3] = {"Off", "Over the shaded mesh", "Wire only"};
+    rows.push_back({"Wireframe", kWire[std::clamp(mv::g_wire.load(), 0, 2)],
+                    [](int dir) { mv::g_wire = (mv::g_wire.load() + dir + 3) % 3; }});
+    std::snprintf(buf, sizeof buf, "%.0f%%", 100.0f / std::max(mv::g_zoom.load(), 0.01f));
+    rows.push_back({"Zoom", buf, [](int dir) { mv::g_zoom = std::clamp(mv::g_zoom.load() * (dir > 0 ? 0.8f : 1.25f), 0.05f, 10.0f); }});
+    rows.push_back({"Turntable", mv::g_turntable.load() ? "On" : "Off", [](int) { mv::g_turntable = !mv::g_turntable.load(); }});
+    const int nrows = int(rows.size());
+    g_models_row = std::clamp(g_models_row, 0, nrows - 1);
+    // ---- input
+    if (once({ImGuiKey_GamepadFaceRight, ImGuiKey_Escape, ImGuiKey_Backspace})) {
+        CloseModels();
+        return;
+    }
+    if (once({ImGuiKey_GamepadFaceUp, ImGuiKey_H})) g_models_hidden = !g_models_hidden;
+    if (rep({ImGuiKey_GamepadDpadUp, ImGuiKey_I})) g_models_row = (g_models_row + nrows - 1) % nrows;
+    if (rep({ImGuiKey_GamepadDpadDown, ImGuiKey_K})) g_models_row = (g_models_row + 1) % nrows;
+    if (rep({ImGuiKey_GamepadDpadLeft, ImGuiKey_J})) rows[size_t(g_models_row)].change(-1);
+    if (rep({ImGuiKey_GamepadDpadRight, ImGuiKey_L})) rows[size_t(g_models_row)].change(1);
+    if (rep({ImGuiKey_LeftBracket})) go(pos - 1);
+    if (rep({ImGuiKey_RightBracket})) go(pos + 1);
+    if (rep({ImGuiKey_GamepadL1})) go(pos - 20);
+    if (rep({ImGuiKey_GamepadR1})) go(pos + 20);
+    if (once({ImGuiKey_GamepadR3, ImGuiKey_F})) mv::ResetView();
+    if (once({ImGuiKey_T})) mv::g_turntable = !mv::g_turntable.load();
+    if (once({ImGuiKey_W, ImGuiKey_GamepadFaceLeft})) mv::g_wire = (mv::g_wire.load() + 1) % 3;
+    if (once({ImGuiKey_GamepadBack})) gpu::g_screenshot = true;
+    static bool over_panel = false;
+    if (input) {
+        auto analog = [&](ImGuiKey k) { return io.KeysData[k - ImGuiKey_KeysData_OFFSET].AnalogValue; };
+        const float dt = std::min(io.DeltaTime, 0.1f);
+        float turn = analog(ImGuiKey_GamepadRStickRight) - analog(ImGuiKey_GamepadRStickLeft);
+        float tilt = analog(ImGuiKey_GamepadRStickUp) - analog(ImGuiKey_GamepadRStickDown);
+        float zoom = analog(ImGuiKey_GamepadR2) - analog(ImGuiKey_GamepadL2);
+        if (ImGui::IsKeyDown(ImGuiKey_RightArrow)) turn += 1;
+        if (ImGui::IsKeyDown(ImGuiKey_LeftArrow)) turn -= 1;
+        if (ImGui::IsKeyDown(ImGuiKey_UpArrow)) tilt += 1;
+        if (ImGui::IsKeyDown(ImGuiKey_DownArrow)) tilt -= 1;
+        if (ImGui::IsKeyDown(ImGuiKey_PageUp)) zoom += 1;
+        if (ImGui::IsKeyDown(ImGuiKey_PageDown)) zoom -= 1;
+        float yaw = mv::g_yaw.load() - turn * 2.0f * dt, pitch = mv::g_pitch.load() + tilt * 1.5f * dt;
+        float z = mv::g_zoom.load() * std::exp(-zoom * 1.5f * dt);
+        if (!over_panel) {
+            if (ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2.0f) || ImGui::IsMouseDragging(ImGuiMouseButton_Right, 2.0f)) {
+                yaw -= io.MouseDelta.x * 0.008f;
+                pitch += io.MouseDelta.y * 0.006f;
+            }
+            if (io.MouseWheel != 0) z *= std::pow(0.85f, io.MouseWheel);
+        }
+        mv::g_yaw = std::remainder(yaw, 6.2831853f);
+        mv::g_pitch = std::clamp(pitch, -1.5f, 1.5f);
+        mv::g_zoom = std::clamp(z, 0.05f, 10.0f);
+    }
+    over_panel = false;
+    ViewerDevice();
+    const double now = ImGui::GetTime();
+    const float tsz = fs * 0.85f;
+    ImFont* font = ImGui::GetFont();
+    const mv::Item* cur_item = shown.empty() ? nullptr : &items[size_t(shown[size_t(pos)])];
+    // the split's sides named at the top
+    if (mv::g_split.load()) {
+        const float mx = io.DisplaySize.x * 0.5f;
+        dl->AddLine(ImVec2(mx, 0), ImVec2(mx, io.DisplaySize.y), kGoldDim, std::max(1.0f, scale));
+        const char* lv = "Vanilla";
+        const char* lo = "Red Skies";
+        dl->AddText(ImVec2(mx * 0.5f - ImGui::CalcTextSize(lv).x * 0.5f, fs * 0.8f), kGold, lv);
+        dl->AddText(ImVec2(mx * 1.5f - ImGui::CalcTextSize(lo).x * 0.5f, fs * 0.8f), kGold, lo);
+    }
+    if (cur_item && !cur_item->seen && !cur_item->vanilla) {
+        // (a generated replacement in the pack's bundle: its shape read from disk; its UVs come with the live draw)
+        const char* note = "Not in the game's files: Red Skies shape only (untextured) until the game draws it";
+        const ImVec2 ns = font->CalcTextSizeA(tsz, FLT_MAX, 0, note);
+        dl->AddText(font, tsz, ImVec2(io.DisplaySize.x * 0.5f - ns.x * 0.5f, fs * 2.0f), kGrey, note);
+    }
+    if (g_models_hidden) {
+        const char* note = "MODEL VIEWER  -  Y / H: show the panel";
+        const float nw = font->CalcTextSizeA(tsz, FLT_MAX, 0, note).x;
+        dl->AddText(font, tsz, ImVec2((io.DisplaySize.x - nw) * 0.5f, io.DisplaySize.y - fs * 1.5f), kGoldDim, note);
+        return;
+    }
+    // ---- the list, at the top right, always shown
+    const float lh = fs * 1.05f, lw = fs * 14.0f;
+    const int nvis = std::max(6, int((io.DisplaySize.y * 0.55f - fs * 1.2f) / lh));
+    const float list_h = float(std::max(1, std::min(int(shown.size()), nvis))) * lh + fs * 1.2f;
+    ImVec2 l0(io.DisplaySize.x - lw - fs * 0.8f, fs * 2.6f), l1(l0.x + lw, l0.y + list_h);
+    static int last = -1;
+    static double list_until = 0;
+    if (pos != last) {
+        if (last >= 0) list_until = now + 2.5;
+        last = pos;
+        if (pos < g_models_scroll) g_models_scroll = pos;
+        if (pos >= g_models_scroll + nvis) g_models_scroll = pos - nvis + 1;
+    }
+    const bool near_list = !g_viewer_pad && io.MousePos.x >= l0.x - fs * 1.5f && io.MousePos.y >= 0 &&
+                           io.MousePos.y <= l1.y + fs;
+    float y = 0;
+    (void)near_list;
+    {  // always there
+        const bool on_list = ImGui::IsMouseHoveringRect(l0, l1, false);
+        if (input && on_list && io.MouseWheel != 0) g_models_scroll -= int(io.MouseWheel * 3);
+        g_models_scroll = std::clamp(g_models_scroll, 0, std::max(0, int(shown.size()) - nvis));
+        DrawPanel(dl, l0, l1, fs * 0.8f, scale);
+        if (on_list) over_panel = true;
+        y = l0.y + fs * 0.6f;
+        if (shown.empty())
+            dl->AddText(font, tsz, ImVec2(l0.x + fs * 0.8f, y), kGrey,
+                        "Reading every model from the game's files...",
+                        nullptr, lw - fs * 1.6f);
+        for (int k = g_models_scroll; k < std::min(int(shown.size()), g_models_scroll + nvis); k++) {
+            const mv::Item& it = items[size_t(shown[size_t(k)])];
+            ImVec2 a(l0.x + fs * 0.35f, y - fs * 0.08f), b(l1.x - fs * 0.35f, y + lh - fs * 0.1f);
+            const bool cur = k == pos, hover = ImGui::IsMouseHoveringRect(a, b, false);
+            if (cur || hover) DrawHighlight(dl, a, b, fs * 0.8f, scale, cur ? 1.0f : 0.5f);
+            dl->AddText(font, tsz, ImVec2(l0.x + fs * 0.8f, y), it.custom ? kGold : (cur ? kWhite : kGrey), it.name.c_str());
+            if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) go(k);
+            y += lh;
+        }
+    }
+    // ---- the panel at the bottom left, small
+    char info[160] = "";
+    if (cur_item)
+        std::snprintf(info, sizeof info, "%s%s%s  \xC2\xB7  shown: Vanilla %u, Red Skies %u triangles",
+                      cur_item->seen ? "Drawn this session" : "From the game's files", cur_item->vanilla ? "" : ", no vanilla mesh",
+                      cur_item->custom ? ", Red Skies version" : "", mv::g_shown_tris[0].load(), mv::g_shown_tris[1].load());
+    const float pw = std::min(io.DisplaySize.x * 0.3f, fs * 21.0f);
+    const float rh = fs * 1.1f;
+    const float info_h = font->CalcTextSizeA(tsz * 0.95f, FLT_MAX, pw - fs * 1.6f, info).y;
+    const float ph = fs * 0.6f + fs * 1.2f + info_h + fs * 0.45f + nrows * rh + fs * 0.5f;
+    // (centred at the bottom, the hints under it)
+    ImVec2 p0((io.DisplaySize.x - pw) * 0.5f, io.DisplaySize.y - ph - fs * 2.0f), p1(p0.x + pw, p0.y + ph);
+    DrawPanel(dl, p0, p1, fs * 0.8f, scale);
+    if (ImGui::IsMouseHoveringRect(p0, p1, false)) over_panel = true;
+    const float x = p0.x + fs * 0.8f;
+    y = p0.y + fs * 0.6f;
+    ImFont* title = g_title_font ? g_title_font : font;
+    dl->AddText(title, fs * 0.95f, ImVec2(x, y), kGold, "MODELS");
+    y += fs * 1.2f;
+    dl->AddText(font, tsz * 0.95f, ImVec2(x, y), kHint, info, nullptr, pw - fs * 1.6f);
+    y += info_h + fs * 0.45f;
+    for (int i = 0; i < nrows; i++) {
+        ImVec2 a(p0.x + fs * 0.4f, y), b(p1.x - fs * 0.4f, y + rh);
+        const bool sel = i == g_models_row, hover = ImGui::IsMouseHoveringRect(a, b, false);
+        DrawRowBack(dl, a, b, sel, hover, i, fs * 0.8f, scale);
+        const float cy = y + (rh - tsz) * 0.5f;
+        dl->AddText(font, tsz, ImVec2(x, cy), sel ? kWhite : kGrey, rows[size_t(i)].label);
+        const std::string& v = rows[size_t(i)].value;
+        const float vw = font->CalcTextSizeA(tsz, FLT_MAX, 0, v.c_str()).x;
+        const float right = b.x - fs * 1.1f;
+        dl->PushClipRect(ImVec2(x + fs * 4.5f, a.y), b, true);
+        dl->AddText(font, tsz, ImVec2(right - vw, cy), sel ? kWhite : kGrey, v.c_str());
+        dl->PopClipRect();
+        DrawArrow(dl, ImVec2(std::max(right - vw, x + fs * 4.5f) - fs * 0.7f, y + rh * 0.5f), fs * 0.25f, -1, sel ? kGold : kGoldDim);
+        DrawArrow(dl, ImVec2(right + fs * 0.5f, y + rh * 0.5f), fs * 0.25f, 1, sel ? kGold : kGoldDim);
+        if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            g_models_row = i;
+            rows[size_t(i)].change(io.MousePos.x < (a.x + b.x) * 0.5f + pw * 0.15f ? -1 : 1);
+        }
+        y += rh;
+    }
+    ViewerHints(dl, fs,
+                "D-pad: choose  \xC2\xB7  LB RB: 20 back, on  \xC2\xB7  R stick: orbit  \xC2\xB7  LT RT: zoom  \xC2\xB7  R3: reset  "
+                "\xC2\xB7  X: wireframe  \xC2\xB7  View: screenshot  \xC2\xB7  Y: hide  \xC2\xB7  B: back",
+                "I K J L: choose  \xC2\xB7  [ ]: mesh  \xC2\xB7  Drag, arrows: orbit  \xC2\xB7  Wheel: zoom  \xC2\xB7  F: reset  "
+                "\xC2\xB7  T: turntable  \xC2\xB7  W: wireframe  \xC2\xB7  F12: screenshot  \xC2\xB7  H: hide  \xC2\xB7  Esc: back");
+}
+
 void DrawOverlay() {
     if (g_overlay_toggle.exchange(false)) {
         if (g_overlay && g_minimized) {
@@ -2921,6 +3795,8 @@ void DrawOverlay() {
             else g_page = Page::None;
             g_bindings = false;
             g_minimized = false;
+            if (g_viewer) CloseViewer();
+            if (g_models) CloseModels();
         } else {
             motion.Open();
             g_in_game = true;
@@ -2949,6 +3825,8 @@ void DrawOverlay() {
             g_destination = nullptr;
         }
         g_minimized = false;
+        if (g_viewer) CloseViewer();
+        if (g_models) CloseModels();
         kbm::g_menu = false;
         free_cam::SetMenu(free_cam::Menu::Closed);
         app::Save();
@@ -2958,7 +3836,14 @@ void DrawOverlay() {
     ImFont* launcher_title = g_title_font;
     g_title_font = g_game_title;
     if (g_game_font) ImGui::PushFont(g_game_font);
-    if (g_minimized) {
+    if (g_viewer) {
+        // its own screen and camera (the renderer's): the game held as under the menu, the free camera still
+        free_cam::SetMenu(free_cam::Menu::Open);
+        DrawViewer(g_game_scale);
+    } else if (g_models) {
+        free_cam::SetMenu(free_cam::Menu::Open);
+        DrawModels(g_game_scale);
+    } else if (g_minimized) {
         free_cam::SetMenu(free_cam::Menu::Minimized);
         if (DrawMinimized(g_game_scale)) {
             motion.Open();

@@ -1059,6 +1059,119 @@ Pack pack;
 
 unsigned long long Generation() { return pack.generation; }
 
+bool CaptureDraw(const Assembled& a, unsigned long long& key, MeshData& out) {
+    const uint32_t n = a.index_count ? a.index_count : a.draw_count;
+    if (n < 3 || n > kMaxIndices || a.vertex_count > kMaxVertices || a.pretransformed || a.topology != Topology::Triangles)
+        return false;
+    Layout l;
+    if (!Attributes(a, l)) return false;
+    Original o;
+    if (!o.Identify(a, l, n)) return false;
+    key = o.key;
+    out = {};
+    out.uv = l.uv >= 0, out.normals = l.normal >= 0;
+    out.v.reserve(o.source.size() * 8);
+    for (uint32_t i : o.source) {
+        Vec p = Read(a, 0, i), nn{0, 1, 0}, t{0, 0, 0};
+        if (!Valid(p)) return false;
+        if (l.normal >= 0) nn = Read(a, l.normal, i);
+        if (l.uv >= 0) t = Read(a, l.uv, i);
+        out.v.insert(out.v.end(), {p[0], p[1], p[2], nn[0], nn[1], nn[2], t[0], t[1]});
+    }
+    for (size_t i = 0; i + 2 < o.sequence.size(); i += a.strip ? 1 : 3) {
+        uint32_t x = o.sequence[i], y = o.sequence[i + 1], z = o.sequence[i + 2];
+        if (x == y || x == z || y == z) continue;
+        if (a.strip && (i & 1)) std::swap(x, y);
+        out.tri.insert(out.tri.end(), {x, y, z});
+    }
+    return !out.tri.empty();
+}
+
+bool LoadObj(const fs::path& path, MeshData& out) {
+    Obj obj;
+    if (!obj.Load(path)) return false;
+    out = {};
+    out.uv = !obj.uv.empty(), out.normals = !obj.normals.empty();
+    out.v.reserve(obj.corners.size() * 8);
+    for (const Corner& c : obj.corners) {
+        Vec p = obj.positions[size_t(c.v)];
+        Vec nn = c.n >= 0 ? obj.normals[size_t(c.n)] : Vec{0, 1, 0};
+        Vec t = c.t >= 0 ? obj.uv[size_t(c.t)] : Vec{0, 0, 0};
+        out.v.insert(out.v.end(), {p[0], p[1], p[2], nn[0], nn[1], nn[2], t[0], t[1]});
+    }
+    out.tri = obj.indices;
+    return !out.tri.empty();
+}
+
+fs::path Root() { return pack.root; }
+
+bool LoadReplacement(unsigned long long key, MeshData& out, const MeshData* original) {
+    const Replacement* r = nullptr;
+    for (const ModelDetails* m : {&pack.details, &pack.local, &pack.lod}) {
+        auto it = m->items.find(key);
+        if (it != m->items.end()) {
+            r = &it->second;
+            break;
+        }
+    }
+    if (!r) {
+        auto it = pack.files.find(key);
+        if (it != pack.files.end()) r = &it->second;
+    }
+    if (!r) return false;
+    if (!r->is_terrain) return LoadObj(r->path, out);
+    Terrain t;
+    if (!t.ReadFile(r->path, r->bytes, r->offset)) return false;
+    // a midpoint vertex where the file adds one: halfway between its two parents
+    const size_t base = t.vertices.size() - t.parents.size();
+    for (size_t i = 0; i < t.parents.size(); ++i) {
+        const auto [a0, a1] = t.parents[i];
+        for (int c = 0; c < 3; ++c)
+            t.vertices[base + i].position[c] = .5f * (t.vertices[a0].position[c] + t.vertices[a1].position[c]);
+    }
+    out = {};
+    out.normals = true, out.uv = false;
+    std::vector<float> nrm(t.vertices.size() * 3, 0.0f);
+    for (size_t i = 0; i + 2 < t.indices.size(); i += 3) {
+        const Vec& p0 = t.vertices[t.indices[i]].position;
+        const Vec& p1 = t.vertices[t.indices[i + 1]].position;
+        const Vec& p2 = t.vertices[t.indices[i + 2]].position;
+        const float e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+        const float e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+        const float fn[3] = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
+        for (int k = 0; k < 3; ++k)
+            for (int c = 0; c < 3; ++c) nrm[size_t(t.indices[i + k]) * 3 + c] += fn[c];
+    }
+    out.v.reserve(t.vertices.size() * 8);
+    for (size_t i = 0; i < t.vertices.size(); ++i) {
+        float* n = &nrm[i * 3];
+        const float l = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        if (l > 1e-12f) n[0] /= l, n[1] /= l, n[2] /= l; else n[1] = 1;
+        const Vec& p = t.vertices[i].position;
+        out.v.insert(out.v.end(), {p[0], p[1], p[2], n[0], n[1], n[2], 0.0f, 0.0f});
+    }
+    out.tri.assign(t.indices.begin(), t.indices.end());
+    if (original && original->uv && original->v.size() == base * 8) {
+        for (size_t i = 0; i < base; ++i)
+            out.v[i * 8 + 6] = original->v[i * 8 + 6], out.v[i * 8 + 7] = original->v[i * 8 + 7];
+        for (size_t i = 0; i < t.parents.size(); ++i) {
+            const auto [a0, a1] = t.parents[i];
+            for (int c = 6; c < 8; ++c)
+                out.v[(base + i) * 8 + c] = .5f * (out.v[size_t(a0) * 8 + c] + out.v[size_t(a1) * 8 + c]);
+        }
+        out.uv = true;
+    }
+    return !out.tri.empty();
+}
+
+void Replacements(std::vector<std::pair<unsigned long long, fs::path>>& out) {
+    out.clear();
+    for (const auto& [k, r] : pack.files) out.push_back({k, r.path});
+    for (const ModelDetails* m : {&pack.details, &pack.local, &pack.lod})
+        for (const auto& [k, r] : m->items)
+            if (!pack.files.contains(k)) out.push_back({k, r.path});
+}
+
 unsigned FoliageProfile(const Assembled& a) {
     // The same atlas covers cargo, rocks, trunks and fronds. Only known
     // vegetation sections with the original packed UV layout can move.
@@ -1102,8 +1215,10 @@ void Update() {
     const auto& s = app::Get();
     const auto normal = std::min(2u, s.mesh_quality);
     const auto lod = s.mesh_lod_quality < normal ? s.mesh_lod_quality : 3u;
-    if (pack.prefer_local != s.local_meshes || pack.normal_quality != normal || pack.lod_quality != lod) {
-        if (pack.prefer_local && s.local_meshes) {
+    // Vanilla (3) draws the game's own meshes, like refined meshes off
+    const bool local = s.local_meshes && s.mesh_quality < 3;
+    if (pack.prefer_local != local || pack.normal_quality != normal || pack.lod_quality != lod) {
+        if (pack.prefer_local && local) {
             std::swap(pack.local, pack.inactive[pack.normal_quality]);
             if (pack.lod_quality < pack.normal_quality) std::swap(pack.lod, pack.inactive[pack.lod_quality]);
             std::swap(pack.local, pack.inactive[normal]);
@@ -1113,7 +1228,7 @@ void Update() {
             pack.lod = {};
             pack.inactive = {};
         }
-        pack.prefer_local = s.local_meshes;
+        pack.prefer_local = local;
         pack.normal_quality = normal;
         pack.lod_quality = lod;
         pack.refresh = {};

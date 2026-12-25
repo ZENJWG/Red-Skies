@@ -36,7 +36,7 @@ struct UpscaleInputs {
     ID3D12Resource* depth;
     ID3D12Resource* motion;
     // how much of each pixel is effects drawn before the upscale that leave no depth or motion (R8_UNORM, render
-    // size, 0 to 1; smoke, fire volumes, Effekseer): read as FSR's reactive mask, XeSS' responsive pixel mask, DLSS'
+    // size, 0 to 1; smoke, fire volumes): read as FSR's reactive mask, XeSS' responsive pixel mask, DLSS'
     // bias current colour hint, so their history gives way there and they do not smear. In the read state above; null
     // none (XeSS made with it needs one every frame)
     ID3D12Resource* reactive;

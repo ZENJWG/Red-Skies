@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
@@ -19,7 +20,7 @@ inline constexpr uint32_t kFpsCapRefresh = 1;  // fps_cap: the monitor's refresh
 struct Settings {
     DisplayMode display_mode = DisplayMode::Borderless;
     uint32_t width = 0, height = 0;  // 0 is the desktop mode
-    uint32_t render_percent = 100;    // of the output height
+    uint32_t render_percent = 75;    // of the output height
     uint32_t fps_cap = 0;             // 0 unlimited, kFpsCapRefresh the monitor's refresh rate
     bool vsync = true;
     uint32_t interface_animations = 2;  // off, reduced, full
@@ -37,8 +38,8 @@ struct Settings {
     // the HDR picture's file: 0 both an HDR PNG (cICP: Chrome, Edge) and a JPEG XR (.jxr, lossless scRGB: Windows Photos,
     // the Xbox Game Bar's format), 1 the PNG only, 2 the JPEG XR only
     uint32_t screenshot_hdr_format = 0;
-    bool modern_target_markers = true;  // the high quality HUD: markers and HUD sprites drawn by shaders, the rest by hudSharp
-    bool hud_texture_override = false;  // a texture pack's HUD images replace the high quality HUD's drawings
+    bool modern_target_markers = true;  // HD 2D: markers and HUD sprites drawn by shaders, the rest of the HUD and menus by hudSharp
+    bool hud_texture_override = false;  // a texture pack's HUD images replace HD 2D's drawings
     bool fit_hud = true;             // wider than 4:3: 2D (HUD, menus) keeps its shape and 4:3 layout, centered
     bool upscale_videos = true;      // video frames and stills: bicubic and deinterlaced instead of bilinear
     uint32_t dump_video_format = 0;  // the launcher's dump writes the cutscenes as 0 their Bink files as they are, 1 MP4 (lossless)
@@ -58,7 +59,7 @@ struct Settings {
     uint32_t effects_profile = 1; // manual, balanced, performance
     bool adaptive_effects = false;
     uint32_t effects_gpu_budget = 6;
-    uint32_t mesh_quality = 2;        // normal model, low/medium/high
+    uint32_t mesh_quality = 2;        // normal model, low/medium/high, 3 vanilla (the game's own)
     uint32_t mesh_lod_quality = 1;    // a lower preset, 3 disables distance switching
     uint32_t mesh_lod_distance = 1250;  // game units from the nearest model bound
     std::string clean_model;
@@ -106,24 +107,24 @@ struct Settings {
     bool raster_temporal = true;
     bool anisotropic_ggx = true;
     bool rt_shadows = true;           // ray traced sun shadows (DXR 1.1); F4 toggles them in game
-    uint32_t rt_shadow_strength = 45;  // how much a ray traced shadow darkens, 0 to 100%
+    uint32_t rt_shadow_strength = 40;  // how much a ray traced shadow darkens, 0 to 100%
     bool rt_soft_shadows = true;       // penumbras from the sun's disc: sharp at contact, softer with distance
-    uint32_t rt_shadow_sun_size = 75;   // the sun's size for the soft shadows, % of the real one's (0.53 degrees)
+    uint32_t rt_shadow_sun_size = 100;   // the sun's size for the soft shadows, % of the real one's (0.53 degrees)
     uint32_t rt_shadow_bias = 100;      // the shadow rays' offset off the surface, % of the computed one
     uint32_t rt_shadow_filter = 100;    // the shadow edge filter's width, %; 0 the raw trace
-    uint32_t rt_shadow_grace = 15;      // frames a caster in view the game skipped keeps its shadow
-    uint32_t rt_shadow_memory = 30;     // seconds an off-screen caster keeps casting
-    uint32_t rt_shadow_memory_tris = 4; // millions of triangles kept for off-screen casters
-    uint32_t rt_cutout_detail = 128;    // the alpha tested casters' cut-out masks, texels across (64 to 512)
+    uint32_t rt_shadow_grace = 60;      // frames a caster in view the game skipped keeps its shadow
+    uint32_t rt_shadow_memory = 300;     // seconds an off-screen caster keeps casting
+    uint32_t rt_shadow_memory_tris = 32; // millions of triangles kept for off-screen casters
+    uint32_t rt_cutout_detail = 256;    // the alpha tested casters' cut-out masks, texels across (64 to 512)
     bool rt_ao = true;                 // ray traced ambient occlusion (DXR 1.1; gpu/rt_gi.h)
     bool rt_gi = true;                 // ray traced one bounce diffuse global illumination
     uint32_t rt_ao_strength = 100;     // 0 to 300%
     uint32_t rt_gi_strength = 100;     // 0 to 300%
     bool modern_sky = true;            // physically based sky and volumetric clouds over the game's sky dome; F6
-    uint32_t cloud_coverage = 60;       // modern sky: share of the sky under cloud, 0 to 100%
+    uint32_t cloud_coverage = 65;       // modern sky: share of the sky under cloud, 0 to 100%
     uint32_t cloud_bottom = 1500;       // modern sky: cloud layer base and top, in game units (about metres)
     uint32_t cloud_top = 4000;
-    uint32_t cirrus_coverage = 40;      // modern sky: the high, wispy cirrus layer, 0 to 100%
+    uint32_t cirrus_coverage = 50;      // modern sky: the high, wispy cirrus layer, 0 to 100%
     bool sky_dome = true;               // modern sky: the level's own painted sky (the game's panorama) over it
     uint32_t sky_dome_strength = 70;     // how much of it shows, 0 to 100%
     // the camera's effects after the world, before the HUD (gpu/post_fx.h)
@@ -133,50 +134,56 @@ struct Settings {
     uint32_t bloom_strength = 50;       // 0 to 200%
     bool lens_flare = true;             // the sun's flare and ghosts when it is in view
     bool auto_exposure = true;          // the eye adapts: darker scenes brightened, bright ones toned down a little
-    bool contrails = true;              // subtle wingtip condensation inside clouds
+    bool contrails = true;              // the planes' wing trails, and wingtip condensation inside clouds
+    uint32_t contrail_width = 100, contrail_density = 100, contrail_length = 100;  // of those, 0 or 25 to 400%
+    uint32_t vapour_width = 100, vapour_density = 100, vapour_length = 100;        // of the wingtip vapour
+    bool trail_dynamic = true;          // both thicker in clouds, mist and smoke, thinned by fire and explosions
     bool terrain_mist = true;           // mist and low cloud on the high ground, fog in the valleys (with the modern sky)
     uint32_t terrain_mist_strength = 100;  // 0 to 300%
     bool god_rays = true;               // shafts of sunlight through clouds, smoke and gaps
-    uint32_t god_rays_strength = 50;    // 0 to 200%
+    uint32_t god_rays_strength = 75;    // 0 to 200%
     // particles (docs/GUIDE.md, Particles): vanilla the game's own, enhanced the Red Skies touches over them (soft
-    // particles, 3D particles, explosion debris), modern the GPU particle system (gpu/gpu_particles.h) drawing the
-    // game's smoke, fire, explosions, dust, spray, sparks and tracers itself, with Effekseer effects where an
-    // effects/<family>.efkefc is given
-    std::string particle_system = "enhanced";  // modern: experimental, a work in progress
+    // particles, 3D particles always, explosion debris), redskies the GPU particle system (gpu/gpu_particles.h) drawing the
+    // game's smoke, fire, explosions, dust, spray, sparks and tracers itself, with sparks,
+    // rain, spray, dust and tracers as the real things are (the old modern and realistic, merged)
+    std::string particle_system = "redskies";
     std::string particle_quality = "ultra";     // low, medium, high, ultra, cinematic: the GPU particles' budget
     bool gpu_particles = true;                 // modern: the GPU simulated sparks, embers and smoke thrown off effects
     std::string particle_budget = "adaptive";  // fixed or adaptive (emission eased down near the budget)
-    uint32_t volumetric_explosions = 3;        // 0 off to 4 ultra: fire and explosions marched as volumes
-    uint32_t volumetric_smoke = 3;             // 0 off to 4 ultra: smoke and dust marched as volumes
+    uint32_t volumetric_explosions = 4;        // 0 off to 4 ultra: fire and explosions marched as volumes
+    uint32_t volumetric_smoke = 4;             // 0 off to 4 ultra: smoke and dust marched as volumes
     bool particle_lighting = true;             // sun, sky and the effects' own lights on particles
-    uint32_t particle_shadows = 2;             // 0 off to 4 ultra: smoke shading itself away from the sun
+    uint32_t particle_shadows = 3;             // 0 off to 4 ultra: smoke shading itself away from the sun
     bool heat_distortion = true;               // air shimmering over fire and explosions
     // off; depth: GPU particles bounce off what is on screen; world: off the ray traced scene (off screen too; needs
     // ray tracing, else depth); hybrid: depth where the screen shows what is ahead, the world elsewhere
-    std::string particle_collision = "depth";
+    std::string particle_collision = "hybrid";
     bool particle_turbulence = true;           // aircraft wakes stir GPU particles
     bool cloud_wisps = true;                   // the game's cloud puffs round the plane as GPU cloud wisps
-    uint32_t cloud_wisp_streaks = 100;         // their streak's length along the plane's flight past them, 0 (round) to 300%
-    uint32_t cloud_wisp_width = 100;           // their streak's width, 25 to 200%
-    uint32_t cloud_wisp_amount = 100;          // how many: a multiplier, 0 to 400%
+    uint32_t cloud_wisp_streaks = 25;         // their streak's length along the plane's flight past them, 0 (round) to 300%
+    uint32_t cloud_wisp_width = 50;           // their streak's width, 25 to 200%
+    uint32_t cloud_wisp_amount = 25;          // how many: a multiplier, 0 to 400%
     bool cloud_wisp_dynamic = true;            // more when fast or boosting and inside clouds, mist or smoke
     bool tracer_smoke = true;                  // tracers leave a thin wavering trail of smoke (GPU particles)
-    uint32_t tracer_smoke_amount = 50;        // how thick the trail is: puffs along it, 0 to 300%
-    uint32_t tracer_smoke_width = 50;         // how wide its puffs are, 25 to 300%
+    uint32_t tracer_smoke_amount = 25;        // how thick the trail is: puffs along it, 0 to 300%
+    uint32_t tracer_smoke_width = 25;         // how wide its puffs are, 25 to 300%
     bool particle_environment = true;          // wind, gusts and blasts push GPU particles
-    // off (default), selective (one local smoke and fire grid on the nearest big explosion or burning wreck) or full
-    // (two, finer): the fluid simulation, gpu/particle_volume.h
-    std::string fluid_simulation = "off";
+    // off, selective (the few nearest blasts and fires, half the bricks) or full (default): simulated fire and smoke
+    std::string fluid_simulation = "full";
+    // what solves it: native (default: gpu/sparse_fluid.h, on the renderer's own device) or flow (NVIDIA Flow in local
+    // boxes, gpu/flow_fluid.h, on a Vulkan device beside it, a frame or two behind; native without its DLLs)
+    std::string fluid_solver = "native";
     // before (default): with a temporal upscaler, smoke, dust, mist, fire volumes, the heat haze and the fluid grids are
     // drawn before it (accumulated by it over frames, with a reactive mask so they do not smear), sparks, tracers and
     // flashes after it, sharp; after: every modern particle after the upscale, as before
     std::string particle_upscale = "before";
     bool particle_temporal = true;             // the volumes' noise accumulated over frames (jittered, reprojected)
-    bool effekseer_effects = true;             // Effekseer effects from effects/*.efkefc where present
+    bool air_field = true;                     // the shared air: propeller wash and blasts' air move the effects
+    bool async_particles = true;              // the GPU particles simulated on a compute queue, beside the next frame's world
+    bool physx_debris = true;                  // Red Skies particles: the game's thrown wreck pieces as PhysX rigid bodies
+    bool blast_wreckage = true;                // Red Skies particles: wreckage panels at large explosions, broken by Blast
     bool particle_diagnostics = true;         // particle counts in the log every few seconds
     uint32_t particle_draw_distance = 5000;    // modern: GPU particles drawn out to this distance (250 to 8000 units)
-    bool particles_3d = false;          // enhanced: smoke, fire, sparks and glows drawn as lit, moving volumes, not flat cards
-    uint32_t particles_3d_strength = 100;  // how much of that look, 0 to 100%
     bool smoke_lighting = true;         // smoke and dust shaded by the sun: lit edges, darker cores, glowing against it
     bool surface_detail = true;         // relief from the textures themselves, lit from the sun's side
     uint32_t surface_detail_strength = 50;  // 0 to 200%
@@ -197,33 +204,48 @@ struct Settings {
     bool debris_physics = true;
     bool cpu_profile = false;  // core/sampler.h: a sampling profiler, its findings in the log every 15 s
     bool diagnostics = true;  // logs\*.log and the renderer's timing diagnostics; off writes no logs and skips the timers
-    uint32_t debris_lifetime = 10;      // multiplier for newly spawned fragments, casings and extra effects
+    uint32_t debris_lifetime = 7;      // multiplier for newly spawned fragments, casings and extra effects
     uint32_t debris_amount = 100;       // how many of them, 25 to 200%
     uint32_t light_halos = 100;         // lamps and fires glow through fog and haze, strongest at night, 0 to 200%
     bool glossy_planes = true;          // shiny surfaces reflect more at grazing angles (with ray traced reflections)
     bool water_caustics = true;         // modern water: rippling light on the seabed in the shallows, a sharper sun glitter
-    bool ground_cover = true;        // procedural terrain grass and moss
-    bool grass_blades = true;       // with ground_cover: tall grass, real blades near the camera (gpu/grass_blades.h)
+    // the vegetation (gpu/vegetation.h). Its preset: custom, performance, balanced, high, ultra: a preset sets the
+    // values below it (VegetationPreset), one of them changed by hand makes it custom
+    std::string vegetation_quality = "custom";
+    bool ground_cover = true;        // grass, moss and other plants on the terrain
+    bool grass_blades = true;       // with ground_cover: blades of grass and the other plants (gpu/vegetation.h)
     uint32_t grass_height = 600;     // their height in percent (25-1500; 100 is about 0.5 to 1.1 m)
-    uint32_t grass_density = 600;    // in percent (25-800; 100 is 12 blades a clump, past 200 closer clumps)
-    uint32_t grass_distance = 5000;  // the farthest blade, metres (40-10000)
-    uint32_t grass_width = 300;      // blade thickness in percent (25-1000)
-    bool moss_blades = false;        // with ground_cover: 3D moss, cushions of small leaves (gpu/grass_blades.h)
-    uint32_t moss_height = 100;      // their height in percent (25-1500; 100 is about 4 to 10 cm)
-    uint32_t moss_density = 300;     // in percent (25-800; 100 is 20 leaves a cushion, past 200 closer cushions)
-    uint32_t moss_distance = 400;    // the farthest cushion, metres (10-10000)
-    uint32_t moss_width = 150;       // leaf thickness in percent (25-1000)
-    bool grass_debug = false;        // the grass mask over the world: green grass, blue moss, red no terrain written
+    uint32_t grass_density = 150;    // in percent (25-800; 100 is about 60 blades a square metre)
+    uint32_t grass_distance = 500;   // the farthest blade, metres (40-10000); the ground carries its colour on past it
+    uint32_t grass_width = 100;      // blade thickness in percent (25-1000)
+    bool moss_blades = true;         // with ground_cover: moss and lichen on rock and damp ground, drawn as moss_mode says
+    uint32_t moss_height = 150;      // in percent (25-1500; 100 is about 4 to 10 cm)
+    uint32_t moss_density = 100;     // in percent (25-800)
+    uint32_t moss_distance = 5000;     // the farthest cushion with a shape of its own, metres (10-10000); the material past it
+    uint32_t moss_width = 100;       // leaf thickness in percent (25-1000)
+    std::string moss_mode = "leaves";  // material (the rock's surface alone), hybrid (cushions of shells and leaves close by), leaves (twice as far)
+    bool grass_species = true;       // several species by the ground they stand on; off, one grass
+    std::string vegetation_flowers = "high";  // wildflowers, ferns, clover, reeds, shrubs and ivy: off, sparse, medium, high
+    std::string grass_transmission = "on";    // sunlight through the blades: off, approximate, on
+    bool grass_propwash = true;      // the aircraft's wash and slipstream push it
+    bool grass_blast = true;         // explosions push it in a ring
+    bool vegetation_damage = true;   // flattened by crashes, scorched by fires and blasts, growing back slowly
+    std::string vegetation_shadows = "detailed";  // its own shade: analytical (at the roots), cached (the canopy's), detailed (the clumps' too)
+    std::string grass_detail = "detailed";      // the blades' curve: simple, medium, detailed
+    uint32_t vegetation_wind_rate = 30;         // steps a second of the bending, 15 to 60
+    float vegetation_budget = 3.0f;  // the GPU time it keeps to by drawing fewer blades, ms (0: never fewer)
+    std::string vegetation_season = "summer";   // summer, spring, autumn, winter
+    std::string vegetation_backend = "auto";    // auto and mesh: compute culling and indirect mesh dispatch; work_graph: D3D12 Work Graphs where the GPU has them
     uint32_t foliage_sway = 100;        // trees and bushes sway in the wind, 0 to 200%
     // the wind (gpu/wind.h) everything moves in: grass, moss, trees, the sea's foam, smoke, particles and clouds
     uint32_t wind_strength = 25;       // its speed, 0 to 200%
-    uint32_t wind_variation = 100;      // how far its direction swings over time and swirls across the ground, 0 to 200%
-    uint32_t wind_gusts = 100;          // how strong and how often gusts sweep through, each from its own direction, 0 to 200%
-    uint32_t grass_coverage = 150;      // how fully grass and moss fill the ground the terrain marks as grassy, 50 to 300%
+    uint32_t wind_variation = 150;      // how far its direction swings over time and swirls across the ground, 0 to 200%
+    uint32_t wind_gusts = 50;          // how strong and how often gusts sweep through, each from its own direction, 0 to 200%
+    uint32_t grass_coverage = 100;      // how fully grass and moss fill the ground the terrain marks as grassy, 50 to 300%
     bool air_asset_wakes = true;       // detect elevated rigid moving assets not in the unit list
     uint32_t air_wake_budget = 8;      // local atmospheric wake capsules, 4 to 12
-    uint32_t effect_wake = 100;         // smoke, fire and explosions stirred by the planes flying through, 0 to 200%
-    bool vapour_trails = true;          // wingtip vapour inside smoke and visible terrain mist (contrails)
+    uint32_t effect_wake = 50;         // smoke, fire and explosions stirred by the planes flying through, 0 to 200%
+    bool vapour_trails = true;          // wingtip vapour inside smoke and visible terrain mist
     uint32_t light_shafts = 100;        // sunlight in shafts through the haze below the clouds, 0 to 200%
     bool depth_of_field = false;         // close-ups (the hangar, cutscenes): the background softly out of focus
     std::string rain = "auto";          // "auto" (stormy, overcast skies), "on", "off": wet surfaces and falling rain
@@ -245,10 +267,10 @@ struct Settings {
                                         // 256x256 shimmer (gpu/spray.h kBoostHlsl)
     bool lens_water = true;             // modern water on the lens in place of the game's droplets (gpu/spray.h)
     bool water_spray = true;            // spray and wakes from planes and boats low over the sea
-    uint32_t aircraft_water_wake = 100; // flyby surface disturbance, 0 to 200%
-    uint32_t aircraft_wake_height = 25; // maximum height above sea in game units
-    uint32_t aircraft_wake_budget = 12; // surface trail segments, within shared budget
-    uint32_t spray_strength = 250;      // 0 to 400%: how much and how high the sea sprays up under low planes
+    uint32_t aircraft_water_wake = 75; // flyby surface disturbance, 0 to 200%
+    uint32_t aircraft_wake_height = 30; // maximum height above sea in game units
+    uint32_t aircraft_wake_budget = 16; // surface trail segments, within shared budget
+    uint32_t spray_strength = 100;      // 0 to 400%: how much and how high the sea sprays up under low planes
     uint32_t lens_water_density = 150;  // 0 to 300%: how many drops gather and run on the lens
     std::string weather = "auto";       // "auto": each level's own sky sets the modern sky's colours, its cloud cover and
                                         // the sea's wind (around cloud_coverage and water_wind); "fixed": the settings
@@ -263,7 +285,7 @@ struct Settings {
                                         // (times draw_distance)
     uint32_t horizon_haze = 50;         // modern fog: how far up the sky the haze reaches over the horizon, 0 (none) to
                                         // 100%; the sky at the horizon is the fog's, so the far sea's edge never shows
-    uint32_t draw_distance = 300;       // the game's draw distance (its camera's far value), 100 (original) to 500%;
+    uint32_t draw_distance = 500;       // the game's draw distance (its camera's far value), 100 (original) to 500%;
                                         // its fog reaches as far (src/common/draw_distance.cpp)
     bool rt_reflections = true;         // ray traced reflections on the modern water and in place of the game's env maps (DXR 1.1)
     bool modern_water = true;          // a simulated (FFT) ocean in place of the game's sea; F11
@@ -299,11 +321,22 @@ struct Settings {
 
 Settings& Get();
 // the particle system in use (Settings::particle_system)
-inline bool ParticlesVanilla() { return Get().particle_system == "vanilla"; }
-inline bool ParticlesEnhanced() { return Get().particle_system == "enhanced"; }
-inline bool ParticlesModern() { return Get().particle_system == "modern"; }
+// the particle viewer's choice while it is open, over the setting (which it leaves as it is): 0 none, 1 Red Skies,
+// 2 enhanced (the viewer draws the game's sprites the enhanced system's way itself; the GPU particle engine runs under
+// every choice, for the viewer's sprites)
+inline std::atomic<int> g_particles_view{0};
+inline bool ParticlesVanilla() { return !g_particles_view.load(std::memory_order_relaxed) && Get().particle_system == "vanilla"; }
+inline bool ParticlesEnhanced() { return !g_particles_view.load(std::memory_order_relaxed) && Get().particle_system == "enhanced"; }
+// the GPU particle engine (the Red Skies particle system, gpu/gpu_particles.h)
+inline bool ParticlesModern() {
+    return g_particles_view.load(std::memory_order_relaxed) || Get().particle_system == "redskies";
+}
 void Load();
 void Save();
+// the vegetation's preset put into its settings (custom: nothing), and which preset they are now
+void ApplyVegetationPreset(Settings& s, const std::string& name);
+std::string VegetationPreset(const Settings& s);
+
 // vanilla visuals: every Red Skies visual setting at the original game's value (VanillaPreset), the player's own kept
 // aside and put back on the way out; the settings file always keeps the player's own. Not kept across runs
 bool VanillaVisuals();

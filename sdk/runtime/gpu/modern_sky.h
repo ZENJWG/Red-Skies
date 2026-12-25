@@ -87,9 +87,13 @@ public:
         float storm = 0;
         float strikeX = 0, strikeZ = 0, strikePower = 0;
         airflow::Volume air; // world-space aircraft/airship wakes
+        // the shared air (air_field.h, R16G16B16A16_FLOAT 3D) in a state pixel shaders read, or null; its rows:
+        // the grid's near corner (w a cell's size), far corner. Overlay reads the same
+        ID3D12Resource* air_field = nullptr;
+        float air_field_rows[8] = {};
     };
     // kViews descriptors in the shader visible heap for Draw's views
-    static constexpr uint32_t kViews = 12;
+    static constexpr uint32_t kViews = 13;
     struct Views {
         D3D12_CPU_DESCRIPTOR_HANDLE cpu;
         D3D12_GPU_DESCRIPTOR_HANDLE gpu;
@@ -129,7 +133,7 @@ public:
     // after the world, the frame Draw drew: the clouds in front of each surface and god rays, blended over rtv.
     // views: 4 descriptors, the last already the world's depth (R32 view of the reversed depth target); vp: this
     // frame's View x Projection. Leaves the list's root signature, pipeline and targets changed
-    static constexpr uint32_t kOverlayViews = 8;
+    static constexpr uint32_t kOverlayViews = 9;
     void Overlay(ID3D12GraphicsCommandList* cl, uint32_t frame, D3D12_CPU_DESCRIPTOR_HANDLE rtv, DXGI_FORMAT fmt,
                  const Views& views, uint32_t w, uint32_t h, const float vp[16],
                  const float inv_depth_vp[16], float fog_distance);
@@ -151,6 +155,8 @@ private:
     uint32_t env_frame_ = ~0u;
     ID3D12PipelineState* Pipeline(DXGI_FORMAT fmt, Pass pass);
     void NullDepthView(D3D12_CPU_DESCRIPTOR_HANDLE at) const;
+    void AirFieldView(D3D12_CPU_DESCRIPTOR_HANDLE at) const;
+    ID3D12Resource* air_field_ = nullptr;  // the shared air of the frame Draw drew (Params::air_field)
     struct Consts {
         float inv_vp[16], prev_x[4], prev_y[4], prev_w[4], eye[4], sun[4], sun_col[4], amb[4], fog[4], size[4],
             misc[4];

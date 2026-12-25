@@ -78,6 +78,27 @@ public:
               DXGI_FORMAT fmt, D3D12_CPU_DESCRIPTOR_HANDLE dsv, uint32_t w, uint32_t h, ID3D12Resource* env,
               const Params& p);
     const GpuTimer& Timer() const { return timer_; }
+    // the sea's surface for others (the GPU particles' collision and foam): this frame's displacement (kCascades
+    // layers of RGBA16F: x y z displacement, foam; each over kPatch), readable by every stage; null unless Draw
+    // simulated it this frame
+    ID3D12Resource* Displacement(ID3D12GraphicsCommandList* cl, uint32_t frame) {
+        if (drawn_frame_ != frame || !sim_frame_) return nullptr;
+        Tex& t = disp_[(sim_frame_ - 1) & 1];
+        if (!t.res) return nullptr;
+        To(cl, t, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        return t.res.Get();
+    }
+    // that displacement copied into dst (its description, in COPY_DEST) for a reader on the compute queue, then left
+    // readable again; false (nothing copied) unless Draw simulated it this frame
+    bool CopyDisplacement(ID3D12GraphicsCommandList* cl, uint32_t frame, ID3D12Resource* dst) {
+        if (drawn_frame_ != frame || !sim_frame_ || !dst) return false;
+        Tex& t = disp_[(sim_frame_ - 1) & 1];
+        if (!t.res) return false;
+        To(cl, t, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        cl->CopyResource(dst, t.res.Get());
+        To(cl, t, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        return true;
+    }
     // the shore map (terrain_mist.h's ShoreField: kShoreN x kShoreN x 4 floats: bed, obstacle distance, coast distance, authored flag,
     // its corner and cell size), uploaded at the next Draw. Until one is given the surf reads the depth buffer alone
     static constexpr uint32_t kShoreN = 1024;
